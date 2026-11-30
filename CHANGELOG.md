@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version in `HNewhere.user.js`'s `@version` header is what userscript managers
 use to detect updates, so every release bumps it.
 
+## [1.6.20.3] — 2026-11-30
+
+### Changed
+
+- On mobile, the Account tab in Settings reads “Account” instead of your email
+  address.
+
+### Fixed
+
+- Hacker News discussions appear when a page’s address differs from the
+  submitted one only by `www.` or by a parameter the page leaves out. An arXiv
+  paper finds its discussion from its abstract, PDF or HTML page, in any version.
+- A Front Page no longer reports an earlier failure while it is being checked
+  again.
+- Sync asks Reddit again after Reddit refused access, instead of waiting up to
+  ten minutes. Discussions read during Sync come from Reddit instead of its
+  archive when Reddit answers.
+- Screen readers can tell which panel Reader’s search button opens.
+
 ## [1.6.20.2] — 2026-11-30
 
 ### Changed
