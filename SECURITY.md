@@ -68,7 +68,7 @@ Worth stating plainly, because the permissions are broad by necessity:
   | --- | --- | --- |
   | `old.reddit.com` | only when you press vote, reply or submit | the post or comment you are acting on, or the page you submit, in a popup window you can see. Nothing at page load |
   | `backchnnl.app` | when the Reddit connection notice is shown | a fixed illustration image, requested without a referrer. No article URL or Reddit session is sent |
-  | `topics.backchnnl.app` or `backchannel-topics.triglavis-llc.workers.dev` | when a view uses the shared topic index | an anonymous request for the public index. Link and topic matching takes place on your device |
+  | `topics.backchnnl.app` or `backchannel-topics.triglavis-llc.workers.dev` | when a view uses the shared topic index | an anonymous request for the public index, with the ETag of Reader's copy when it has one. Link and topic matching takes place on your device |
   | `topics.backchnnl.app` | when you open a published Topic Article | the public topic ID for its shared brief |
   | `en.wikipedia.org`, `commons.wikimedia.org` | when Reader needs a topic image or its credit | short topic subject names and the names of the resulting Wikimedia files. Anonymous requests omit saved link addresses and article bodies |
   | `backchnnl.app` and `topics.backchnnl.app` | when you confirm a topic report for a link in Reader | the Account service issues a five-minute reporting credential. Topics receives that credential, the link address, displayed topic and optional suggestion. Older Reader and Account versions use a session for this request. Backchannel stores a hashed account identifier and drops the link's query and fragment before saving the report. Reports expire after 90 days and are queued for removal on account deletion |
@@ -161,7 +161,16 @@ Worth stating plainly, because the permissions are broad by necessity:
   the page can take your color before the script runs and, since 1.6.17.1,
   show the reader's frame instead of the promotion page while it loads. If the
   reader has not appeared within four seconds, the page deletes that entry
-  itself. Since 1.6.17.2 the script is also granted `GM.deleteValue`,
+  itself. Since 1.6.20.2 Reader keeps its copy of the public topic index in
+  backchnnl.app's own IndexedDB, under `backchannel-topic-index`, instead of the
+  userscript manager. After three hours it sends the copy's ETag to the Topics
+  Worker and downloads the index again only if it changed. On other sites the
+  index stays in memory. Since 1.6.20.2 Clear cache keeps your settings,
+  Collection, notes, drafts, reading queue, votes, hidden links, recent searches
+  and account, and deletes every other stored value, including the topic index
+  and which links and topics you have read. A clear from the Sidebar records
+  its time, and Reader discards any older copy of the index the next time it
+  opens. Since 1.6.17.2 the script is also granted `GM.deleteValue`,
   `GM.deleteValues` and `GM.listValues`, which reach only its own stored
   values. It deletes a value rather than leave an empty one behind, and once
   a day it lists its values and deletes what it no longer reads: what older
