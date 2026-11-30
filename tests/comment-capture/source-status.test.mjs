@@ -278,3 +278,19 @@ test('a check that fails again reports the failure once it settles', {timeout:30
     assert.deepEqual(app.errors,[]);
   } finally {await app.browser.close()}
 });
+
+for (const mode of ['sources','topics']) {
+  test(`Sync asks Reddit again after an access failure held its Front Page (${mode})`, {timeout:30000}, async()=>{
+    const app=await launchApp({sharedStore:true,settings:{sources:{hn:true,reddit:true},frontPageMode:mode,frontPageTopics:['technology'],updateCheck:false},
+      values:{'HNewhere:reddit_tier':{tier:'archive',timestamp:Date.now()}},responses:[{match:redditListing,status:200,json:freshReddit}]});
+    try {
+      await app.page.goto('https://backchnnl.app/');
+      await app.page.locator('#app-list-body .browse-row').first().waitFor({timeout:10000});
+      assert.equal(app.requests.filter(({url})=>redditListing(url)).length,0,'background loads respect the held access tier');
+      await app.page.locator('#app-list-sync').click();
+      assert(await waitFor(()=>app.requests.some(({url})=>redditListing(url)),6000),'Sync asks Reddit again');
+      assert(await waitFor(()=>app.store.get('HNewhere:reddit_tier')?.tier==='loid',6000),'a successful answer restores access');
+      assert.deepEqual(app.errors,[]);
+    } finally {await app.browser.close()}
+  });
+}

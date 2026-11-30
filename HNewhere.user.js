@@ -11877,7 +11877,7 @@ button {
 			const transportReady = connected && cached?.status === "window";
 			const automaticHelperAttempt = scheduled && batch?.tabAttempted;
 			if (cachedOnly || scheduled && !sourceRefreshInterval(refreshSettings) ||
-				!transportReady && (!force && frontPageNextAttempt(cached, refreshSettings, now) > now || cached?.retryAt > now)) return savedResult();
+				!transportReady && (!force && frontPageNextAttempt(cached, refreshSettings, now) > now || cached?.retryAt > now && !(force && cached.skipped))) return savedResult();
 			const cooldown = feed.source === "reddit" ? await load(REDDIT_POLL_KEY, null) : null;
 			if (cooldown?.until > now) {
 				const staged = connected && batch.pathIds?.has(redditFrontPagePath(feed.target));
@@ -11905,6 +11905,7 @@ button {
 				lastSuccessAt: result.status === "ok" ? finished : successAt,
 				dataFetchedAt: updated ? finished : cached?.dataFetchedAt ?? successAt,
 				retryAt: result.status === "ok" ? 0 : Math.max(result.retryAt || 0, finished + FRONT_PAGE_RETRY_MS),
+				...(result.status !== "ok" && !result.attempted && { skipped: true }),
 				...(helperAttemptAt && { lastAutomaticHelperAttemptAt: helperAttemptAt }),
 				...(etag && { etag }),
 			};
