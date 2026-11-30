@@ -10004,12 +10004,6 @@ button {
 		settleNotepad(div);
 	}
 
-	function clampNotepadDraft(draft) {
-		draft.style.overflow = "";
-		draft.style.maxHeight = `${draft.scrollHeight}px`;
-		draft.getBoundingClientRect();
-	}
-
 	async function writeNote(parsed, context = null) {
 		if (!parsed?.text && !parsed?.exact) {
 			return;
@@ -16307,8 +16301,6 @@ html[data-backchannel-installed] .chin {
 		pinButtonPlacement(button, saved);
 	}
 
-	const BUTTON_MOVE_EVENT = "hnewhere:buttonmove";
-
 	function makeButtonDraggable(button) {
 		let dragging = false;
 		let moved = false;
@@ -16318,18 +16310,12 @@ html[data-backchannel-installed] .chin {
 		let startLeft = 0;
 		let startTop = 0;
 
-		const notifyMoved = () => {
-			button.dispatchEvent(new CustomEvent(BUTTON_MOVE_EVENT));
-		};
-
 		const clampPosition = () => {
 			if (dragging) return;
 
 			if (button._placement) {
 				pinButtonPlacement(button, button._placement);
 			}
-
-			notifyMoved();
 		};
 
 		window.addEventListener("resize", clampPosition);
@@ -16369,7 +16355,6 @@ html[data-backchannel-installed] .chin {
 				right: "auto",
 				bottom: "auto",
 			});
-			notifyMoved();
 		});
 
 		button.addEventListener("pointerup", (event) => {
