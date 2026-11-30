@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { frontPageHTML, launchApp, showAllFrontPages, waitFor } from "./harness.mjs";
 import { reinstatement, otherDevelopments } from "../topics/leadership-fixture.mjs";
@@ -8,7 +9,43 @@ const fallbackCatalogURL = "https://backchannel-topics.triglavis-llc.workers.dev
 const topicHosts = new Set([new URL(catalogURL).hostname, new URL(fallbackCatalogURL).hostname]);
 const topicReportURL = "https://topics.backchnnl.app/api/topic-reports";
 const catalogKey = "HNewhere:shared_topic_index";
+const catalogRevision = Number(/const SHARED_TOPIC_CACHE_REVISION = (\d+);/.exec(readFileSync(process.env.BC_SCRIPT || new URL("../../HNewhere.user.js", import.meta.url), "utf8"))[1]);
+const catalogTag = 'W/"topics-v1-test"';
+const catalogHeaders = "content-type: application/json\netag: " + catalogTag;
+const readerIndexStore = ["backchannel-topic-index", "index", "current"];
 const now = Math.floor(Date.now() / 1000);
+
+function catalogRequests(requests) {
+	return requests.filter((each) => topicHosts.has(new URL(each.url).hostname) && new URL(each.url).pathname === "/api/topics");
+}
+
+function readerIndex(page, change = null) {
+	return page.evaluate(([[name, store, key], change]) => new Promise((resolve) => {
+		const open = indexedDB.open(name);
+		open.onupgradeneeded = () => open.result.createObjectStore(store);
+		open.onerror = () => resolve(null);
+		open.onsuccess = () => {
+			const db = open.result;
+			if (!db.objectStoreNames.contains(store)) {
+				db.close();
+				resolve(null);
+				return;
+			}
+			const tx = db.transaction(store, "readwrite");
+			const objects = tx.objectStore(store);
+			const read = objects.get(key);
+			read.onsuccess = () => {
+				const record = read.result ?? null;
+				if (change === "forget") objects.delete(key);
+				else if (typeof change === "number" && record) objects.put({ ...record, fetchedAt: record.fetchedAt - change }, key);
+				tx.oncomplete = () => {
+					db.close();
+					resolve(record && { ...record, data: JSON.parse(record.text) });
+				};
+			};
+		};
+	}), [readerIndexStore, change]);
+}
 const guide = {
 	source: "hn", id: 9360, time: now - 60, descendants: 3,
 	url: "https://framed.example.com/post/260?v=1",
@@ -562,9 +599,169 @@ test("story groups stay separate when the same subject is used as a filter alias
 		for (const { title } of [guide, report]) {
 			await list.getByRole("link", { name: title, exact: true }).waitFor({ timeout: 5000 });
 		}
-		assert(await waitFor(() => Boolean(app.store.get(catalogKey))));
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
 		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
 		assert.equal(await list.locator(".app-topic-row").count(), 0);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Reader keeps the topic index in its own storage, not the userscript manager's", async () => {
+	const app = await launchTopics({ responses: [{ match: (url) => url === catalogURL, json: catalog, headers: catalogHeaders }] });
+	try {
+		const { page, requests } = app;
+		const list = page.locator("#app-list-body");
+		await page.goto("https://backchnnl.app/");
+		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		const kept = await readerIndex(page);
+		assert.deepEqual(kept.data, catalog);
+		assert.equal(kept.etag, catalogTag);
+		assert.equal(app.store.has(catalogKey), false);
+		await page.reload();
+		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		await page.waitForTimeout(500);
+		assert.equal(catalogRequests(requests).length, 1);
+		assert.equal(app.store.has(catalogKey), false);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Reader checks an expired topic index with its ETag and keeps it when unchanged", async () => {
+	const responses = [{ match: (url) => url === catalogURL, json: catalog, headers: catalogHeaders }];
+	const app = await launchTopics({ responses, stored: { "HNewhere:app_browse_topics": true } });
+	try {
+		const { page, requests } = app;
+		const list = page.locator("#app-list-body");
+		await page.goto("https://backchnnl.app/");
+		await showAllFrontPages(page);
+		await topic(list, "Extension permissions").first().waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		const aged = (await readerIndex(page, 4 * 60 * 60 * 1000)).fetchedAt - 4 * 60 * 60 * 1000;
+		responses.unshift({ match: (url) => url === catalogURL, status: 304, text: "", headers: "etag: " + catalogTag });
+		await page.reload();
+		await showAllFrontPages(page);
+		await topic(list, "Extension permissions").first().waitFor({ timeout: 5000 });
+		assert(await waitFor(() => catalogRequests(requests).length === 2));
+		assert.equal(catalogRequests(requests)[1].headers?.["If-None-Match"], catalogTag);
+		assert(await waitFor(async () => (await readerIndex(page)).fetchedAt > aged + 60 * 60 * 1000));
+		assert.deepEqual((await readerIndex(page)).data, catalog);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Clear cache removes the Reader's topic index, including from the Sidebar on another site", async () => {
+	const app = await launchTopics({
+		topHosts: [new URL(guide.url).hostname],
+		responses: [{ match: (url) => url === catalogURL, json: catalog, headers: catalogHeaders }],
+		stored: {
+			"HNewhere:settings": {
+				updateCheck: false, autoOpenSidebar: true, sourceRefreshMinutes: 0, sources: { hn: true, lemmy: true },
+				frontPageMode: "topics", frontPageTopics: ["technology"],
+			},
+		},
+	});
+	try {
+		const { page, requests, store } = app;
+		const list = page.locator("#app-list-body");
+		const feeds = [...store].filter(([key]) => key.startsWith("HNewhere:frontpage_feed:"));
+		const clearCache = async () => {
+			await page.locator("#settings-cache-clear").click();
+			await page.locator("#settings-cache-clear", { hasText: "Cache cleared" }).waitFor({ timeout: 5000 });
+			for (const [key, value] of feeds) store.set(key, value);
+		};
+		await page.goto("https://backchnnl.app/");
+		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		await page.locator("#app-rail #settings-toggle").click();
+		await clearCache();
+		assert(await waitFor(async () => (await readerIndex(page)) === null));
+
+		await page.reload();
+		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		assert.equal(catalogRequests(requests).length, 2);
+
+		await page.goto(guide.url);
+		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 10000 });
+		const clearedAt = Date.now();
+		await page.locator("#settings-toggle").click();
+		await clearCache();
+		await page.goto("https://backchnnl.app/");
+		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		assert(await waitFor(() => catalogRequests(requests).length === 3));
+		assert(await waitFor(async () => (await readerIndex(page))?.fetchedAt >= clearedAt));
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("A topic index saved by an earlier release moves into Reader's storage", async () => {
+	const app = await launchTopics({
+		responses: [{ match: (url) => url === catalogURL, status: 503, json: {} }],
+		stored: { [catalogKey]: { revision: catalogRevision, fetchedAt: Date.now(), data: catalog } },
+	});
+	try {
+		const { page, requests } = app;
+		await page.goto("https://backchnnl.app/");
+		await page.locator("#app-list-body").getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		assert.deepEqual((await readerIndex(page)).data, catalog);
+		assert(await waitFor(() => !app.store.has(catalogKey)));
+		assert.equal(catalogRequests(requests).length, 0);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Reader replaces a topic index database that has no table", async () => {
+	const app = await launchTopics({ responses: [{ match: (url) => url === catalogURL, json: catalog, headers: catalogHeaders }] });
+	try {
+		const { page, requests } = app;
+		const link = page.locator("#app-list-body").getByRole("link", { name: guide.title, exact: true });
+		await page.goto("https://backchnnl.app/");
+		await link.waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		await page.evaluate((name) => new Promise((resolve) => {
+			indexedDB.deleteDatabase(name).onsuccess = () => {
+				const open = indexedDB.open(name);
+				open.onsuccess = () => {
+					open.result.close();
+					resolve();
+				};
+			};
+		}), readerIndexStore[0]);
+		assert.equal(await readerIndex(page), null);
+		await page.reload();
+		await link.waitFor({ timeout: 5000 });
+		assert(await waitFor(async () => Boolean(await readerIndex(page))));
+		assert.deepEqual((await readerIndex(page)).data, catalog);
+		await page.reload();
+		await link.waitFor({ timeout: 5000 });
+		await page.waitForTimeout(500);
+		assert.equal(catalogRequests(requests).length, 2);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("The daily cleanup removes a topic index an earlier release saved, on any site", async () => {
+	const app = await launchTopics({
+		topHosts: [new URL(guide.url).hostname],
+		stored: { [catalogKey]: { revision: catalogRevision, fetchedAt: Date.now(), data: catalog }, "HNewhere:last_sweep": 0 },
+	});
+	try {
+		await app.page.goto(guide.url);
+		assert(await waitFor(() => !app.store.has(catalogKey), 25000));
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -3623,12 +3820,12 @@ test("a visit to a former public topic survives its redirect and a later catalog
 
 	delete redirects[old];
 	delete redirects[otherAlias];
-	app.store.delete(catalogKey);
+	await readerIndex(page, "forget");
 	await page.reload();
 	await showAllFrontPages(page);
 	await expectTopicStatus(canonical, "Read");
 	await expectTopicStatus(topic(list, "Extension permissions"), "Unread");
-	assert.deepEqual(app.store.get(catalogKey).data.redirects, {});
+	assert.deepEqual((await readerIndex(page)).data.redirects, {});
 	await page.getByRole("tab", { name: "By link", exact: true }).click();
 	await list.getByRole("link", { name: unrelated.title, exact: true }).waitFor();
 	assert.equal(await list.locator(".app-row.is-unread").count(), 3);
@@ -3705,7 +3902,7 @@ test("a visited local story keeps its read state when the same coverage is publi
 		assert.equal(await group.getAttribute("data-shared-topic"), published.id);
 		await expectTopicStatus(group, "Read");
 		published.label = "Browser adds hardware passkeys for secure logins";
-		app.store.delete(catalogKey);
+		await readerIndex(page, "forget");
 		await page.reload();
 		await showAllFrontPages(page);
 		await expectTopicStatus(topic(list, published.label), "Read");
@@ -3714,7 +3911,7 @@ test("a visited local story keeps its read state when the same coverage is publi
 		index.topics = [different];
 		index.pages = [catalog.pages[0].key, "plain.example.org/new-coverage"].map((key) => ({ key, topicIds: [different.id] }));
 		app.store.set("HNewhere:frontpage_feed:technology/lemmy/community/technology@lemmy.world", { timestamp: now * 1000, stories: [{ ...another, topic: "technology" }] });
-		app.store.delete(catalogKey);
+		await readerIndex(page, "forget");
 		await page.reload();
 		const followup = topic(list, different.label);
 		assert.equal(await followup.getAttribute("data-shared-topic"), different.id);

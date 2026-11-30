@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version in `HNewhere.user.js`'s `@version` header is what userscript managers
 use to detect updates, so every release bumps it.
 
+## [1.6.20.2] — 2026-11-30
+
+### Changed
+
+- Clear cache also clears reading history, so links and topics you’ve read
+  show as unread again. Your settings, Notes, Collection, Read next and
+  account stay.
+
+### Fixed
+
+- Clear cache frees the userscript manager’s storage. Reader keeps the topic
+  index in backchnnl.app’s own storage, which Clear cache also empties, and
+  checks it for changes without downloading it again.
+- The topic index saved by earlier versions is removed from the userscript
+  manager’s storage automatically.
+
 ## [1.6.20.1] — 2026-11-27
 
 ### Changed

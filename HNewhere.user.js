@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Backchannel
 // @namespace    https://github.com/twalichiewicz/HNewhere
-// @version      1.6.20.1
+// @version      1.6.20.2
 // @license      GPL-3.0-or-later
 // @copyright    2026 Triglavis LLC
 // @updateURL    https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
@@ -244,6 +244,7 @@
 	const COLLECTED_MIGRATED_KEY = "HNewhere:collected_migrated";
 
 	const SWEEP_KEY = "HNewhere:last_sweep";
+	const CACHE_CLEARED_KEY = "HNewhere:cache_cleared";
 	const SWEEP_INTERVAL = 24 * 60 * 60 * 1000;
 	const SWEEP_DELAY = 10000;
 	const SWEEP_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
@@ -14099,7 +14100,7 @@ html[data-backchannel-installed] .chin {
 				}
 			} else if (!key.startsWith("HNewhere:")) {
 				continue;
-			} else if (key.startsWith("HNewhere:hn_cache:") || key === "HNewhere:item_actions") {
+			} else if (key.startsWith("HNewhere:hn_cache:") || key === "HNewhere:item_actions" || key === SHARED_TOPIC_INDEX_KEY) {
 				stale.push(key);
 			} else if (key === COLLECTED_LEGACY_KEY) {
 				if (done.collected) {
@@ -14240,21 +14241,24 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
-	function isCacheKey(key) {
-		return (
-			key === DISCOVERY_CACHE_KEY ||
-			key === REDDIT_TIER_KEY ||
-			key === "HNewhere:item_actions" ||
-			Object.values(OLD_STORAGE).includes(key) ||
-			key.startsWith(FRONT_PAGE_CACHE_KEY) ||
-			key.startsWith(FRONT_PAGE_FEED_KEY) ||
-			key.startsWith(SHARED_THREAD_PREFIX) ||
-			key.startsWith(SHARED_REDDIT_PAGE_PREFIX) ||
-			key.startsWith(AUTH_PREFIX) ||
-			key.startsWith("HNewhere:hn_cache:") ||
-			key.startsWith("HNewhere:article_identity:") ||
-			key === "HNewhere:identity_epoch"
-		);
+	function keptByClearCache(key) {
+		return [
+			STORAGE.settings, STORAGE.shortcuts, LOOKS_KEY, STORAGE.blocked, STORAGE.width, STORAGE.widths, STORAGE.zoomBySite,
+			STORAGE.position, STORAGE.appListWidth, STORAGE.appSplit, STORAGE.appTopicSplit, STORAGE.appPanes, STORAGE.appRailOrder,
+			STORAGE.appZoom, STORAGE.readerPage, STORAGE.readerFont, STORAGE.readOut, STORAGE.updateCheck, APP_TOPICS_MODE_KEY,
+			REDDIT_READ_NOTICE_KEY,
+			STORAGE.queue, STORAGE.saved, STORAGE.collected, COLLECTED_LEGACY_KEY, STORAGE.hiddenStories, STORAGE.votes,
+			NOTES_INDEX_KEY, STORAGE.recentSearches, RECENT_SEARCH_SERIAL,
+			ACCOUNT_SYNC_KEY, ACCOUNT_EDIT_KEY, ACCOUNT_CHECKPOINT_KEY, ACCOUNT_DATA_OWNER_KEY, ACCOUNT_DEVICE_KEY,
+			"HNewhere:migrated", SOURCE_KEY_MIGRATION, QUEUE_KEY_MIGRATION, SOURCE_SEED_MIGRATION, COLLECTED_MIGRATED_KEY,
+			COLLECTION_FILED_KEY, "HNewhere:retired_identity_cleaned",
+			STORAGE.pendingFocus, STORAGE.last, REDDIT_POLL_KEY, REDDIT_READ_RESUME_KEY, REDDIT_SHARED_REFRESH_KEY,
+			X_HELPER_INDEX_KEY, CACHE_CLEARED_KEY,
+		].includes(key) || [
+			NOTES_PREFIX, "HNewhere:comment_draft:", ACCOUNT_AVATAR_PREFIX, ACCOUNT_DIAGNOSTICS_PREFIX,
+			ACCOUNT_PASSKEY_DETAILS_PREFIX, RECENT_SEARCH_EVENT, BRIDGE_PAYLOAD_PREFIX, BRIDGE_RESULT_PREFIX,
+			"HNewhere:storage_lock:",
+		].some((prefix) => key.startsWith(prefix));
 	}
 
 	async function clearCache() {
@@ -14269,14 +14273,20 @@ html[data-backchannel-installed] .chin {
 		frontPageCacheEpoch++;
 		frontPageLoads.clear();
 		frontPageJobs.clear();
+		sharedTopicCache = null;
+		wikiTopicPhotos = undefined;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
 		const keys = listed
 			? []
-			: [DISCOVERY_CACHE_KEY, REDDIT_TIER_KEY, FRONT_PAGE_CACHE_KEY, "HNewhere:item_actions", ...Object.values(OLD_STORAGE)];
+			: [
+				DISCOVERY_CACHE_KEY, REDDIT_TIER_KEY, FRONT_PAGE_CACHE_KEY, "HNewhere:item_actions", ...Object.values(OLD_STORAGE),
+				SHARED_TOPIC_INDEX_KEY, WIKI_TOPIC_PHOTOS_KEY, APP_TOPIC_VISITS_KEY, STORAGE.seen, STORAGE.collapsed, STORAGE.state,
+				SWEEP_KEY,
+			];
 
 		for (const key of listed || []) {
-			if (isCacheKey(key)) {
+			if (!keptByClearCache(key)) {
 				keys.push(key);
 			} else if (
 				(key.startsWith(BRIDGE_PAYLOAD_PREFIX) || key.startsWith(BRIDGE_RESULT_PREFIX)) &&
@@ -14289,6 +14299,9 @@ html[data-backchannel-installed] .chin {
 		if (keys.length) {
 			await forgetMany(keys);
 		}
+
+		await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD));
+		await save(CACHE_CLEARED_KEY, Date.now());
 	}
 
 	function scheduleStorageSweep() {
@@ -24842,7 +24855,7 @@ ${settingsUpdatesHTML()}
 <div class="settings-group" data-app-section="general">
 <div class="appearance-row settings-action-row settings-cache">
 <div class="appearance-row-text"><div class="appearance-row-label">Cached data</div>
-<div class="appearance-row-hint">Clear temporary data used to find discussions and load Front\u00a0Pages. Backchannel fetches fresh results when needed, without affecting your Notes, Collection, or settings.</div></div>
+<div class="appearance-row-hint">Clear temporary data and reading history, so links and topics you\u2019ve read show as unread again. Backchannel fetches fresh results when needed, without affecting your Notes, Collection, or settings.</div></div>
 <button class="settings-button" id="settings-cache-clear" type="button">Clear cache</button>
 </div>
 </div>
@@ -49983,6 +49996,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const SHARED_TOPIC_CACHE_REVISION = 13;
 	const SHARED_TOPIC_CACHE_MS = 3 * 60 * 60 * 1000;
 	const SHARED_TOPIC_MAX_LINKS = 4000;
+	const TOPIC_INDEX_DB = "backchannel-topic-index";
+	const TOPIC_INDEX_STORE = "index";
+	const TOPIC_INDEX_RECORD = "current";
 	const WIKI_TOPIC_PHOTOS_KEY = "HNewhere:wikipedia_topic_images";
 	const WIKI_TOPIC_PHOTO_DAY = 86_400_000;
 	const WIKI_TOPIC_ARTICLE_PROPS = {
@@ -50185,32 +50201,113 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { topics, pages, posts, topicPages, reviewedPages, imagesBySubject, redirects, generatedAt: Date.parse(data.generatedAt) };
 	}
 
+	function withTopicIndexStore(mode, operate) {
+		return new Promise((resolve) => {
+			if (!onStartPage() || window.top !== window.self) {
+				resolve(null);
+				return;
+			}
+			let open;
+			try {
+				open = indexedDB.open(TOPIC_INDEX_DB, 1);
+			} catch {
+				resolve(null);
+				return;
+			}
+			open.onupgradeneeded = () => open.result.createObjectStore(TOPIC_INDEX_STORE);
+			open.onerror = () => resolve(null);
+			open.onblocked = () => resolve(null);
+			open.onsuccess = () => {
+				const db = open.result;
+				if (!db.objectStoreNames.contains(TOPIC_INDEX_STORE)) {
+					db.close();
+					indexedDB.deleteDatabase(TOPIC_INDEX_DB);
+					resolve(null);
+					return;
+				}
+				const done = (value) => {
+					db.close();
+					resolve(value);
+				};
+				try {
+					const transaction = db.transaction(TOPIC_INDEX_STORE, mode);
+					const request = operate(transaction.objectStore(TOPIC_INDEX_STORE));
+					transaction.oncomplete = () => done(request.result ?? null);
+					transaction.onerror = () => done(null);
+					transaction.onabort = () => done(null);
+				} catch {
+					done(null);
+				}
+			};
+		});
+	}
+
+	function keepSharedTopicIndex(record) {
+		return withTopicIndexStore("readwrite", (store) => store.put(record, TOPIC_INDEX_RECORD));
+	}
+
+	async function storedSharedTopicIndex() {
+		let record = await withTopicIndexStore("readonly", (store) => store.get(TOPIC_INDEX_RECORD));
+		if (!record && onStartPage() && window.top === window.self) {
+			const legacy = await load(SHARED_TOPIC_INDEX_KEY, null);
+			if (legacy?.data) {
+				record = { revision: legacy.revision, fetchedAt: legacy.fetchedAt, etag: "", text: JSON.stringify(legacy.data) };
+				await keepSharedTopicIndex(record);
+			}
+			if (legacy !== null) await forget(SHARED_TOPIC_INDEX_KEY);
+		}
+		if (!record || typeof record.text !== "string") return null;
+		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
+		if (!(Number(record.fetchedAt) > cleared)) {
+			await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD));
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(record.text); } catch {}
+		const index = parseSharedTopicIndex(data);
+		return index && {
+			index, revision: record.revision, fetchedAt: Number(record.fetchedAt),
+			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
+		};
+	}
+
 	function loadSharedTopicIndex() {
 		if (sharedTopicCache?.until > Date.now()) return Promise.resolve(sharedTopicCache.index);
 		return sharedTopicRequest ??= (async () => {
-			const saved = await load(SHARED_TOPIC_INDEX_KEY, null);
-			const stored = parseSharedTopicIndex(saved?.data);
+			const saved = await storedSharedTopicIndex();
+			const stored = saved?.index || null;
+			const current = saved?.revision === SHARED_TOPIC_CACHE_REVISION;
 			const age = Date.now() - saved?.fetchedAt;
-			if (stored && saved.revision === SHARED_TOPIC_CACHE_REVISION && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
+			if (stored && current && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
 				sharedTopicCache = { index: stored, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
 				return stored;
 			}
 
+			const etag = stored && current && validETag(saved.etag) ? saved.etag : "";
 			const requestIndex = (url) => requestResource({
-				url, method: "GET", anonymous: true, headers: { Accept: "application/json" },
+				url, method: "GET", anonymous: true,
+				headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
 			}, 5_000);
 			const primary = await requestIndex(SHARED_TOPIC_INDEX_URL);
 			const response = primary?.status ? primary : await requestIndex(SHARED_TOPIC_FALLBACK_URL);
 			const fallback = stored || sharedTopicCache?.index || null;
+			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
+			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
+				const fetchedAt = Date.now();
+				sharedTopicCache = { index: stored, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
+				keepSharedTopicIndex({ revision: saved.revision, fetchedAt, etag, text: saved.text });
+				return stored;
+			}
+			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
 			let data;
-			if (response?.status === 200 && response.responseText?.length <= 2_000_000) {
-				try { data = JSON.parse(response.responseText); } catch {}
+			if (text) {
+				try { data = JSON.parse(text); } catch {}
 			}
 			const index = parseSharedTopicIndex(data);
 			if (index && (!fallback || index.generatedAt >= fallback.generatedAt)) {
 				const fetchedAt = Date.now();
 				sharedTopicCache = { index, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				save(SHARED_TOPIC_INDEX_KEY, { revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, data }).catch(console.error);
+				keepSharedTopicIndex({ revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, etag: validETag(validator) ? validator : "", text });
 			} else {
 				sharedTopicCache = { index: fallback, until: Date.now() + 60_000 };
 			}
@@ -50845,7 +50942,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!rows.length) return [];
 		if (index === undefined) {
 			index = cachedOnly
-				? sharedTopicCache?.index || parseSharedTopicIndex((await load(SHARED_TOPIC_INDEX_KEY, null))?.data)
+				? sharedTopicCache?.index || (await storedSharedTopicIndex())?.index || null
 				: await loadSharedTopicIndex();
 		}
 		const localGroups = readerStorySubjectGroups(rows, ({ story, also }) => [story, ...(also || [])], coverage, index);
