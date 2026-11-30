@@ -11430,7 +11430,7 @@ button {
 			return [...cached[target].results].sort(compareStoriesByDiscussion);
 		}
 
-		const queries = [url, target];
+		const queries = hnLookupQueries(url);
 
 		const matches = new Map();
 
@@ -11456,6 +11456,8 @@ button {
 			for (const item of result.hits) {
 				if (normalizeURL(item.url) === target) {
 					matches.set(item.objectID, discoveryHit(item));
+				} else if (hnStoryMatches(item.url, url)) {
+					matches.set(item.objectID, { ...discoveryHit(item), url });
 				}
 			}
 			if (!signal?.aborted) onPartial?.([...matches.values()].sort(compareStoriesByDiscussion));
@@ -12174,6 +12176,44 @@ button {
 		} catch {
 			return "";
 		}
+	}
+
+	const ARXIV_PAPER_PATH = /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?\/?$/i;
+
+	function arxivPaperId(url) {
+		try {
+			const u = new URL(url);
+			return /^(?:www\.|export\.)?arxiv\.org$/i.test(u.hostname) ? ARXIV_PAPER_PATH.exec(u.pathname)?.[1] || "" : "";
+		} catch {
+			return "";
+		}
+	}
+
+	function hnLookupKey(url) {
+		const paper = arxivPaperId(url);
+		return paper ? "arxiv.org/abs/" + paper : normalizeURL(url).replace(/^www\./, "");
+	}
+
+	function hnLookupQueries(url) {
+		const paper = arxivPaperId(url);
+		return [url, paper ? "arxiv.org " + paper : normalizeURL(url).replace(/^www\./, "")];
+	}
+
+	function hnStoryMatches(hitURL, pageURL) {
+		const page = hnLookupKey(pageURL);
+		if (!page || !hitURL) return false;
+		if (hnLookupKey(hitURL) === page) return true;
+		let hit;
+		let here;
+		try {
+			hit = new URL(hitURL);
+			here = new URL(pageURL);
+		} catch {
+			return false;
+		}
+		if (!hit.search || here.pathname.replace(/\/(?:index\.[a-z]+)?$/i, "") === "") return false;
+		if (hit.hostname.replace(/^www\./i, "") === here.hostname.replace(/^www\./i, "")) hit.hostname = here.hostname;
+		return hnLookupKey(canonicalPageURL(hit.href, here.href)) === page;
 	}
 
 	function canonicalPageURL(href, hint) {
