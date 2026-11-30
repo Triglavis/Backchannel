@@ -14240,21 +14240,24 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
-	function isCacheKey(key) {
-		return (
-			key === DISCOVERY_CACHE_KEY ||
-			key === REDDIT_TIER_KEY ||
-			key === "HNewhere:item_actions" ||
-			Object.values(OLD_STORAGE).includes(key) ||
-			key.startsWith(FRONT_PAGE_CACHE_KEY) ||
-			key.startsWith(FRONT_PAGE_FEED_KEY) ||
-			key.startsWith(SHARED_THREAD_PREFIX) ||
-			key.startsWith(SHARED_REDDIT_PAGE_PREFIX) ||
-			key.startsWith(AUTH_PREFIX) ||
-			key.startsWith("HNewhere:hn_cache:") ||
-			key.startsWith("HNewhere:article_identity:") ||
-			key === "HNewhere:identity_epoch"
-		);
+	function keptByClearCache(key) {
+		return [
+			STORAGE.settings, STORAGE.shortcuts, LOOKS_KEY, STORAGE.blocked, STORAGE.width, STORAGE.widths, STORAGE.zoomBySite,
+			STORAGE.position, STORAGE.appListWidth, STORAGE.appSplit, STORAGE.appTopicSplit, STORAGE.appPanes, STORAGE.appRailOrder,
+			STORAGE.appZoom, STORAGE.readerPage, STORAGE.readerFont, STORAGE.readOut, STORAGE.updateCheck, APP_TOPICS_MODE_KEY,
+			REDDIT_READ_NOTICE_KEY,
+			STORAGE.queue, STORAGE.saved, STORAGE.collected, COLLECTED_LEGACY_KEY, STORAGE.hiddenStories, STORAGE.votes,
+			NOTES_INDEX_KEY, STORAGE.recentSearches, RECENT_SEARCH_SERIAL,
+			ACCOUNT_SYNC_KEY, ACCOUNT_EDIT_KEY, ACCOUNT_CHECKPOINT_KEY, ACCOUNT_DATA_OWNER_KEY, ACCOUNT_DEVICE_KEY,
+			"HNewhere:migrated", SOURCE_KEY_MIGRATION, QUEUE_KEY_MIGRATION, SOURCE_SEED_MIGRATION, COLLECTED_MIGRATED_KEY,
+			COLLECTION_FILED_KEY, "HNewhere:retired_identity_cleaned",
+			STORAGE.pendingFocus, STORAGE.last, REDDIT_POLL_KEY, REDDIT_READ_RESUME_KEY, REDDIT_SHARED_REFRESH_KEY,
+			X_HELPER_INDEX_KEY,
+		].includes(key) || [
+			NOTES_PREFIX, "HNewhere:comment_draft:", ACCOUNT_AVATAR_PREFIX, ACCOUNT_DIAGNOSTICS_PREFIX,
+			ACCOUNT_PASSKEY_DETAILS_PREFIX, RECENT_SEARCH_EVENT, BRIDGE_PAYLOAD_PREFIX, BRIDGE_RESULT_PREFIX,
+			"HNewhere:storage_lock:",
+		].some((prefix) => key.startsWith(prefix));
 	}
 
 	async function clearCache() {
@@ -14269,14 +14272,20 @@ html[data-backchannel-installed] .chin {
 		frontPageCacheEpoch++;
 		frontPageLoads.clear();
 		frontPageJobs.clear();
+		sharedTopicCache = null;
+		wikiTopicPhotos = undefined;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
 		const keys = listed
 			? []
-			: [DISCOVERY_CACHE_KEY, REDDIT_TIER_KEY, FRONT_PAGE_CACHE_KEY, "HNewhere:item_actions", ...Object.values(OLD_STORAGE)];
+			: [
+				DISCOVERY_CACHE_KEY, REDDIT_TIER_KEY, FRONT_PAGE_CACHE_KEY, "HNewhere:item_actions", ...Object.values(OLD_STORAGE),
+				SHARED_TOPIC_INDEX_KEY, WIKI_TOPIC_PHOTOS_KEY, APP_TOPIC_VISITS_KEY, STORAGE.seen, STORAGE.collapsed, STORAGE.state,
+				SWEEP_KEY,
+			];
 
 		for (const key of listed || []) {
-			if (isCacheKey(key)) {
+			if (!keptByClearCache(key)) {
 				keys.push(key);
 			} else if (
 				(key.startsWith(BRIDGE_PAYLOAD_PREFIX) || key.startsWith(BRIDGE_RESULT_PREFIX)) &&
@@ -24842,7 +24851,7 @@ ${settingsUpdatesHTML()}
 <div class="settings-group" data-app-section="general">
 <div class="appearance-row settings-action-row settings-cache">
 <div class="appearance-row-text"><div class="appearance-row-label">Cached data</div>
-<div class="appearance-row-hint">Clear temporary data used to find discussions and load Front\u00a0Pages. Backchannel fetches fresh results when needed, without affecting your Notes, Collection, or settings.</div></div>
+<div class="appearance-row-hint">Clear temporary data and reading history, so links and topics you\u2019ve read show as unread again. Backchannel fetches fresh results when needed, without affecting your Notes, Collection, or settings.</div></div>
 <button class="settings-button" id="settings-cache-clear" type="button">Clear cache</button>
 </div>
 </div>
