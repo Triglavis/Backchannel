@@ -11918,7 +11918,7 @@ button {
 	}
 
 	function frontPageFeedStates(feeds, results) {
-		return feeds.map((feed, index) => ({ source: feed.source, topic: feed.topic || "", status: results[index].status, cached: Boolean(results[index].cached), attempted: Boolean(results[index].attempted), lastAttemptAt: results[index].lastAttemptAt || 0, lastSuccessAt: results[index].lastSuccessAt || 0, dataFetchedAt: results[index].dataFetchedAt || 0, retryAt: results[index].retryAt || 0 }));
+		return feeds.map((feed, index) => ({ source: feed.source, topic: feed.topic || "", status: results[index].status, cached: Boolean(results[index].cached), attempted: Boolean(results[index].attempted), pending: Boolean(results[index].pending), lastAttemptAt: results[index].lastAttemptAt || 0, lastSuccessAt: results[index].lastSuccessAt || 0, dataFetchedAt: results[index].dataFetchedAt || 0, retryAt: results[index].retryAt || 0 }));
 	}
 
 	function frontPageSnapshot(feeds, results) {
@@ -11939,7 +11939,7 @@ button {
 
 	function frontPageFailureText(feedStates, view = "all") {
 		if (!view.startsWith("source:")) return "";
-		const failures = feedStates.filter((feed) => feed.status !== "ok" && feed.status !== "window" &&
+		const failures = feedStates.filter((feed) => !feed.pending && feed.status !== "ok" && feed.status !== "window" &&
 			feed.source === view.slice(7));
 		const messages = failures.map((feed) => {
 			const name = getSource(feed.source)?.label || feed.source;
