@@ -8048,6 +8048,10 @@ ${
 		return "loid";
 	}
 
+	function syncRetriesRedditAccess() {
+		return Boolean(runningSync && !runningSync.automatic);
+	}
+
 	function redditFetch(path, archivePath, { listing = false, retryAccess = false, archiveFallbackPath = "", onStart = null } = {}) {
 		const accessVersion = redditAccessVersion;
 		const readBatch = usesRedditReadWindow() && redditReadBatch?.connected ? redditReadBatch : null;
@@ -8080,7 +8084,10 @@ ${
 	async function fetchReddit(path, archivePath, { listing, retryAccess, accessVersion, readBatch, archiveFallbackPath }) {
 		const windowTransport = usesRedditReadWindow();
 		const connected = windowTransport && readBatch?.connected && !readBatch.cancelled && !readBatch.closing;
-		let tier = connected || (retryAccess && accessVersion === redditAccessVersion) ? "loid" : await redditTier();
+		const retrying = !connected && retryAccess && accessVersion === redditAccessVersion;
+		let tier = connected || retrying ? "loid" : await redditTier();
+		const heldOnArchive = retrying && Boolean(archivePath) && await redditTier() === "archive";
+		if (heldOnArchive && Number((await load(REDDIT_POLL_KEY, null))?.until) > Date.now()) tier = "archive";
 		let attempted = false;
 		let httpStatus = 0;
 		let retryAt = 0;
@@ -8167,13 +8174,15 @@ ${
 				const login = result.status >= 200 && result.status < 300 && !result.json && (result.contentType === "text/html" || /\/login(?:[/?#]|$)/i.test(result.finalUrl || ""));
 				const next = redditTierForStatus(result.status === 401 || login ? 403 : result.status, tier);
 
-				if (next === tier) {
+				if (next === tier && heldOnArchive) {
+					tier = "archive";
+				} else if (next === tier) {
 					return unavailable(result.status === 429 ? "limited" : "unavailable");
+				} else {
+					await save(REDDIT_TIER_KEY, { tier: next, timestamp: Date.now() });
+					redditAccessVersion++;
+					tier = next;
 				}
-
-				await save(REDDIT_TIER_KEY, { tier: next, timestamp: Date.now() });
-				redditAccessVersion++;
-				tier = next;
 			}
 		}
 
@@ -8267,7 +8276,7 @@ ${
 			return { mark, changed: probeMarkChanged(context.mark, mark) };
 		},
 
-		async discover(url, { onPartial = null, signal = null } = {}) {
+		async discover(url, { force = false, onPartial = null, signal = null } = {}) {
 			const target = normalizeURL(url);
 
 			if (!target) {
@@ -8284,7 +8293,7 @@ ${
 
 			for (const [path, archivePath] of redditDiscoveryPaths(bare)) {
 				if (signal?.aborted) break;
-				const result = await redditFetch(path, archivePath);
+				const result = await redditFetch(path, archivePath, { retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess() });
 
 				if (!result) {
 					complete = false;
@@ -8356,7 +8365,7 @@ ${
 				discussion.permalink.replace("https://www.reddit.com", "") +
 					".json?limit=500&sort=confidence",
 				archiveTree,
-				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart },
+				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart, retryAccess: syncRetriesRedditAccess() },
 			);
 
 			if (!result) {

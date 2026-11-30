@@ -158,3 +158,43 @@ for (const moreMode of ['complete','partial','none']) test(`a short Reddit respo
     assert.deepEqual(result.more,moreMode!=='none'?['two','three']:[]);
   } finally {await app.browser.close()}
 });
+
+for (const refused of [0,403,503]) test(`Sync on a discussion ${refused?`keeps the archive when Reddit answers ${refused}`:'asks Reddit again'} after an access failure held it on the archive`, {timeout:45000}, async()=>{
+  const url=STORIES[0].url,id='live1',now=Math.floor(Date.now()/1000);
+  const post={id,name:'t3_'+id,url,title:STORIES[0].title,author:'poster',subreddit:'news',subreddit_name_prefixed:'r/news',permalink:`/r/news/comments/${id}/article/`,num_comments:2,created_utc:now-3600,score:40};
+  const comment=(cid,body)=>({kind:'t1',data:{id:cid,name:'t1_'+cid,body,author:'reader',parent_id:'t3_'+id,link_id:'t3_'+id,created_utc:now-60,score:5,replies:''}});
+  const archived=[comment('archived1','Archived Reddit comment')];
+  const app=await launchApp({sharedStore:true,settings:{sources:{hn:true,reddit:true},frontPageMode:'sources',updateCheck:false},
+    values:{'HNewhere:reddit_tier':{tier:'archive',timestamp:Date.now()}},
+    responses:[
+      {match:u=>u.startsWith('https://arctic-shift.photon-reddit.com/api/posts/search'),json:{data:[post]}},
+      {match:u=>u.startsWith('https://arctic-shift.photon-reddit.com/api/comments'),get json(){return {data:archived}}},
+      ...(refused?[{match:u=>u.startsWith('https://www.reddit.com/'),status:refused,json:{message:'Refused'}}]:[]),
+      {match:u=>u.startsWith('https://www.reddit.com/api/info.json?url='),json:{data:{children:[{kind:'t3',data:post}]}}},
+      {match:u=>u.startsWith('https://www.reddit.com/search.json'),json:{data:{children:[]}}},
+      {match:u=>u.startsWith(`https://www.reddit.com/r/news/comments/${id}/`),json:[{data:{children:[{kind:'t3',data:post}]}},{data:{children:[comment('fresh1','Live Reddit comment')]}}]},
+    ]});
+  const live=()=>app.requests.filter(({url})=>url.startsWith('https://www.reddit.com/')).map(({url})=>url);
+  try {
+    await app.page.goto('https://backchnnl.app/');
+    await app.page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
+    const comments=app.page.locator('#comments-content');
+    assert(await waitFor(async()=>/Archived Reddit comment/.test(await comments.innerText().catch(()=>'')),20000),'the held tier reads the archive');
+    const before=live().length;
+    const sync=app.page.locator('#app-list-sync');
+    assert(await waitFor(async()=>await sync.getAttribute('aria-busy')!=='true'&&!await sync.isDisabled(),20000),'checks settle');
+    archived.unshift(comment('archived2','Newly archived Reddit comment'));
+    await sync.click();
+    const asked=await waitFor(()=>live().length>before,8000);
+    assert(asked,'Sync asks Reddit again');
+    if(refused) {
+      assert(await waitFor(async()=>await sync.getAttribute('aria-busy')!=='true'&&!await sync.isDisabled(),20000),'Sync settles');
+      assert.match(await comments.innerText(),/Newly archived Reddit comment/,'Sync still reads the archive');
+      assert.equal(app.store.get('HNewhere:reddit_tier')?.tier,'archive','the archive stays held');
+    } else {
+      assert(await waitFor(async()=>/Live Reddit comment/.test(await comments.innerText().catch(()=>'')),10000),'the live thread replaces the archive');
+      assert(await waitFor(()=>app.store.get('HNewhere:reddit_tier')?.tier==='loid',6000),'a successful answer restores access');
+    }
+    assert.deepEqual(app.errors,[]);
+  } finally {await app.browser.close()}
+});
