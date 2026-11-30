@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Backchannel
 // @namespace    https://github.com/twalichiewicz/HNewhere
-// @version      1.6.20.2
+// @version      1.6.20.3
 // @license      GPL-3.0-or-later
 // @copyright    2026 Triglavis LLC
 // @updateURL    https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
@@ -8048,6 +8048,10 @@ ${
 		return "loid";
 	}
 
+	function syncRetriesRedditAccess() {
+		return Boolean(runningSync && !runningSync.automatic);
+	}
+
 	function redditFetch(path, archivePath, { listing = false, retryAccess = false, archiveFallbackPath = "", onStart = null } = {}) {
 		const accessVersion = redditAccessVersion;
 		const readBatch = usesRedditReadWindow() && redditReadBatch?.connected ? redditReadBatch : null;
@@ -8080,7 +8084,10 @@ ${
 	async function fetchReddit(path, archivePath, { listing, retryAccess, accessVersion, readBatch, archiveFallbackPath }) {
 		const windowTransport = usesRedditReadWindow();
 		const connected = windowTransport && readBatch?.connected && !readBatch.cancelled && !readBatch.closing;
-		let tier = connected || (retryAccess && accessVersion === redditAccessVersion) ? "loid" : await redditTier();
+		const retrying = !connected && retryAccess && accessVersion === redditAccessVersion;
+		let tier = connected || retrying ? "loid" : await redditTier();
+		const heldOnArchive = retrying && Boolean(archivePath) && await redditTier() === "archive";
+		if (heldOnArchive && Number((await load(REDDIT_POLL_KEY, null))?.until) > Date.now()) tier = "archive";
 		let attempted = false;
 		let httpStatus = 0;
 		let retryAt = 0;
@@ -8167,13 +8174,15 @@ ${
 				const login = result.status >= 200 && result.status < 300 && !result.json && (result.contentType === "text/html" || /\/login(?:[/?#]|$)/i.test(result.finalUrl || ""));
 				const next = redditTierForStatus(result.status === 401 || login ? 403 : result.status, tier);
 
-				if (next === tier) {
+				if (next === tier && heldOnArchive) {
+					tier = "archive";
+				} else if (next === tier) {
 					return unavailable(result.status === 429 ? "limited" : "unavailable");
+				} else {
+					await save(REDDIT_TIER_KEY, { tier: next, timestamp: Date.now() });
+					redditAccessVersion++;
+					tier = next;
 				}
-
-				await save(REDDIT_TIER_KEY, { tier: next, timestamp: Date.now() });
-				redditAccessVersion++;
-				tier = next;
 			}
 		}
 
@@ -8267,7 +8276,7 @@ ${
 			return { mark, changed: probeMarkChanged(context.mark, mark) };
 		},
 
-		async discover(url, { onPartial = null, signal = null } = {}) {
+		async discover(url, { force = false, onPartial = null, signal = null } = {}) {
 			const target = normalizeURL(url);
 
 			if (!target) {
@@ -8284,7 +8293,7 @@ ${
 
 			for (const [path, archivePath] of redditDiscoveryPaths(bare)) {
 				if (signal?.aborted) break;
-				const result = await redditFetch(path, archivePath);
+				const result = await redditFetch(path, archivePath, { retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess() });
 
 				if (!result) {
 					complete = false;
@@ -8356,7 +8365,7 @@ ${
 				discussion.permalink.replace("https://www.reddit.com", "") +
 					".json?limit=500&sort=confidence",
 				archiveTree,
-				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart },
+				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart, retryAccess: syncRetriesRedditAccess() },
 			);
 
 			if (!result) {
@@ -9995,12 +10004,6 @@ button {
 		settleNotepad(div);
 	}
 
-	function clampNotepadDraft(draft) {
-		draft.style.overflow = "";
-		draft.style.maxHeight = `${draft.scrollHeight}px`;
-		draft.getBoundingClientRect();
-	}
-
 	async function writeNote(parsed, context = null) {
 		if (!parsed?.text && !parsed?.exact) {
 			return;
@@ -11430,7 +11433,7 @@ button {
 			return [...cached[target].results].sort(compareStoriesByDiscussion);
 		}
 
-		const queries = [url, target];
+		const queries = hnLookupQueries(url);
 
 		const matches = new Map();
 
@@ -11456,6 +11459,8 @@ button {
 			for (const item of result.hits) {
 				if (normalizeURL(item.url) === target) {
 					matches.set(item.objectID, discoveryHit(item));
+				} else if (hnStoryMatches(item.url, url)) {
+					matches.set(item.objectID, { ...discoveryHit(item), url });
 				}
 			}
 			if (!signal?.aborted) onPartial?.([...matches.values()].sort(compareStoriesByDiscussion));
@@ -11875,7 +11880,7 @@ button {
 			const transportReady = connected && cached?.status === "window";
 			const automaticHelperAttempt = scheduled && batch?.tabAttempted;
 			if (cachedOnly || scheduled && !sourceRefreshInterval(refreshSettings) ||
-				!transportReady && (!force && frontPageNextAttempt(cached, refreshSettings, now) > now || cached?.retryAt > now)) return savedResult();
+				!transportReady && (!force && frontPageNextAttempt(cached, refreshSettings, now) > now || cached?.retryAt > now && !(force && cached.skipped))) return savedResult();
 			const cooldown = feed.source === "reddit" ? await load(REDDIT_POLL_KEY, null) : null;
 			if (cooldown?.until > now) {
 				const staged = connected && batch.pathIds?.has(redditFrontPagePath(feed.target));
@@ -11903,6 +11908,7 @@ button {
 				lastSuccessAt: result.status === "ok" ? finished : successAt,
 				dataFetchedAt: updated ? finished : cached?.dataFetchedAt ?? successAt,
 				retryAt: result.status === "ok" ? 0 : Math.max(result.retryAt || 0, finished + FRONT_PAGE_RETRY_MS),
+				...(result.status !== "ok" && !result.attempted && { skipped: true }),
 				...(helperAttemptAt && { lastAutomaticHelperAttemptAt: helperAttemptAt }),
 				...(etag && { etag }),
 			};
@@ -11916,7 +11922,7 @@ button {
 	}
 
 	function frontPageFeedStates(feeds, results) {
-		return feeds.map((feed, index) => ({ source: feed.source, topic: feed.topic || "", status: results[index].status, cached: Boolean(results[index].cached), attempted: Boolean(results[index].attempted), lastAttemptAt: results[index].lastAttemptAt || 0, lastSuccessAt: results[index].lastSuccessAt || 0, dataFetchedAt: results[index].dataFetchedAt || 0, retryAt: results[index].retryAt || 0 }));
+		return feeds.map((feed, index) => ({ source: feed.source, topic: feed.topic || "", status: results[index].status, cached: Boolean(results[index].cached), attempted: Boolean(results[index].attempted), pending: Boolean(results[index].pending), lastAttemptAt: results[index].lastAttemptAt || 0, lastSuccessAt: results[index].lastSuccessAt || 0, dataFetchedAt: results[index].dataFetchedAt || 0, retryAt: results[index].retryAt || 0 }));
 	}
 
 	function frontPageSnapshot(feeds, results) {
@@ -11937,7 +11943,7 @@ button {
 
 	function frontPageFailureText(feedStates, view = "all") {
 		if (!view.startsWith("source:")) return "";
-		const failures = feedStates.filter((feed) => feed.status !== "ok" && feed.status !== "window" &&
+		const failures = feedStates.filter((feed) => !feed.pending && feed.status !== "ok" && feed.status !== "window" &&
 			feed.source === view.slice(7));
 		const messages = failures.map((feed) => {
 			const name = getSource(feed.source)?.label || feed.source;
@@ -12174,6 +12180,44 @@ button {
 		} catch {
 			return "";
 		}
+	}
+
+	const ARXIV_PAPER_PATH = /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?\/?$/i;
+
+	function arxivPaperId(url) {
+		try {
+			const u = new URL(url);
+			return /^(?:www\.|export\.)?arxiv\.org$/i.test(u.hostname) ? ARXIV_PAPER_PATH.exec(u.pathname)?.[1] || "" : "";
+		} catch {
+			return "";
+		}
+	}
+
+	function hnLookupKey(url) {
+		const paper = arxivPaperId(url);
+		return paper ? "arxiv.org/abs/" + paper : normalizeURL(url).replace(/^www\./, "");
+	}
+
+	function hnLookupQueries(url) {
+		const paper = arxivPaperId(url);
+		return [url, paper ? "arxiv.org " + paper : normalizeURL(url).replace(/^www\./, "")];
+	}
+
+	function hnStoryMatches(hitURL, pageURL) {
+		const page = hnLookupKey(pageURL);
+		if (!page || !hitURL) return false;
+		if (hnLookupKey(hitURL) === page) return true;
+		let hit;
+		let here;
+		try {
+			hit = new URL(hitURL);
+			here = new URL(pageURL);
+		} catch {
+			return false;
+		}
+		if (!hit.search || here.pathname.replace(/\/(?:index\.[a-z]+)?$/i, "") === "") return false;
+		if (hit.hostname.replace(/^www\./i, "") === here.hostname.replace(/^www\./i, "")) hit.hostname = here.hostname;
+		return hnLookupKey(canonicalPageURL(hit.href, here.href)) === page;
 	}
 
 	function canonicalPageURL(href, hint) {
@@ -16257,8 +16301,6 @@ html[data-backchannel-installed] .chin {
 		pinButtonPlacement(button, saved);
 	}
 
-	const BUTTON_MOVE_EVENT = "hnewhere:buttonmove";
-
 	function makeButtonDraggable(button) {
 		let dragging = false;
 		let moved = false;
@@ -16268,18 +16310,12 @@ html[data-backchannel-installed] .chin {
 		let startLeft = 0;
 		let startTop = 0;
 
-		const notifyMoved = () => {
-			button.dispatchEvent(new CustomEvent(BUTTON_MOVE_EVENT));
-		};
-
 		const clampPosition = () => {
 			if (dragging) return;
 
 			if (button._placement) {
 				pinButtonPlacement(button, button._placement);
 			}
-
-			notifyMoved();
 		};
 
 		window.addEventListener("resize", clampPosition);
@@ -16319,7 +16355,6 @@ html[data-backchannel-installed] .chin {
 				right: "auto",
 				bottom: "auto",
 			});
-			notifyMoved();
 		});
 
 		button.addEventListener("pointerup", (event) => {
@@ -38358,12 +38393,17 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	gap:2px;
 }
 
-.app-account-tab-title {
+.app-account-tab-title,
+.app-account-tab-short {
 	font-weight:600;
 	line-height:1.15;
 	overflow:hidden;
 	text-overflow:ellipsis;
 	white-space:nowrap;
+}
+
+.app-account-tab-short {
+	display:none;
 }
 
 .app-account-tab-subtitle {
@@ -38774,8 +38814,12 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 		margin-bottom:0;
 		padding:5px 7px;
 	}
-	.app-account-tab-subtitle {
+	.app-account-tab-subtitle,
+	.app-account-tab-title {
 		display:none;
+	}
+	.app-account-tab-short {
+		display:block;
 	}
 	.app-account-avatar {
 		--avatar-size:23px;
@@ -46127,7 +46171,7 @@ ${accountBackButton("account-manage-back")}
 <div class="app-settings-top"><span id="app-settings-title" class="app-settings-title">Settings</span><span class="app-settings-top-spacer"></span><button id="app-settings-close" class="app-head-icon" type="button" aria-label="Close settings" title="Close">${APP_CLOSE_ICON}</button></div>
 <div class="app-settings-body">
 <nav class="app-settings-nav" aria-label="Settings sections">
-<button type="button" id="account-nav-tab" class="app-settings-tab app-account-tab" data-settings-section="account" aria-label="Account"><span id="account-nav-avatar" class="app-account-avatar account-default-avatar" aria-hidden="true"></span><span class="app-account-tab-text"><span id="account-nav-title" class="app-account-tab-title">Account</span><span id="account-nav-status" class="app-account-tab-subtitle">${privateAccount ? "Sign in to Backchannel" : "Backchannel\u00a0Account"}</span></span></button>
+<button type="button" id="account-nav-tab" class="app-settings-tab app-account-tab" data-settings-section="account" aria-label="Account"><span id="account-nav-avatar" class="app-account-avatar account-default-avatar" aria-hidden="true"></span><span class="app-account-tab-text"><span id="account-nav-title" class="app-account-tab-title">Account</span><span class="app-account-tab-short">Account</span><span id="account-nav-status" class="app-account-tab-subtitle">${privateAccount ? "Sign in to Backchannel" : "Backchannel\u00a0Account"}</span></span></button>
 <button type="button" class="app-settings-tab" data-settings-section="general"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M2.5 5h6.6M12.9 5h.6M2.5 11h.6M6.9 11h6.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="5" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="11" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>General</span></button>
 <button type="button" class="app-settings-tab" data-settings-section="collection"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 10.8l-4 2.7v-10a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Collection</span></button>
 <button type="button" class="app-settings-tab" data-settings-section="appearance"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6c.9 0 1.4-.6 1.4-1.3 0-.7-.5-1-.5-1.6 0-.7.6-1.2 1.3-1.2h1.4a2.2 2.2 0 0 0 2.2-2.2C13.8 4.5 11.2 2.2 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5.2" cy="7.6" r=".95" fill="currentColor"/><circle cx="7.4" cy="5.1" r=".95" fill="currentColor"/><circle cx="10.5" cy="5.6" r=".95" fill="currentColor"/></svg><span>Appearance</span></button>
@@ -46196,7 +46240,7 @@ ${readerMenuHTML()}
 <div class="appearance-row-hint"><a id="app-article-open" target="_blank" rel="noopener noreferrer" aria-label="Open the original page" title="Open the original page" hidden>Open the original page</a></div>
 </div>
 </div>
-<button id="app-search" class="app-stack-button" type="button" aria-label="Search the list" aria-expanded="false" aria-controls="app-search-bar" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
+<button id="app-search" class="app-stack-button" type="button" aria-label="Search the list" aria-expanded="false" aria-controls="app-search-page" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
 <div id="app-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="app-search-input" class="app-search-input" type="search" placeholder="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search Backchannel"><button id="app-search-close" class="app-search-close" type="button">Cancel</button></div><div id="app-search-results" class="app-search-results"></div></div>
 <nav id="app-rail" aria-label="Views">
 <button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutTip("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>

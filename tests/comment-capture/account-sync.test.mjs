@@ -1481,3 +1481,20 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
     assert.deepEqual(app.errors,[]);
   } finally { await app.browser.close(); }
 });
+
+for (const phone of [true, false]) test(`the Settings navigation names the signed-in account ${phone ? '"Account" on a phone' : 'by its email on desktop'}`, {timeout: 20000}, async () => {
+  const remote = {revision:0, ciphertext:null, email:'a.rather.long.reader.address@example.com', capabilities:{emailAvailable:true}};
+  const app = await launchApp({sharedStore:true, values:{[storage]:session}, ...(phone ? {viewport:{width:390,height:844}, hasTouch:true} : {})});
+  try {
+    await mockAccount(app, remote).start;
+    await settings(app);
+    const tab = app.page.locator('#account-nav-tab');
+    assert(await waitFor(async () => await app.page.locator('#account-nav-title').textContent() === remote.email, 6000), 'the account is signed in');
+    const shown = (await tab.innerText()).replace(/\s+/g, ' ').trim();
+    if (phone) {
+      assert.equal(shown, 'Account');
+      assert.equal(await tab.getAttribute('aria-label'), 'Account');
+    } else assert.match(shown, /a\.rather\.long\.reader\.address@example\.com/);
+    assert.deepEqual(app.errors, []);
+  } finally { await app.browser.close(); }
+});

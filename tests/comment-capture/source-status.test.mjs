@@ -239,3 +239,58 @@ test('Sidebar explains when every front-page source is unavailable', {timeout:30
     assert.deepEqual(app.errors,[]);
   } finally {await app.browser.close()}
 });
+
+const savedReddit={...STORIES[0],source:'reddit',id:'abc12',url:'https://framed.example.com/reddit-saved',title:'Saved Reddit article'};
+const freshReddit={kind:'Listing',data:{children:[{kind:'t3',data:{id:'abc12',name:'t3_abc12',title:'Fresh Reddit article',url:'https://framed.example.com/reddit-fresh',permalink:'/r/test/comments/abc12/fresh/',subreddit:'test',author:'poster',score:50,num_comments:7,created_utc:STORIES[0].time,domain:'framed.example.com',is_self:false,over_18:false}}]}};
+const redditListing=url=>/reddit\.com\/r\/[^/]+\.json/.test(url);
+const failedEarlier=now=>({'HNewhere:frontpage_feed:/reddit/front/':{timestamp:now-3600000,lastAttemptAt:now-3600000,lastSuccessAt:now-7200000,dataFetchedAt:now-7200000,status:'unavailable',retryAt:now-3540000,stories:[savedReddit]}});
+
+test('a failure from an earlier session is not reported while the new check is in flight', {timeout:30000}, async()=>{
+  const app=await launchApp({sharedStore:true,settings:{sources:{hn:true,reddit:true},frontPageMode:'sources',updateCheck:false},
+    values:failedEarlier(Date.now()),responses:[{match:redditListing,delay:3000,status:200,json:freshReddit}]});
+  try {
+    await app.page.goto('https://backchnnl.app/');
+    await app.page.locator('#app-rail [data-app-view="source:reddit"]').click();
+    const list=app.page.locator('#app-list-body');
+    let shownWhileChecking=false;
+    const start=Date.now();
+    while(Date.now()-start<6000&&!/Fresh Reddit article/.test(await list.innerText().catch(()=>''))){
+      if(app.requests.some(({url})=>redditListing(url))&&/Reddit is unavailable/.test(await list.innerText().catch(()=>''))) shownWhileChecking=true;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert(app.requests.some(({url})=>redditListing(url)),'the new check is sent');
+    assert(!shownWhileChecking,'no failure is reported while the check is in flight');
+    assert(await waitFor(async()=>/Fresh Reddit article/.test(await list.innerText()),5000),'the fresh listing arrives');
+    assert.equal(await list.locator('.browse-feed-status').count(),0);
+    assert.deepEqual(app.errors,[]);
+  } finally {await app.browser.close()}
+});
+
+test('a check that fails again reports the failure once it settles', {timeout:30000}, async()=>{
+  const app=await launchApp({sharedStore:true,settings:{sources:{hn:true,reddit:true},frontPageMode:'sources',updateCheck:false},
+    values:failedEarlier(Date.now()),responses:[{match:redditListing,delay:1500,status:503,json:{error:'fixture outage'}}]});
+  try {
+    await app.page.goto('https://backchnnl.app/');
+    await app.page.locator('#app-rail [data-app-view="source:reddit"]').click();
+    const list=app.page.locator('#app-list-body');
+    assert(await waitFor(async()=>/Reddit is unavailable right now.*Showing saved articles/.test(await list.innerText()),10000));
+    assert(await list.locator('.browse-title-link',{hasText:'Saved Reddit article'}).count(),'saved articles remain');
+    assert.deepEqual(app.errors,[]);
+  } finally {await app.browser.close()}
+});
+
+for (const mode of ['sources','topics']) {
+  test(`Sync asks Reddit again after an access failure held its Front Page (${mode})`, {timeout:30000}, async()=>{
+    const app=await launchApp({sharedStore:true,settings:{sources:{hn:true,reddit:true},frontPageMode:mode,frontPageTopics:['technology'],updateCheck:false},
+      values:{'HNewhere:reddit_tier':{tier:'archive',timestamp:Date.now()}},responses:[{match:redditListing,status:200,json:freshReddit}]});
+    try {
+      await app.page.goto('https://backchnnl.app/');
+      await app.page.locator('#app-list-body .browse-row').first().waitFor({timeout:10000});
+      assert.equal(app.requests.filter(({url})=>redditListing(url)).length,0,'background loads respect the held access tier');
+      await app.page.locator('#app-list-sync').click();
+      assert(await waitFor(()=>app.requests.some(({url})=>redditListing(url)),6000),'Sync asks Reddit again');
+      assert(await waitFor(()=>app.store.get('HNewhere:reddit_tier')?.tier==='loid',6000),'a successful answer restores access');
+      assert.deepEqual(app.errors,[]);
+    } finally {await app.browser.close()}
+  });
+}

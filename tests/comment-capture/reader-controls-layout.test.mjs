@@ -330,3 +330,28 @@ test('phone Reader keeps the viewport edges clear while pulling to sync', {timeo
   assert.equal(await boxes(), 0, 'the viewport stays clear when pull Sync finishes');
   assert.deepEqual(app.errors, []);
 });
+
+test('every ARIA id reference in Reader names an element that exists', {timeout: 60000}, async () => {
+  const app = await launchApp({sharedStore: true, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  const broken = () => app.page.evaluate(() => {
+    const roots = [document, ...[...document.querySelectorAll('*')].filter((element) => element.shadowRoot).map((element) => element.shadowRoot)];
+    const found = [];
+    for (const root of roots) for (const element of root.querySelectorAll('[aria-controls], [aria-labelledby], [aria-describedby]')) {
+      for (const attribute of ['aria-controls', 'aria-labelledby', 'aria-describedby']) {
+        for (const id of (element.getAttribute(attribute) || '').split(/\s+/).filter(Boolean)) {
+          if (!root.querySelector('#' + CSS.escape(id))) found.push(`${element.id || element.className} ${attribute}=${id}`);
+        }
+      }
+    }
+    return [...new Set(found)];
+  });
+  try {
+    await app.page.goto('https://backchnnl.app/');
+    const title = app.page.locator('#app-list-body .browse-title-link', {hasText: STORIES[0].title}).first();
+    await title.waitFor({timeout: 10000});
+    assert.deepEqual(await broken(), [], 'the list');
+    await title.click();
+    assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id]').count() > 0, 15000));
+    assert.deepEqual(await broken(), [], 'an open article');
+  } finally {await app.browser.close()}
+});

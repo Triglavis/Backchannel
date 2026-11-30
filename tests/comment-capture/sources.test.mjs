@@ -55,3 +55,44 @@ test("source adapters preserve discussions, comments, and parent-child links", {
     await browser.close();
   }
 });
+
+test("Hacker News lookups admit the same page under www, arXiv and parameter variants", { timeout: 30000 }, async () => {
+  const path = process.env.BC_SCRIPT || new URL("../../HNewhere.user.js", import.meta.url);
+  const source = await readFile(path, "utf8");
+  const regions = [...source.matchAll(/\/\/ #region hnewhere-test-export([\s\S]*?)\/\/ #endregion hnewhere-test-export/g)].map((match) => match[1]);
+  const cases = [
+    ["https://example.com/post/a", "https://www.example.com/post/a", true],
+    ["http://www.example.com/post/a/", "https://example.com/post/a", true],
+    ["https://arxiv.org/abs/2401.12345", "https://arxiv.org/pdf/2401.12345v2", true],
+    ["http://arxiv.org/pdf/2401.12345v1.pdf", "https://arxiv.org/abs/2401.12345", true],
+    ["http://arxiv.org/abs/cs/0512096", "https://arxiv.org/pdf/cs/0512096v2", true],
+    ["http://arxiv.org/abs/math.GT/0309136", "https://arxiv.org/pdf/math.GT/0309136v1", true],
+    ["https://arxiv.org/html/2401.12345v1", "https://export.arxiv.org/abs/2401.12345", true],
+    ["https://www.example.com/news/x/?l", "https://www.example.com/news/x/", true],
+    ["https://example.com/news/x?l", "https://www.example.com/news/x", true],
+    ["https://arxiv.org/abs/2401.12346", "https://arxiv.org/pdf/2401.12345", false],
+    ["https://blog.example.com/?p=123", "https://blog.example.com/", false],
+    ["https://example.com/index.php?p=1", "https://example.com/index.php", false],
+    ["https://www.example.com/watch?v=xyz", "https://www.example.com/watch?v=abc", false],
+    ["https://example.org/post/a", "https://example.com/post/a", false],
+    ["https://sub.example.com/post/a", "https://example.com/post/a", false],
+    ["https://notarxiv.org/abs/2401.12345", "https://arxiv.org/abs/2401.12345", false],
+  ];
+  const browser = await ({ chromium, firefox, webkit }[process.env.ENGINE] || chromium).launch();
+  const page = await browser.newPage();
+  try {
+    const result = await page.evaluate(({ code, cases }) => {
+      const api = new Function(code + "\nreturn { hnStoryMatches, hnLookupQueries };")();
+      return {
+        matches: cases.map(([hit, address]) => api.hnStoryMatches(hit, address)),
+        page: api.hnLookupQueries("https://www.example.com/post/a?utm_source=x"),
+        paper: api.hnLookupQueries("https://arxiv.org/pdf/2401.12345v2"),
+      };
+    }, { code: regions.join("\n"), cases });
+    cases.forEach(([hit, address, expected], index) => assert.equal(result.matches[index], expected, `${hit} for ${address}`));
+    assert.deepEqual(result.page, ["https://www.example.com/post/a?utm_source=x", "example.com/post/a"]);
+    assert.deepEqual(result.paper, ["https://arxiv.org/pdf/2401.12345v2", "arxiv.org 2401.12345"]);
+  } finally {
+    await browser.close();
+  }
+});
