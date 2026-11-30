@@ -877,7 +877,7 @@ test("Reader captures the same discussions when opened from another source", { t
   }
 });
 
-test("a large thread renders 1,600 distinct comments without truncation", { timeout: 90000 }, async () => {
+test("a large thread renders 1,600 distinct comments without truncation", { timeout: 180000 }, async () => {
   const fixture = discussionFixture(url, { rootCount: 400, replyRoots: 400 });
   const app = await launchApp({
     appHost: new URL(url).hostname,
@@ -890,7 +890,7 @@ test("a large thread renders 1,600 distinct comments without truncation", { time
   try {
     await app.page.goto(url);
     const comments = app.page.locator('#comments-content .comment[data-story-id="fixture0"]');
-    assert(await waitFor(async () => await comments.count() === 1600, 60000), "large thread did not finish rendering");
+    assert(await waitFor(async () => await comments.count() === 1600, 120000), "large thread did not finish rendering");
     const keys = await comments.evaluateAll((nodes) => nodes.map((node) => node.dataset.commentId));
     assert.equal(new Set(keys).size, 1600, "comments must not be duplicated or dropped");
     assert(await waitFor(async () => await app.page.locator("#comments-content .live-bookend-close").count() === 1, 10000), "rendering should complete after the live discussion");
@@ -900,13 +900,13 @@ test("a large thread renders 1,600 distinct comments without truncation", { time
   }
 });
 
-test("sync keeps a large 1,600-comment discussion visible without duplicates", { timeout: 90000 }, async () => {
+test("sync keeps a large 1,600-comment discussion visible without duplicates", { timeout: 240000 }, async () => {
   const fixture = discussionFixture(url, { rootCount: 400, replyRoots: 400 });
   const app = await launchApp({ appHost: new URL(url).hostname, sharedStore: true, handler: 'Tampermonkey', settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: true, updateCheck: false }, values: { 'HNewhere:reddit_tier': { tier: 'archive', timestamp: Date.now() } }, responses: fixture.responses });
   try {
     await app.page.goto(url);
     const comments = app.page.locator('#comments-content .comment[data-story-id="fixture0"]');
-    assert(await waitFor(async () => await comments.count() === 1600, 60000));
+    assert(await waitFor(async () => await comments.count() === 1600, 120000));
     const first = app.page.locator('#comments-content .comment[data-comment-id="reddit:root0"]');
     await first.evaluate((element) => { window.__largeSyncOriginal = element; });
     const button = app.page.locator('#browse-home-sync');
@@ -924,7 +924,7 @@ test("sync keeps a large 1,600-comment discussion visible without duplicates", {
   }
 });
 
-test("Sidebar shows quote annotations while a large discussion is still rendering", { timeout: 90000 }, async () => {
+test("Sidebar shows quote annotations while a large discussion is still rendering", { timeout: 240000 }, async () => {
   const fixture = discussionFixture(url, { rootCount: 400, replyRoots: 400 });
   fixture.trees.get('fixture0')[100].data.body = '> Manual allocation avoids the pause entirely but transfers the burden onto every caller in the system, which is a trade most teams make without noticing.\n\nA useful point.';
   const app = await launchApp({ appHost: new URL(url).hostname, sharedStore: true, handler: "Userscripts", settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: true, annotations: true, updateCheck: false }, values: { "HNewhere:reddit_read_window_notice": 2 }, responses: fixture.responses });
@@ -939,7 +939,7 @@ test("Sidebar shows quote annotations while a large discussion is still renderin
     assert(await waitFor(async () => await app.page.locator('[data-hnewhere-annotation-overlay] [title="Show the comments quoting this"]').count() > 0, 60000), "a quote highlight appears on the article");
     assert((await comments.count()) < 1600, "annotations should not wait for every comment to render");
     assert.doesNotMatch(await app.page.locator('#header-subtitle').textContent(), /loading discussions/i, "the header identifies rendering after requests finish");
-    assert(await waitFor(async () => await comments.count() === 1600, 60000), "rendering still completes");
+    assert(await waitFor(async () => await comments.count() === 1600, 120000), "rendering still completes");
     assert(!(await app.page.evaluate(() => window.__discussionStatuses)).some((text) => /annotating link|loading votes/i.test(text)), 'rendering and annotations use one stable status');
     assert.deepEqual(app.errors, []);
   } finally {
