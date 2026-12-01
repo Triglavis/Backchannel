@@ -12563,12 +12563,7 @@ button {
 		}
 		if ([...doc.querySelectorAll('input[type="password"]')].some(visible)) return true;
 		if (prose >= 80) return false;
-		if (doc.querySelector('[role="application"], [contenteditable="true"], [contenteditable=""]')) return true;
-		const screen = innerWidth * innerHeight;
-		return [...doc.querySelectorAll("canvas")].some((canvas) => {
-			const box = canvas.getBoundingClientRect();
-			return box.width * box.height > screen * 0.3;
-		});
+		return Boolean(doc.querySelector('[role="application"], [contenteditable="true"], [contenteditable=""]'));
 	}
 
 	function isHiddenSite(url = location.href) {
