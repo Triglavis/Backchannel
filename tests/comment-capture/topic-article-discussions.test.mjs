@@ -570,7 +570,9 @@ test("a private Collection topic loads its known saved discussion IDs without se
 	await list.getByText(/Comment 1 on Firing ceramic glazes/i).waitFor();
 	assert(requests.filter(({ url }) => url.startsWith("https://hacker-news.firebaseio.com/")).every(({ anonymous }) => anonymous));
 	assert.equal(page.url(), "https://backchnnl.app/");
-	assert.deepEqual(requests.filter(({ url }) => url.startsWith(api)).map(({ url, method, anonymous, hasBody }) =>
+	const placementRequests = requests.filter(({ url }) => url === api + "/placement");
+	assert(placementRequests.every(({ method, anonymous, hasBody }) => method === "GET" && anonymous === true && hasBody === undefined));
+	assert.deepEqual(requests.filter(({ url }) => url.startsWith(api) && url !== api + "/placement").map(({ url, method, anonymous, hasBody }) =>
 		[url, method, anonymous, hasBody]), [[api, "GET", true, undefined]]);
 	assert.equal(await page.locator('.app-topic-sources [data-topic-thread*="priv007"]').count(), 1);
 	assert.equal(requests.some(({ url }) => [id, "priv007", ...bookmarks.map((story) => new URL(story.url).hostname)]
