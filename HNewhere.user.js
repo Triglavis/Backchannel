@@ -14318,6 +14318,7 @@ html[data-backchannel-installed] .chin {
 		frontPageLoads.clear();
 		frontPageJobs.clear();
 		sharedTopicCache = null;
+		topicPlacementCache = null;
 		wikiTopicPhotos = undefined;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
@@ -46429,7 +46430,12 @@ ${readingListShareHTML()}
 		await refreshAppSources({ startup: true });
 		if (linkedTopic && appState.topicArticleIntent === linkedTopic) {
 			const index = await loadSharedTopicIndex();
-			const topic = index?.topics.get(linkedTopic) || index?.topics.get(index.redirects?.get(linkedTopic));
+			let topic = index?.topics.get(linkedTopic) || index?.topics.get(index.redirects?.get(linkedTopic));
+			if (!topic) {
+				const placement = await loadTopicPlacement();
+				const node = placement?.nodes[placement.nodeAt.get(linkedTopic)];
+				if (node) topic = { id: node.id, kind: node.level, label: node.name };
+			}
 			if (topic && appState.topicArticleIntent === linkedTopic) {
 				const group = { ...topic, rows: [], extraRows: [] };
 				openAppTopicArticle(group, { standalone: true });
@@ -50043,6 +50049,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const TOPIC_INDEX_DB = "backchannel-topic-index";
 	const TOPIC_INDEX_STORE = "index";
 	const TOPIC_INDEX_RECORD = "current";
+	const TOPIC_PLACEMENT_URL = SHARED_TOPIC_INDEX_URL + "/placement";
+	const TOPIC_PLACEMENT_REVISION = 1;
+	const TOPIC_PLACEMENT_DB = "backchannel-topic-placement";
+	const TOPIC_PLACEMENT_STORE = "placement";
 	const WIKI_TOPIC_PHOTOS_KEY = "HNewhere:wikipedia_topic_images";
 	const WIKI_TOPIC_PHOTO_DAY = 86_400_000;
 	const WIKI_TOPIC_ARTICLE_PROPS = {
@@ -50148,6 +50158,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	let wikiTopicPhotoRetryAt = 0;
 	let sharedTopicCache;
 	let sharedTopicRequest;
+	let topicPlacementCache;
+	let topicPlacementRequest;
 
 	function canonicalSharedTopicURL(value) {
 		try {
@@ -50187,7 +50199,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function isSharedTopicId(id) {
-		return typeof id === "string" && id.length <= 272 && /^(?:topic|story|coverage):[^\s\x00-\x1f]+$/u.test(id);
+		return typeof id === "string" && id.length <= 272 && /^(?:topic|story|coverage|storyline|theme):[^\s\x00-\x1f]+$/u.test(id);
 	}
 
 	function parseSharedTopic(topic) {
@@ -50245,7 +50257,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { topics, pages, posts, topicPages, reviewedPages, imagesBySubject, redirects, generatedAt: Date.parse(data.generatedAt) };
 	}
 
-	function withTopicIndexStore(mode, operate) {
+	function withTopicIndexStore(mode, operate, database = TOPIC_INDEX_DB, storeName = TOPIC_INDEX_STORE) {
 		return new Promise((resolve) => {
 			if (!onStartPage() || window.top !== window.self) {
 				resolve(null);
@@ -50253,19 +50265,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			let open;
 			try {
-				open = indexedDB.open(TOPIC_INDEX_DB, 1);
+				open = indexedDB.open(database, 1);
 			} catch {
 				resolve(null);
 				return;
 			}
-			open.onupgradeneeded = () => open.result.createObjectStore(TOPIC_INDEX_STORE);
+			open.onupgradeneeded = () => open.result.createObjectStore(storeName);
 			open.onerror = () => resolve(null);
 			open.onblocked = () => resolve(null);
 			open.onsuccess = () => {
 				const db = open.result;
-				if (!db.objectStoreNames.contains(TOPIC_INDEX_STORE)) {
+				if (!db.objectStoreNames.contains(storeName)) {
 					db.close();
-					indexedDB.deleteDatabase(TOPIC_INDEX_DB);
+					indexedDB.deleteDatabase(database);
 					resolve(null);
 					return;
 				}
@@ -50274,8 +50286,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					resolve(value);
 				};
 				try {
-					const transaction = db.transaction(TOPIC_INDEX_STORE, mode);
-					const request = operate(transaction.objectStore(TOPIC_INDEX_STORE));
+					const transaction = db.transaction(storeName, mode);
+					const request = operate(transaction.objectStore(storeName));
 					transaction.oncomplete = () => done(request.result ?? null);
 					transaction.onerror = () => done(null);
 					transaction.onabort = () => done(null);
@@ -50357,6 +50369,91 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			return sharedTopicCache.index;
 		})().finally(() => { sharedTopicRequest = null; });
+	}
+
+	function parseTopicPlacement(data) {
+		if (data?.version !== 1 || !Number.isFinite(Date.parse(data.generatedAt)) || !Array.isArray(data.interests) ||
+			!Array.isArray(data.nodes) || !Array.isArray(data.stories)) return null;
+		const interests = data.interests.map((id) => (typeof id === "string" ? id : ""));
+		const position = (value, below) => (Number.isSafeInteger(value) && value >= 0 && value < below ? value : -1);
+		const label = (value) => (typeof value === "string" && value.trim() && value.length <= 512 ? value.trim() : "");
+		const nodes = [];
+		for (const [index, entry] of data.nodes.entries()) {
+			if (!Array.isArray(entry) || !isSharedTopicId(entry[0]) || typeof entry[1] !== "string" || !label(entry[2])) return null;
+			nodes.push({ id: entry[0], level: entry[1], name: label(entry[2]), parent: position(entry[3], index),
+				interest: position(entry[4], interests.length), reliable: entry[5] === 1 });
+		}
+		const stories = data.stories.filter((entry) => Array.isArray(entry) && isSharedTopicId(entry[0]) && label(entry[1]))
+			.map((entry) => ({ id: entry[0], label: label(entry[1]), parent: position(entry[2], nodes.length),
+				interest: position(entry[3], interests.length), reliable: entry[4] === 1 }));
+		return {
+			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories,
+			nodeAt: new Map(nodes.map(({ id }, index) => [id, index])), storyAt: new Map(stories.map(({ id }, index) => [id, index])),
+		};
+	}
+
+	function keepTopicPlacement(record) {
+		return withTopicIndexStore("readwrite", (store) => store.put(record, TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+	}
+
+	async function storedTopicPlacement() {
+		const record = await withTopicIndexStore("readonly", (store) => store.get(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+		if (!record || typeof record.text !== "string") return null;
+		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
+		if (!(Number(record.fetchedAt) > cleared)) {
+			await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(record.text); } catch {}
+		const placement = parseTopicPlacement(data);
+		return placement && {
+			placement, revision: record.revision, fetchedAt: Number(record.fetchedAt),
+			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
+		};
+	}
+
+	function loadTopicPlacement() {
+		if (topicPlacementCache?.until > Date.now()) return Promise.resolve(topicPlacementCache.placement);
+		return topicPlacementRequest ??= (async () => {
+			const saved = await storedTopicPlacement();
+			const stored = saved?.revision === TOPIC_PLACEMENT_REVISION ? saved.placement : null;
+			const age = Date.now() - saved?.fetchedAt;
+			if (stored && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
+				topicPlacementCache = { placement: stored, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+				return stored;
+			}
+
+			const etag = stored && validETag(saved.etag) ? saved.etag : "";
+			const requestPlacement = (url) => requestResource({
+				url, method: "GET", anonymous: true,
+				headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
+			}, 5_000);
+			const primary = await requestPlacement(TOPIC_PLACEMENT_URL);
+			const response = primary?.status ? primary : await requestPlacement(SHARED_TOPIC_FALLBACK_URL + "/placement");
+			const fallback = stored || topicPlacementCache?.placement || null;
+			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
+			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
+				const fetchedAt = Date.now();
+				topicPlacementCache = { placement: stored, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
+				keepTopicPlacement({ revision: saved.revision, fetchedAt, etag, text: saved.text });
+				return stored;
+			}
+			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
+			let data;
+			if (text) {
+				try { data = JSON.parse(text); } catch {}
+			}
+			const placement = parseTopicPlacement(data);
+			if (placement && (!fallback || placement.generatedAt >= fallback.generatedAt)) {
+				const fetchedAt = Date.now();
+				topicPlacementCache = { placement, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
+				keepTopicPlacement({ revision: TOPIC_PLACEMENT_REVISION, fetchedAt, etag: validETag(validator) ? validator : "", text });
+			} else {
+				topicPlacementCache = { placement: fallback, until: Date.now() + 60_000 };
+			}
+			return topicPlacementCache.placement;
+		})().finally(() => { topicPlacementRequest = null; });
 	}
 
 	function parseSharedTopicCoverage(data) {
@@ -51750,7 +51847,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function appTopicArticlePublicId(id) {
-		return isSharedTopicId(id) && /^(?:topic|story|coverage):[\p{L}\p{N}][\p{L}\p{M}\p{N}_.-]*$/u.test(id);
+		return isSharedTopicId(id) && /^(?:topic|story|coverage|storyline|theme):[\p{L}\p{N}][\p{L}\p{M}\p{N}_.-]*$/u.test(id);
 	}
 
 	function appTopicArticleText(value, limit) {

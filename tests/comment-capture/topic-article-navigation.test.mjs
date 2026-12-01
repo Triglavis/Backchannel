@@ -310,6 +310,73 @@ test("a shared former topic address opens its current brief without any local me
 	assert.deepEqual(app.errors, []);
 });
 
+const interests = ["world", "us", "business", "technology", "entertainment", "sports", "science", "health"];
+const harborWeek = { id: "storyline:harbor-week", name: "Harbor bridge week: inspections, closure and reopening" };
+const placementURL = api + "/placement";
+function placementFixture({ nodes = [[harborWeek.id, "storyline", harborWeek.name, -1, 3, 1]], stories } = {}) {
+	return {
+		version: 1, generatedAt: new Date().toISOString(), interests, nodes,
+		stories: stories || [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge"]],
+		pages: reports.filter(({ topic }) => topic === 0).map(({ url }) => [url.slice(8), 0]),
+	};
+}
+function eventArticle(event = harborWeek) {
+	return { ...responseFor(0), topic: { id: event.id, kind: "storyline", label: event.name } };
+}
+const placementTraffic = (app) => app.requests.filter(({ url }) => url === placementURL);
+
+test("an event's Topic Article opens from its address with its placement name", async (t) => {
+	const app = await openReader({
+		responses: [
+			{ match: (url) => url === placementURL, json: placementFixture() },
+			{ match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() },
+		],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base + "?topic=" + encodeURIComponent(harborWeek.id));
+	await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await articlePane(page).getByText(summaries[0], { exact: false }).first().waitFor();
+	assert.deepEqual(traffic(app).map(({ url }) => new URL(url).searchParams.get("id")), [harborWeek.id]);
+	assert.equal(new URL(page.url()).searchParams.get("topic"), harborWeek.id);
+	assert.deepEqual(app.errors, []);
+});
+
+test("the placement file is kept with its ETag and revalidated after three hours", async (t) => {
+	const route = { match: (url) => url === placementURL, json: placementFixture(), headers: 'content-type: application/json\r\netag: W/"placement-v1-1"' };
+	const app = await openReader({
+		responses: [route, { match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() }],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const openEvent = async () => {
+		await page.goto(base + "?topic=" + encodeURIComponent(harborWeek.id));
+		await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	};
+	await openEvent();
+	assert.equal(placementTraffic(app).length, 1);
+	await openEvent();
+	assert.equal(placementTraffic(app).length, 1, "a fresh stored copy is used without a request");
+	await page.evaluate(() => new Promise((resolve, reject) => {
+		const open = indexedDB.open("backchannel-topic-placement");
+		open.onerror = () => reject(open.error);
+		open.onsuccess = () => {
+			const transaction = open.result.transaction("placement", "readwrite");
+			const store = transaction.objectStore("placement");
+			const read = store.get("current");
+			read.onsuccess = () => store.put({ ...read.result, fetchedAt: Date.now() - 4 * 60 * 60 * 1000 }, "current");
+			transaction.oncomplete = () => { open.result.close(); resolve(); };
+			transaction.onerror = () => reject(transaction.error);
+		};
+	}));
+	Object.assign(route, { status: 304, text: "", json: undefined });
+	await openEvent();
+	const requests = placementTraffic(app);
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1].headers["If-None-Match"], 'W/"placement-v1-1"');
+	assert.deepEqual(app.errors, []);
+});
+
 test("a shared topic keeps By link selected and returns desktop keyboard focus to that list", async (t) => {
 	const app = await openReader({ byTopic: false });
 	t.after(() => app.browser.close());
