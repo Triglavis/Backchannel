@@ -719,7 +719,7 @@ function topicItemResponses() {
 }
 
 async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [] } = {}) {
-	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
+	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
 		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
 		settings: {
@@ -885,4 +885,56 @@ test("a Sidebar topic whose threads won't load keeps its trail and says so", asy
 	assert.equal(await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).count(), 1);
 	assert.deepEqual(app.errors, []);
 });
+
+const sidebarCrumb = (page, name) => sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).getByRole("button", { name, exact: true });
+
+async function openSidebarTopicCard(page, index = 0) {
+	await sidebarCard(page, index).click();
+	await sidebarTopic(page).getByRole("heading", { name: topics[index].label, exact: true }).waitFor();
+	await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).locator(".app-topic-crumb").nth(2).waitFor();
+}
+
+test("the All Front Pages crumb returns to the Sidebar's topic list", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await openSidebarTopicCard(page);
+	await sidebarCrumb(page, "All Front Pages").click();
+	await sidebarList(page).locator(".app-topic-row").first().waitFor();
+	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("browsing")), true);
+	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "true");
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	assert.equal(await sidebarTopic(page).count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a followed interest crumb selects its Front Pages view in the Sidebar", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#browse-view #app-topics-tab").click();
+	await openSidebarTopicCard(page);
+	await sidebarCrumb(page, "Technology").click();
+	await page.locator('#browse-home-filters [data-browse-view="topic:technology"][aria-pressed="true"]').waitFor();
+	await sidebarCard(page, 0).waitFor();
+	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an event crumb opens the event's discussion in the Sidebar", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await openSidebarTopicCard(page);
+	await sidebarCrumb(page, harborWeek.name).click();
+	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89102][0] }).waitFor();
+	const trail = sidebarTopic(page).getByRole("navigation", { name: "Topic trail" });
+	await trail.locator(".app-topic-crumb").nth(1).waitFor();
+	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["All Front Pages", "Technology"]);
+	assert.deepEqual(app.errors, []);
+});
+
 

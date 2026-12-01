@@ -50456,11 +50456,24 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			nodes.push({ id: entry[0], level: entry[1], name: label(entry[2]), parent: position(entry[3], index),
 				interest: position(entry[4], interests.length), reliable: entry[5] === 1 });
 		}
-		const stories = data.stories.filter((entry) => Array.isArray(entry) && isSharedTopicId(entry[0]) && label(entry[1]))
-			.map((entry) => ({ id: entry[0], label: label(entry[1]), parent: position(entry[2], nodes.length),
-				interest: position(entry[3], interests.length), reliable: entry[4] === 1 }));
+		const stories = [];
+		const kept = new Map();
+		for (const [index, entry] of data.stories.entries()) {
+			if (!Array.isArray(entry) || !isSharedTopicId(entry[0]) || !label(entry[1])) continue;
+			kept.set(index, stories.length);
+			stories.push({ id: entry[0], label: label(entry[1]), parent: position(entry[2], nodes.length),
+				interest: position(entry[3], interests.length), reliable: entry[4] === 1,
+				terms: typeof entry[5] === "string" ? entry[5].split(" ").filter(Boolean) : [] });
+		}
+		const storyPages = new Map();
+		for (const entry of Array.isArray(data.pages) ? data.pages : []) {
+			const story = Array.isArray(entry) && typeof entry[0] === "string" && entry[0].length <= 2048 ? kept.get(entry[1]) : undefined;
+			if (story === undefined) continue;
+			if (!storyPages.has(story)) storyPages.set(story, []);
+			storyPages.get(story).push(entry[0]);
+		}
 		return {
-			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories,
+			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages,
 			nodeAt: new Map(nodes.map(({ id }, index) => [id, index])), storyAt: new Map(stories.map(({ id }, index) => [id, index])),
 		};
 	}
@@ -52839,6 +52852,44 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 	}
 
+	async function openSidebarTopicCrumb(ui, { kind, id, label }) {
+		if (kind === "node") {
+			const discussions = await sidebarEventDiscussions(id);
+			await openSidebarTopic(ui, { id, label, kind: "storyline", discussions });
+			return;
+		}
+		await closeSidebarTopic(ui);
+		const state = ui.browseHome;
+		if (!state) return;
+		state.topicsMode = true;
+		save(APP_TOPICS_MODE_KEY, true).catch(console.error);
+		state.view = state.frontView = kind === "interest" ? "topic:" + id : "all";
+		if (isBrowsing(ui)) renderBrowseView(ui, { view: state.view }).catch(console.error);
+		else setBrowseMode(ui, true, { tab: "front" });
+	}
+
+	async function sidebarEventDiscussions(nodeId) {
+		const [placement, index] = await Promise.all([loadTopicPlacement(), loadSharedTopicIndex()]);
+		const node = placement?.nodeAt.get(nodeId);
+		if (node === undefined) return [];
+		const within = (parent) => {
+			for (let at = parent; at >= 0; at = placement.nodes[at].parent) if (at === node) return true;
+			return false;
+		};
+		const found = new Map();
+		placement.stories.forEach((story, position) => {
+			if (!within(story.parent)) return;
+			for (const key of placement.storyPages.get(position) || []) {
+				for (const [threadKey, comments] of index?.posts.get(key) || []) {
+					const thread = parseSourceKey(threadKey);
+					const discussion = thread && knownDiscussionFromFeed({ source: thread.source, id: thread.id, url: "https://" + key, title: story.label, descendants: comments });
+					if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+				}
+			}
+		});
+		return [...found.values()];
+	}
+
 	async function closeSidebarTopic(ui) {
 		if (!sidebarTopicView) return;
 		sidebarTopicView = null;
@@ -52863,11 +52914,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const title = document.createElement("h3");
 		title.id = "sidebar-topic-title";
 		title.textContent = view.label;
-		section.append(sidebarTopicTrail(view.trail, { followed: new Set(ui.browseHome?.topicIds || []) }), title);
+		section.append(sidebarTopicTrail(view.trail, {
+			followed: new Set(ui.browseHome?.topicIds || []), onCrumb: (entry) => openSidebarTopicCrumb(ui, entry).catch(console.error),
+		}), title);
 		return section;
 	}
 
-	function sidebarTopicTrail(trail, { followed = new Set() } = {}) {
+	function sidebarTopicTrail(trail, { followed = new Set(), onCrumb = null } = {}) {
 		const nav = document.createElement("nav");
 		nav.className = "app-topic-trail";
 		nav.setAttribute("aria-label", "Topic trail");
@@ -52883,7 +52936,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const crumb = document.createElement(plain ? "span" : "button");
 			crumb.className = "app-topic-crumb";
 			crumb.textContent = entry.label;
-			if (!plain) crumb.type = "button";
+			if (!plain) {
+				crumb.type = "button";
+				crumb.onclick = () => onCrumb?.(entry);
+			}
 			crumb.dataset.crumb = entry.kind;
 			nav.append(crumb, separator());
 		}
