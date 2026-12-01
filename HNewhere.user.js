@@ -50126,6 +50126,18 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const TOPIC_PLACEMENT_REVISION = 1;
 	const TOPIC_PLACEMENT_DB = "backchannel-topic-placement";
 	const TOPIC_PLACEMENT_STORE = "placement";
+	const TOPIC_PLACEMENT_KEY = "HNewhere:topic_placement";
+	const TOPIC_PLACEMENT_MIN_SHARED = 3;
+	const TOPIC_PLACEMENT_EVENT_POSTS = 12;
+	const PLACEMENT_SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
+	const PLACEMENT_STOP_WORDS = new Set((
+		"a an as at by in is it of on or so to up via vs about above after again also among and another are back been before being below both but can could did does doing down each " +
+		"even ever every first for from get getting had has have having here how into its just last less like made make making " +
+		"he she many may might more most much must new next nor not now off once one only other our out over own really same say says " +
+		"see should since some still such than that the their them then there these they this those through time too under " +
+		"until use used uses using very want was way well were what when where which while who why will with without would years " +
+		"you your today tomorrow yesterday developer developers tech update updates released release better now introducing guide"
+	).split(/\s+/));
 	const WIKI_TOPIC_PHOTOS_KEY = "HNewhere:wikipedia_topic_images";
 	const WIKI_TOPIC_PHOTO_DAY = 86_400_000;
 	const WIKI_TOPIC_ARTICLE_PROPS = {
@@ -50454,7 +50466,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		for (const [index, entry] of data.nodes.entries()) {
 			if (!Array.isArray(entry) || !isSharedTopicId(entry[0]) || typeof entry[1] !== "string" || !label(entry[2])) return null;
 			nodes.push({ id: entry[0], level: entry[1], name: label(entry[2]), parent: position(entry[3], index),
-				interest: position(entry[4], interests.length), reliable: entry[5] === 1 });
+				interest: position(entry[4], interests.length), reliable: entry[5] === 1,
+				posts: (Array.isArray(entry[6]) ? entry[6] : []).filter((post) => Array.isArray(post) && typeof post[0] === "string" &&
+					post[0].length <= 220 && parseSourceKey(post[0]) && Number.isSafeInteger(post[1]) && post[1] >= 0).slice(0, TOPIC_PLACEMENT_EVENT_POSTS) });
 		}
 		const stories = [];
 		const kept = new Map();
@@ -50466,28 +50480,80 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				terms: typeof entry[5] === "string" ? entry[5].split(" ").filter(Boolean) : [] });
 		}
 		const storyPages = new Map();
+		const pageStory = new Map();
+		const looseStory = new Map();
 		for (const entry of Array.isArray(data.pages) ? data.pages : []) {
 			const story = Array.isArray(entry) && typeof entry[0] === "string" && entry[0].length <= 2048 ? kept.get(entry[1]) : undefined;
 			if (story === undefined) continue;
 			if (!storyPages.has(story)) storyPages.set(story, []);
 			storyPages.get(story).push(entry[0]);
+			if (!pageStory.has(entry[0])) pageStory.set(entry[0], story);
+			const loose = placementShareFreeKey(entry[0]);
+			if (!looseStory.has(loose)) looseStory.set(loose, story);
 		}
 		return {
-			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages,
+			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages, pageStory, looseStory,
 			nodeAt: new Map(nodes.map(({ id }, index) => [id, index])), storyAt: new Map(stories.map(({ id }, index) => [id, index])),
 		};
 	}
 
+	function placementTitleTerms(title) {
+		const words = String(title || "").match(/[\p{L}\p{N}]+/gu) || [];
+		return [...new Set(words.map((word) => word.toLowerCase()).filter((word) => word.length >= 2 && !PLACEMENT_STOP_WORDS.has(word) && /\p{L}/u.test(word)))];
+	}
+
+	function placementShareFreeKey(key) {
+		const at = key.indexOf("?");
+		if (at < 0) return key;
+		const params = new URLSearchParams(key.slice(at + 1));
+		for (const name of new Set(params.keys())) {
+			if (PLACEMENT_SHARE_PARAMETER.test(name) || (name.toLowerCase() === "cmp" && params.getAll(name).every((value) => /^share[_-]/i.test(value)))) params.delete(name);
+		}
+		const rest = params.toString();
+		return key.slice(0, at) + (rest ? "?" + rest : "");
+	}
+
+	function placeTopicPage(placement, { key = "", title = "" } = {}) {
+		if (!placement?.stories.length) return null;
+		let story = key ? placement.pageStory.get(key) ?? placement.looseStory.get(placementShareFreeKey(key)) ?? -1 : -1;
+		if (story < 0 && title) {
+			const wanted = new Set(placementTitleTerms(title));
+			let best = null;
+			if (wanted.size >= TOPIC_PLACEMENT_MIN_SHARED) {
+				placement.stories.forEach(({ terms }, index) => {
+					const shared = terms.filter((term) => wanted.has(term)).length;
+					const pages = placement.storyPages.get(index)?.length || 0;
+					if (shared >= TOPIC_PLACEMENT_MIN_SHARED && (!best || shared > best.shared || (shared === best.shared && pages > best.pages))) best = { index, shared, pages };
+				});
+			}
+			story = best ? best.index : -1;
+		}
+		if (story < 0 || !placement.stories[story]) return null;
+		const path = [];
+		for (let node = placement.stories[story].parent; node >= 0; node = placement.nodes[node].parent) path.push(node);
+		const opening = path.find((node) => placement.nodes[node].level === "storyline" && placement.nodes[node].reliable);
+		return { story, path, openingNode: opening ?? null, storyReliable: placement.stories[story].reliable };
+	}
+
+	function topicPlacementIndexed() {
+		return onStartPage() && window.top === window.self;
+	}
+
 	function keepTopicPlacement(record) {
+		if (!topicPlacementIndexed()) return save(TOPIC_PLACEMENT_KEY, record);
 		return withTopicIndexStore("readwrite", (store) => store.put(record, TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
 	}
 
 	async function storedTopicPlacement() {
-		const record = await withTopicIndexStore("readonly", (store) => store.get(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+		const indexed = topicPlacementIndexed();
+		const record = indexed
+			? await withTopicIndexStore("readonly", (store) => store.get(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE)
+			: await load(TOPIC_PLACEMENT_KEY, null);
 		if (!record || typeof record.text !== "string") return null;
 		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
 		if (!(Number(record.fetchedAt) > cleared)) {
-			await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+			if (indexed) await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+			else await forget(TOPIC_PLACEMENT_KEY);
 			return null;
 		}
 		let data;

@@ -718,7 +718,7 @@ function topicItemResponses() {
 	return responses;
 }
 
-async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [] } = {}) {
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute() } = {}) {
 	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
 		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
@@ -738,7 +738,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 		},
 		responses: [
 			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages } },
-			placementRoute(), ...topicItemResponses(), ...responses,
+			placement, ...topicItemResponses(), ...responses,
 		],
 	});
 	app.page.setDefaultTimeout(8000);
@@ -750,7 +750,7 @@ async function showSidebarHome(page) {
 	await page.goto(sidebarArticle);
 	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	await page.locator("#browse-toggle .wordmark-root").click();
-	await sidebarList(page).locator(".browse-row, .app-topic-row").first().waitFor();
+	await sidebarList(page).locator(".browse-row, .app-topic-row, .browse-empty").first().waitFor();
 }
 
 test("the Sidebar's Front Pages show By link | By topic when a topic has two links", async (t) => {
@@ -937,4 +937,29 @@ test("an event crumb opens the event's discussion in the Sidebar", async (t) => 
 	assert.deepEqual(app.errors, []);
 });
 
+test("the Sidebar keeps the placement file in script storage and revalidates it", async (t) => {
+	const route = placementRoute(undefined, { headers: 'content-type: application/json\r\netag: W/"placement-v1-7"' });
+	const app = await openSidebarHome({ byTopic: true, placement: route });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await openSidebarTopicCard(page);
+	assert.equal(placementTraffic(app).length, 1);
+	const stored = app.store.get("HNewhere:topic_placement");
+	assert.equal(stored?.etag, 'W/"placement-v1-7"');
+	assert.equal(typeof stored?.text, "string");
+	await showSidebarHome(page);
+	await sidebarCard(page, 1).click();
+	await sidebarTopic(page).getByRole("heading", { name: topics[1].label, exact: true }).waitFor();
+	await page.waitForTimeout(500);
+	assert.equal(placementTraffic(app).length, 1, "a fresh stored copy is used on the next page");
+	app.store.set("HNewhere:topic_placement", { ...stored, fetchedAt: Date.now() - 4 * 60 * 60 * 1000 });
+	Object.assign(route, { status: 304, text: "", json: undefined });
+	await showSidebarHome(page);
+	await page.locator("#browse-home-unread-filter").click();
+	await openSidebarTopicCard(page);
+	const requests = placementTraffic(app);
+	assert.equal(requests.length, 2);
+	assert.equal(requests[1].headers["If-None-Match"], 'W/"placement-v1-7"');
+	assert.deepEqual(app.errors, []);
+});
 
