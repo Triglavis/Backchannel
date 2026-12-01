@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS, HIERARCHY_STORIES_PER_RUN,
+import { centroid, completeJoin, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS, HIERARCHY_STORIES_PER_RUN,
   isReliable, linkClusters,
-  nearestInterest, nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
+  nearestInterest, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
@@ -32,9 +32,13 @@ test("complete linkage refuses a chain", () => {
   assert.deepEqual(clusters, linkClusters([{ id: "c", vector: unit(70) }, { id: "b", vector: unit(35) }, { id: "a", vector: unit(0) }], 0.8));
 });
 
-test("nearestNode returns null below the threshold", () => {
-  assert.equal(nearestNode(Float32Array.of(1, 0), [{ id: "n", centroid: Float32Array.of(0, 1) }], 0.5), null);
-  assert.equal(nearestNode(unit(10), [{ id: "far", centroid: unit(40) }, { id: "near", centroid: unit(20) }], 0.5), "near");
+test("completeJoin needs every member within the threshold", () => {
+  const wide = new Map([["wide", [unit(0), unit(40)]]]);
+  assert.equal(completeJoin(unit(60), wide, 0.65), null);
+  assert.equal(completeJoin(unit(30), wide, 0.65), "wide");
+  assert.equal(completeJoin(Float32Array.of(1, 0), new Map([["n", [Float32Array.of(0, 1)]]]), 0.5), null);
+  assert.equal(completeJoin(unit(10), new Map([["far", [unit(40)]], ["near", [unit(20)]]]), 0.5), "near");
+  assert.equal(completeJoin(unit(0), new Map([["empty", []]]), 0.5), null);
 });
 
 test("nearestInterest picks the closest centroid", () => {
@@ -193,6 +197,67 @@ test("related storylines share a theme", async (t) => {
   assert.equal(storylines.length, 2);
   assert.equal(themes.length, 1);
   assert.ok(storylines.every(({ parent_id }) => parent_id === themes[0].id));
+});
+
+test("a story near a storyline's centroid but far from one of its stories stays out", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  const [J1, J2, J3] = [story("J1", 0), story("J2", 30), story("J3", 45)];
+  await embed(db, [J1, J2, J3]);
+  await updateHierarchy(env, publish([J2, J1]), NOW);
+  const storyline = (await parents(db)).get(J1.id).storyline_id;
+  assert.ok(storyline);
+  await updateHierarchy(env, publish([J3, J2, J1]), NOW + 1);
+  const rows = await parents(db);
+  assert.equal(rows.get(J2.id).storyline_id, storyline);
+  assert.equal(rows.get(J3.id).storyline_id, null);
+});
+
+const THEME_PAIR = [story("T1a", 0), story("T1b", 0), story("T2a", 45), story("T2b", 45)];
+
+test("a storyline near a theme's centroid but far from one of its storylines stays out", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  const above = [story("T3a", 22.5, { extra: { 2: 1.091 } }), story("T3b", 22.5, { extra: { 2: 1.091 } })];
+  await embed(db, [...THEME_PAIR, ...above]);
+  await updateHierarchy(env, publish(THEME_PAIR), NOW);
+  const [theme] = (await nodes(db)).filter(({ level }) => level === "theme");
+  assert.ok(theme);
+  await updateHierarchy(env, publish([...above, ...THEME_PAIR]), NOW + 1);
+  const rows = await parents(db);
+  const added = rows.get(above[0].id).storyline_id;
+  assert.ok(added);
+  assert.equal(rows.get(above[1].id).storyline_id, added);
+  const all = await nodes(db);
+  assert.equal(all.find(({ id }) => id === added).parent_id, null);
+  assert.equal(all.filter(({ parent_id }) => parent_id === theme.id).length, 2);
+});
+
+test("a storyline that drifts away from its theme leaves it", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  const drift = story("T2c", 70);
+  await embed(db, [...THEME_PAIR, drift]);
+  await updateHierarchy(env, publish(THEME_PAIR), NOW);
+  assert.equal((await nodes(db)).filter(({ level }) => level === "theme").length, 1);
+  await updateHierarchy(env, publish([drift, ...THEME_PAIR]), NOW + 1);
+  const rows = await parents(db);
+  assert.equal(rows.get(drift.id).storyline_id, rows.get("story:T2a").storyline_id);
+  const all = await nodes(db);
+  assert.deepEqual(all.filter(({ level }) => level === "theme"), []);
+  assert.ok(all.every(({ parent_id }) => parent_id === null));
+});
+
+test("a storyline left with one story is retired and the story stands alone", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  await embed(db, [S1, S2]);
+  await updateHierarchy(env, publish([S2, S1]), NOW);
+  assert.equal((await nodes(db)).length, 1);
+  const result = await updateHierarchy(env, publish([S1]), NOW + 1);
+  assert.deepEqual(await nodes(db), []);
+  assert.equal((await parents(db)).get(S1.id).storyline_id, null);
+  assert.equal(result.retired, 1);
 });
 
 test("a redirected story keeps its storyline", async (t) => {

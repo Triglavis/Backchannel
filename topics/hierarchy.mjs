@@ -88,12 +88,13 @@ export function linkClusters(items, threshold) {
     .sort((left, right) => (left[0] < right[0] ? -1 : 1));
 }
 
-export function nearestNode(vector, nodes, threshold) {
+export function completeJoin(vector, groups, threshold) {
   let best = null;
   let bestScore = -Infinity;
-  for (const { id, centroid: center } of nodes) {
-    const score = cosine(vector, center);
-    if (score >= threshold && (score > bestScore || (score === bestScore && id < best))) {
+  for (const [id, members] of groups) {
+    let score = null;
+    for (const member of members) score = Math.min(score ?? Infinity, cosine(vector, member));
+    if (score !== null && score >= threshold && (score > bestScore || (score === bestScore && id < best))) {
       best = id;
       bestScore = score;
     }
@@ -251,14 +252,25 @@ export async function updateHierarchy(env, index, now, naming = {}) {
   stats.assigned = chosen.length;
   stats.backlog = eligible.length - chosen.length;
 
-  const storylines = [...nodes.values()].filter(({ level }) => level === "storyline");
+  const linked = [...rows].filter(([, row]) => row.storyline).map(([id]) => id);
+  await loadCentroids(db, rows, linked);
+  const storyMembers = new Map();
+  for (const id of linked) {
+    const { storyline, centroid: center } = rows.get(id);
+    if (!storyMembers.has(storyline)) storyMembers.set(storyline, []);
+    storyMembers.get(storyline).push(center);
+  }
   const rest = [];
   for (const [id, center] of await storyVectors(db, chosen, ids)) {
-    const row = { stored: null, storyline: nearestNode(center, storylines, STORYLINE_JOIN), interest: nearestInterest(center, interests), centroid: center };
-    rows.set(id, row);
+    const storyline = completeJoin(center, storyMembers, STORYLINE_JOIN);
+    rows.set(id, { stored: null, storyline, interest: nearestInterest(center, interests), centroid: center });
     changed.add(id);
-    if (row.storyline) touched.add(row.storyline);
-    else rest.push({ id, vector: center });
+    if (storyline) {
+      storyMembers.get(storyline).push(center);
+      touched.add(storyline);
+    } else {
+      rest.push({ id, vector: center });
+    }
   }
   if (rest.length) {
     const alone = [...rows].filter(([id, row]) => !row.storyline && !changed.has(id)).map(([id]) => id);
@@ -280,13 +292,16 @@ export async function updateHierarchy(env, index, now, naming = {}) {
   const retired = new Set();
   const touchedThemes = new Set();
   const members = groupBy(rows, (row) => row.storyline);
-  await loadCentroids(db, rows, [...touched].flatMap((id) => members.get(id) || []));
   for (const id of touched) {
     const node = nodes.get(id);
     if (!node) continue;
     if (node.parent) touchedThemes.add(node.parent);
     const list = members.get(id) || [];
-    if (!list.length) {
+    if (list.length < 2) {
+      for (const story of list) {
+        rows.get(story).storyline = null;
+        changed.add(story);
+      }
       nodes.delete(id);
       retired.add(id);
       continue;
@@ -296,15 +311,31 @@ export async function updateHierarchy(env, index, now, naming = {}) {
     node.changed = true;
   }
 
-  const themes = [...nodes.values()].filter(({ level }) => level === "theme");
-  const orphans = [];
+  const themeMembers = new Map();
   for (const node of nodes.values()) {
+    if (node.level !== "storyline" || !node.parent) continue;
+    if (!themeMembers.has(node.parent)) themeMembers.set(node.parent, new Map());
+    themeMembers.get(node.parent).set(node.id, node.centroid);
+  }
+  for (const id of [...touched].sort()) {
+    const node = nodes.get(id);
+    if (!node?.parent) continue;
+    const siblings = themeMembers.get(node.parent);
+    if ([...siblings].every(([other, center]) => other === id || cosine(node.centroid, center) >= THEME_JOIN)) continue;
+    siblings.delete(id);
+    touchedThemes.add(node.parent);
+    node.parent = null;
+    node.changed = true;
+  }
+  const orphans = [];
+  for (const node of [...nodes.values()].sort((left, right) => (left.id < right.id ? -1 : 1))) {
     if (node.level !== "storyline" || node.parent) continue;
-    const parent = nearestNode(node.centroid, themes, THEME_JOIN);
+    const parent = completeJoin(node.centroid, [...themeMembers].map(([theme, list]) => [theme, list.values()]), THEME_JOIN);
     if (!parent) {
       orphans.push({ id: node.id, vector: node.centroid });
       continue;
     }
+    themeMembers.get(parent).set(node.id, node.centroid);
     node.parent = parent;
     node.changed = true;
     touchedThemes.add(parent);
@@ -324,7 +355,11 @@ export async function updateHierarchy(env, index, now, naming = {}) {
     const theme = nodes.get(id);
     if (!theme) continue;
     const list = children.get(id) || [];
-    if (!list.length) {
+    if (list.length < 2) {
+      for (const child of list) {
+        nodes.get(child).parent = null;
+        nodes.get(child).changed = true;
+      }
       nodes.delete(id);
       retired.add(id);
       continue;
