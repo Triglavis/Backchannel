@@ -1419,3 +1419,104 @@ test("the phone Interests menu draws the Hacker News mark visibly", async (t) =>
 	assert.equal(new Set(heights).size, 1, JSON.stringify(heights));
 	assert.deepEqual(app.errors, []);
 });
+
+async function openSourcesReader() {
+	const synced = now * 1000;
+	const older = (now - 3 * 3600) * 1000;
+	const app = await launchApp({
+		settings: { sources: { hn: true, lemmy: true }, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "sources" },
+		values: {
+			"HNewhere:app_panes": { list: true, discussion: true },
+			"HNewhere:frontpage_feed:/hn/front/": { timestamp: synced, status: "ok", lastSuccessAt: synced, stories: reports.slice(0, 3) },
+			"HNewhere:frontpage_feed:/lemmy/front/": { timestamp: older, status: "ok", lastSuccessAt: older,
+				stories: reports.slice(3, 6).map((story, i) => ({ ...story, source: "lemmy", id: 98100 + i })) },
+		},
+		responses: [{ match: (url) => url === api, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages: [] } }],
+	});
+	app.page.setDefaultTimeout(8000);
+	return app;
+}
+
+test("the Sync tooltip follows a view switch before the list repaints", async (t) => {
+	const app = await openSourcesReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await page.locator("#app-list-body .browse-title-link").first().waitFor();
+	await page.locator('#app-rail [data-app-view="source:lemmy"]').waitFor();
+	const text = await page.locator("#app-list-sync").evaluate((sync) => {
+		const shadow = sync.getRootNode();
+		shadow.querySelector('#app-rail [data-app-view="source:lemmy"]').click();
+		sync.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, composed: true, pointerType: "mouse" }));
+		return shadow.querySelector(".app-tip.icon-tip").textContent;
+	});
+	assert.equal(text, "Sync\nLast synced 3 hours ago");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an icon tooltip goes away when its button leaves the page", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-list-sync").hover();
+	await iconTip(page).waitFor();
+	await page.locator("#app-list-sync").evaluate((sync) => sync.remove());
+	await iconTip(page).waitFor({ state: "hidden", timeout: 2000 });
+	assert.deepEqual(app.errors, []);
+});
+
+test("a button named only by its title keeps its name while its tooltip shows", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-list-sync").evaluate((sync) => {
+		const probe = document.createElement("button");
+		probe.type = "button";
+		probe.id = "zz-title-only";
+		probe.title = "Title-only control";
+		probe.innerHTML = '<svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>';
+		sync.after(probe);
+	});
+	const probe = page.locator("#zz-title-only");
+	await probe.hover();
+	await iconTip(page).waitFor();
+	assert.equal(await page.getByRole("button", { name: "Title-only control", exact: true }).count(), 1);
+	await page.mouse.move(5, 600);
+	await iconTip(page).waitFor({ state: "hidden" });
+	assert.equal(await probe.getAttribute("title"), "Title-only control");
+	assert.equal(await probe.getAttribute("aria-label"), null);
+	assert.deepEqual(app.errors, []);
+});
+
+test("hovering a button whose tooltip came from keyboard focus hides the native tooltip too", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.keyboard.press("Shift");
+	const sync = page.locator("#app-list-sync");
+	await sync.focus();
+	await iconTip(page).waitFor();
+	await sync.hover();
+	assert.equal(await sync.getAttribute("title"), null);
+	await page.mouse.move(5, 600);
+	await sync.evaluate((node) => node.blur());
+	await iconTip(page).waitFor({ state: "hidden" });
+	assert.equal(await sync.getAttribute("title"), "Sync");
+	assert.deepEqual(app.errors, []);
+});
+
+test("the phone Reader no longer carries the filter pills row", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	assert.equal(await page.locator("#app-list-tags").count(), 0);
+	assert.deepEqual(app.errors, []);
+});

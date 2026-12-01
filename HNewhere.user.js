@@ -11975,7 +11975,8 @@ button {
 	}
 
 	function lastSyncedText(button) {
-		const at = Number(button?.dataset.syncedAt) || 0;
+		const view = button?.id === "browse-home-sync" ? sidebarUI?.browseHome?.view : appState?.view;
+		const at = frontPageLastSyncedAt(button?._feedStates || [], view || "all");
 		return at ? `Last synced ${timeAgo(at / 1000)}` : "";
 	}
 
@@ -19683,6 +19684,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		let paintRevision = 0;
 		const paint = async ({ rows: allRows, sources, topics, feedStates = [], pending = false }, defaultList) => {
 			const revision = ++paintRevision;
+			const syncButton = ui.shadow.querySelector("#browse-home-sync");
+			if (syncButton) syncButton._feedStates = feedStates;
 			const [queued, hiddenKeys, seen] = await metadata();
 
 			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) {
@@ -19708,8 +19711,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				: [];
 			const filteredEmpty = !shown.length && rows !== candidates && appViewRows(candidates, view, seen || {}, unread).length > 0;
 			const failureText = frontPageFailureText(feedStates, view);
-			const syncButton = ui.shadow.querySelector("#browse-home-sync");
-			if (syncButton) syncButton.dataset.syncedAt = String(frontPageLastSyncedAt(feedStates, view));
 
 			setBlendNote(ui, sources, topics);
 			while (list._hnewherePointer) {
@@ -48801,8 +48802,8 @@ ${readingListShareHTML()}
 			button &&
 				!button.closest('#app-rail, .app-tip, [role="menu"], [role="listbox"]') &&
 				!button.matches('[role^="menuitem"], [role="tab"], .source-help, .settings-tooltip-anchor, [aria-expanded="true"]') &&
-				(button.innerText || "").trim().length <= 2 &&
-				iconTipText(button),
+				iconTipText(button) &&
+				(button.innerText || "").trim().length <= 2,
 		);
 	}
 
@@ -48816,10 +48817,26 @@ ${readingListShareHTML()}
 		base.append(tip);
 		let current = null;
 		let suppressed = null;
+		let watch = 0;
+
+		const borrowTitle = (button) => {
+			if (!button.hasAttribute("title")) return;
+			button._tipTitle = button.getAttribute("title");
+			button.removeAttribute("title");
+			if (!button.hasAttribute("aria-label") && !button.hasAttribute("aria-labelledby") && !button.textContent.trim()) {
+				button._tipLabel = button._tipTitle;
+				button.setAttribute("aria-label", button._tipLabel);
+			}
+		};
 
 		const hide = () => {
-			if (current && !current.hasAttribute("title") && current._tipTitle != null) current.setAttribute("title", current._tipTitle);
-			if (current) delete current._tipTitle;
+			clearInterval(watch);
+			if (current) {
+				if (!current.hasAttribute("title") && current._tipTitle != null) current.setAttribute("title", current._tipTitle);
+				if (current._tipLabel != null && current.getAttribute("aria-label") === current._tipLabel) current.removeAttribute("aria-label");
+				delete current._tipTitle;
+				delete current._tipLabel;
+			}
 			current = null;
 			tip.hidden = true;
 		};
@@ -48829,10 +48846,8 @@ ${readingListShareHTML()}
 			if (!label) return;
 			hide();
 			current = button;
-			if (pointer && button.hasAttribute("title")) {
-				button._tipTitle = button.getAttribute("title");
-				button.removeAttribute("title");
-			}
+			if (pointer) borrowTitle(button);
+			watch = setInterval(() => current && !current.isConnected && hide(), 300);
 			const layer = button.closest("dialog") || base;
 			if (tip.parentNode !== layer) layer.append(tip);
 			tip.textContent = label;
@@ -48858,7 +48873,11 @@ ${readingListShareHTML()}
 		shadow.addEventListener("pointerover", (event) => {
 			if (event.pointerType === "touch") return;
 			const button = event.target.closest?.(ICON_TIP_TARGETS);
-			if (button === current || button === suppressed) return;
+			if (button && button === current) {
+				if (current._tipTitle == null) borrowTitle(current);
+				return;
+			}
+			if (button === suppressed) return;
 			if (wantsIconTip(button)) show(button, true);
 			else hide();
 		});
@@ -54072,6 +54091,7 @@ ${frontPageChooserHTML()}
 			let paintRevision = 0;
 			const paint = async ({ rows: allRows, feedStates = [], pending = false }, defaultList) => {
 				const revision = ++paintRevision;
+				state.ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
 				const [hiddenKeys, queued, seen] = await metadata();
 
 				if (request !== state.listSeq || revision !== paintRevision) {
@@ -54097,7 +54117,6 @@ ${frontPageChooserHTML()}
 				await applyAppTopicVisits(projection, isCurrent);
 				if (!isCurrent()) return;
 				const failureText = frontPageFailureText(feedStates, view);
-				state.ui.shadow.getElementById("app-list-sync").dataset.syncedAt = String(frontPageLastSyncedAt(feedStates, view));
 				const queuedKeys = new Set(queued.map(queueKey));
 
 				while (list._hnewherePointer) {
