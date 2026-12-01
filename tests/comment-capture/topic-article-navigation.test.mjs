@@ -701,8 +701,11 @@ const sidebarArticle = STORIES[0].url;
 const sidebarList = (page) => page.locator("#browse-view #browse-list");
 const sidebarTabs = (page) => page.locator("#browse-view #app-list-view");
 
+const substantiveRelated = "The inspection report is worth reading in full: the crews checked every bearing on the eastern span, " +
+	"replaced two expansion joints that had been flagged in the spring survey, and ran a load test with loaded trucks before the " +
+	"city lifted the closure, which is why the reopening slipped from Saturday night to Monday morning.";
 const topicComments = {
-	89101: ["Inspectors reopened two lanes first, then the rest after the load test.", "The overnight checks found nothing structural."],
+	89101: ["Inspectors reopened two lanes first, then the rest after the load test.", "The overnight checks found nothing structural.", substantiveRelated],
 	89102: ["Monday traffic was lighter than expected."],
 };
 function topicItemResponses() {
@@ -1017,9 +1020,9 @@ test("a page whose event isn't reliable shows nothing new", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
-async function openExtendedPage({ reliable = 1, reducedMotion = false } = {}) {
+async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [["hn:89101", 3, 0], ["hn:89102", 1, 0]] } = {}) {
 	const fixture = {
-		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, [["hn:89101", 2, 0], ["hn:89102", 1, 0]]]],
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
 		pages: [[sidebarArticle.slice(8), 0]],
 	};
 	const app = await launchApp({
@@ -1073,6 +1076,49 @@ test("Extended discussion moves instantly under reduced motion", async (t) => {
 	const running = await page.locator("#comments-content").evaluate((body) => body.getAnimations().length);
 	assert.equal(running, 0);
 	await sidebarTopic(page).waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+const relatedLine = (page) => page.locator("#comments-content .comment .comment-related");
+
+test("a substantive related comment joins the page's Best order with its Related line", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const related = page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) });
+	await related.first().waitFor();
+	assert.equal(await related.first().locator(".comment-related").textContent(), "Related: " + topics[0].label);
+	assert.equal(await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).count(), 0, "short related comments stay out");
+	const roots = await page.locator("#comments-content .top-level-comments > .comment").evaluateAll((nodes) => nodes.map((node) => Boolean(node.querySelector(":scope .comment-related"))));
+	assert.equal(roots[0], false, "the page's own comment leads");
+	assert(roots.slice(0, 5).filter(Boolean).length <= 1);
+	assert(roots.slice(0, 20).filter(Boolean).length <= 3);
+	assert.deepEqual(app.errors, []);
+});
+
+test("Related discussions in Sources turns related comments off", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const related = page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first();
+	await related.waitFor();
+	await page.locator("#sidebar-discussion-tools").getByRole("button", { name: "Sources", exact: true }).click();
+	const group = page.locator("#source-menu .source-group-head").filter({ hasText: "Related discussions" });
+	await group.waitFor();
+	await group.locator("input").uncheck();
+	await related.waitFor({ state: "hidden" });
+	assert(await page.locator("#comments-content .comment[data-comment-id]:visible").count() > 0, "the page's own comments stay");
+	assert.deepEqual(app.errors, []);
+});
+
+test("the page's own discussion is never shown as related", async (t) => {
+	const app = await openExtendedPage({ posts: [["hn:" + STORIES[0].id, STORIES[0].comments, 0], ["hn:89101", 3, 0]] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first().waitFor();
+	const labelled = await page.locator("#comments-content .comment").evaluateAll((nodes) =>
+		nodes.filter((node) => node.querySelector(":scope .comment-related") && String(node.dataset.commentId || "").startsWith("hn:9001")).length);
+	assert.equal(labelled, 0);
 	assert.deepEqual(app.errors, []);
 });
 

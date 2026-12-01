@@ -6364,7 +6364,7 @@ ${links.join("\n")}
 		};
 
 		const band = (running) =>
-			(stories || []).filter((story) => live.has(story.key) === running);
+			(stories || []).filter((story) => !story.related && live.has(story.key) === running);
 		const groups = [];
 
 		for (const running of [true, false]) {
@@ -6373,6 +6373,11 @@ ${links.join("\n")}
 			if (own.length) {
 				groups.push({ live: running, sources: bySource(own) });
 			}
+		}
+
+		const related = (stories || []).filter((story) => story.related);
+		if (related.length) {
+			groups.push({ live: false, sources: [{ id: "related", label: "Related discussions", stories: related.sort((a, b) => (b.commentCount ?? 0) - (a.commentCount ?? 0)) }] });
 		}
 
 		return groups;
@@ -30531,7 +30536,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		${commentBylineActionsHTML(comment, discussion, { permalink })}
 
-      </div>`, `
+      </div>${parentKey === null && discussion.related ? `<div class="meta comment-related">Related: ${escapeHTML(discussion.relatedTitle || discussion.title || "")}</div>` : ""}`, `
       <div class="comment-content">
        	<div class="text">
         		${sanitizeHTML(comment.bodyHTML, { images: commentImagesPreference }) || ""}
@@ -30993,16 +30998,44 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			return { discussionKey: story.key, rootKeys, story, thread, seenTime: seenTimes.get(story.key) || 0 };
 		}));
 		const entries = blendRoots(groups, options);
-		if (!best) return entries;
+		if (!best) return entries.filter((entry) => !groups.find((group) => group.discussionKey === entry.discussionKey)?.story.related);
 
 		const sources = new Map(stories.map((story) => [story.key, story.source]));
 		const ranks = new Map();
-		return entries.map((entry) => {
+		return placeRelatedRoots(entries.map((entry) => {
 			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread]);
 			const rank = ranks.get(bucket) || 0;
 			ranks.set(bucket, rank + 1);
 			return { ...entry, sourceRank: rank };
-		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank);
+		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank), stories, threads);
+	}
+
+	async function placeRelatedRoots(entries, stories, threads) {
+		const related = new Map(stories.map((story, index) => [story.key, story.related ? threads[index] : null]).filter(([, thread]) => thread));
+		if (!related.size) return entries;
+		const chosen = [];
+		for (const [index, entry] of entries.entries()) {
+			if (!related.has(entry.discussionKey) || chosen.length >= 3) continue;
+			const comment = await related.get(entry.discussionKey).getComment(entry.key);
+			const text = String(comment?.bodyHTML || "").replace(/<[^>]*>/g, "").trim();
+			if (comment && !comment.deleted && ((comment.replyKeys?.length || 0) >= 3 || text.length >= 280)) chosen.push({ entry, index });
+		}
+		const result = entries.filter((entry) => !related.has(entry.discussionKey));
+		chosen.forEach(({ entry, index }, rank) => {
+			const natural = entries.slice(0, index).filter((other) => !related.has(other.discussionKey)).length;
+			result.splice(Math.min(result.length, Math.max(natural + rank, rank ? 5 * rank : 1)), 0, entry);
+		});
+		return result;
+	}
+
+	async function withRelatedDiscussions(rows) {
+		if (appState || !rows.length) return rows;
+		const related = await Promise.race([findPageRelatedEvent(), new Promise((resolve) => setTimeout(() => resolve(null), 1500))]);
+		if (!related || related.page !== openPageKey()) return rows;
+		const own = new Set(rows.map((story) => story.key));
+		const extra = related.discussions.filter((discussion) => !own.has(discussion.key))
+			.map((discussion) => ({ ...discussion, related: true, relatedTitle: discussion.title }));
+		return extra.length ? [...rows, ...extra] : rows;
 	}
 
 	function createDiscussionStream(ui, { arrival = true, onThreadsLoaded = null, refresh = false, settings = null, operation = null, replace = false, cacheKey = null } = {}) {
@@ -31817,7 +31850,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		ui.shadow.querySelector("#app-discussion-sort, #sidebar-discussion-sort")?.replaceChildren(control.element);
 
 		stories = discussionChoices(stories);
-		const total = stories.reduce((sum, story) => sum + story.commentCount, 0);
+		const total = stories.filter((story) => !story.related).reduce((sum, story) => sum + story.commentCount, 0);
 		const view = appState?.open || ui.body;
 		const sourceState = view.sourceMenuState ||= { expanded: new Map() };
 		if (!stories.length && !loadStatus.size) {
@@ -32126,7 +32159,7 @@ href="${escapeHTML(href)}" target="_blank" rel="noopener" title="${linkTitle}"${
 		};
 		const section = (source, live, rows) => {
 			const accordion = getSource(source.id)?.hasSubsources;
-			if (!accordion && source.stories.length === 1) return rows;
+			if (!accordion && source.stories.length === 1 && source.id !== "related") return rows;
 
 			const key = (live ? "live:" : "other:") + source.id;
 			const list = id + "-" + escapeHTML(key);
@@ -32639,7 +32672,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 			setSidebarStage(ui, "comments");
 
-			await stream.finish(loaded);
+			await stream.finish(await withRelatedDiscussions(loaded));
 		} catch (e) {
 			operation?.record("render", { status: "unavailable" });
 			console.error(e);
@@ -37589,7 +37622,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			stream.offer(stories);
 			const found = alreadyFound || await discoverAll(pageAddresses(), settings, { force: !sharedRefreshSince, saved: stories, onPartial: stream.offer, operation });
 			const next = disambiguateLabels(dedupeDiscussions([...found, ...stories]).sort(compareStoriesByDiscussion));
-			await stream.finish(next);
+			await stream.finish(await withRelatedDiscussions(next));
 			if (!next.length && stream.current()) {
 				renderedDiscussions = [];
 				sidebarHasDiscussion = false;
@@ -40458,6 +40491,7 @@ ${TOPIC_CARD_CSS}
 #panel.topic-view .sidebar-extended-link { display:none; }
 .sidebar-extended-link { margin:0 auto 0 4px; padding:2px 0; border:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
 .sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
+.comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
 `;
 
 
