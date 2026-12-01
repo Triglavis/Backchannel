@@ -191,6 +191,10 @@ function useful(word) {
   return word.length >= 2 && !STOP_WORDS.has(word) && /\p{L}/u.test(word);
 }
 
+export function titleTerms(title) {
+  return [...new Set(titleWords(title).map((word) => word.toLowerCase()).filter(useful))];
+}
+
 function facts(page) {
   const words = titleWords(page.title);
   const lower = words.map((word) => word.toLowerCase());

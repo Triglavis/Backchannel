@@ -151,7 +151,7 @@ async function interestCentroids(env) {
   return new Map(INTERESTS.map(({ id }) => [id, stored.get(id)]));
 }
 
-function indexStories(index) {
+export function indexStories(index) {
   const wanted = new Set(index.topics.filter(({ kind }) => STORY_KINDS.has(kind)).map(({ id }) => id));
   const stories = new Map();
   for (const { key, topicIds = [] } of index.pages) {

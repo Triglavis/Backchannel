@@ -8,6 +8,7 @@ import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
 import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
+import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
 const WINDOW_LIMIT = 240;
@@ -33,6 +34,7 @@ const DIMENSIONS = 384;
 const LEASE_MS = 300_000;
 const SOURCES_UNAVAILABLE = "sources-unavailable";
 const EMPTY_INDEX = JSON.stringify({ version: 1, generatedAt: null, topics: [], pages: [] });
+const EMPTY_PLACEMENT = buildPlacement({ index: null });
 const REPORT_ORIGIN = "https://backchnnl.app";
 const REPORT_BODY_LIMIT = 4096;
 const REPORT_PROOF_TTL_MS = 5 * 60_000;
@@ -302,11 +304,17 @@ async function refresh(env) {
       console.warn("Topic artwork unavailable", error.message);
     }
     await publishIndexes(env, snapshot, owner, observations, pages);
+    const published = await readPublishedTopics(db);
     let hierarchy = null;
     try {
-      hierarchy = await updateHierarchy(env, await readPublishedTopics(db), now);
+      hierarchy = await updateHierarchy(env, published, now);
     } catch (error) {
       console.warn("Topic hierarchy unavailable", error.message);
+    }
+    try {
+      await publishPlacement(db, published, now);
+    } catch (error) {
+      console.warn("Topic placement unavailable", error.message);
     }
     try {
       await db.batch([
@@ -324,6 +332,25 @@ async function refresh(env) {
   }
 }
 
+async function publishPlacement(db, index, now) {
+  if (!index) return;
+  const keys = index.pages.map(({ key }) => key);
+  const ids = await Promise.all(keys.map(fingerprint));
+  const keyOf = new Map(ids.map((id, position) => [id, keys[position]]));
+  const titles = new Map();
+  for (const batch of batches(ids, 200)) {
+    const { results } = await db.prepare("SELECT id, title FROM pages WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(batch)).all();
+    for (const { id, title } of results) titles.set(keyOf.get(id), title);
+  }
+  const [nodes, parents] = await Promise.all([
+    db.prepare("SELECT id, level, parent_id, interest, name FROM topic_nodes").all(),
+    db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all(),
+  ]);
+  const body = buildPlacement({ index, nodes: nodes.results, parents: parents.results, titles, generatedAt: now });
+  await db.prepare("INSERT INTO topic_placement (id, generated_at, body) VALUES (1, ?, ?) " +
+    "ON CONFLICT(id) DO UPDATE SET generated_at = excluded.generated_at, body = excluded.body").bind(now, body).run();
+}
+
 function authorized(request, token) {
   const provided = request.headers.get("Authorization") || "";
   if (!token || provided.length !== token.length + 7 || !provided.startsWith("Bearer ")) return false;
@@ -334,9 +361,7 @@ function authorized(request, token) {
   return difference === 0;
 }
 
-async function serveIndex(request, db) {
-  const current = await db.prepare("SELECT generated_at, body FROM topics_index WHERE id = 1").first();
-  const stored = current || await readPreviewIndex(db);
+function servePublished(request, body, validator, empty) {
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
@@ -344,15 +369,26 @@ async function serveIndex(request, db) {
     "Access-Control-Expose-Headers": "ETag",
     "Cache-Control": "no-store",
   };
-  if (stored) {
+  if (validator) {
     headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600";
-    const validator = '"topics-v1-' + (current ? "" : "preview-") + stored.generated_at + '"';
     headers.ETag = "W/" + validator;
     const validators = (request.headers.get("If-None-Match") || "").split(",")
       .map((value) => value.trim().replace(/^W\//, ""));
     if (validators.includes(validator) || validators.includes("*")) return new Response(null, { status: 304, headers });
   }
-  return new Response(request.method === "HEAD" ? null : (stored?.body ?? EMPTY_INDEX), { headers });
+  return new Response(request.method === "HEAD" ? null : (body ?? empty), { headers });
+}
+
+async function serveIndex(request, db) {
+  const current = await db.prepare("SELECT generated_at, body FROM topics_index WHERE id = 1").first();
+  const stored = current || await readPreviewIndex(db);
+  const validator = stored && '"topics-v1-' + (current ? "" : "preview-") + stored.generated_at + '"';
+  return servePublished(request, stored?.body, validator, EMPTY_INDEX);
+}
+
+async function servePlacement(request, db) {
+  const stored = await db.prepare("SELECT generated_at, body FROM topic_placement WHERE id = 1").first();
+  return servePublished(request, stored?.body, stored && '"placement-v1-' + stored.generated_at + '"', EMPTY_PLACEMENT);
 }
 
 async function readPublishedTopics(db) {
@@ -1032,6 +1068,7 @@ export default {
     }
     if (pathname === "/internal/review" && request.method === "GET") return serveTopicReviewPage();
     if (pathname === "/api/topics" && ["GET", "HEAD"].includes(request.method)) return serveIndex(request, env.TOPICS_DB);
+    if (pathname === "/api/topics/placement" && ["GET", "HEAD"].includes(request.method)) return servePlacement(request, env.TOPICS_DB);
     if (pathname === "/api/topics/article" && request.method === "GET") return serveTopicArticle(request, url, env, context).catch(articleStorageError);
     if (pathname === "/api/topics/coverage" && request.method === "GET") return serveTopicCoverage(url, env.TOPICS_DB);
     if (pathname === "/api/topic-reports" && ["OPTIONS", "POST"].includes(request.method)) {

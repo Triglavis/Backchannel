@@ -1,0 +1,91 @@
+import { titleTerms } from "./grouping.mjs";
+import { indexStories, isReliable } from "./hierarchy.mjs";
+import { INTERESTS } from "./interests.mjs";
+
+export const PLACEMENT_MAX_BYTES = 1_200_000;
+export const PLACEMENT_TERMS_PER_STORY = 12;
+const utf8 = new TextEncoder();
+
+function domainOf(key) {
+  return key.split("/")[0].replace(/^www\./, "");
+}
+
+function storyTerms(label, keys, titles) {
+  const counts = new Map();
+  for (const text of [label, ...keys.map((key) => titles.get(key))]) {
+    if (typeof text !== "string") continue;
+    for (const term of titleTerms(text)) counts.set(term, (counts.get(term) || 0) + 1);
+  }
+  return [...counts].sort((left, right) => right[1] - left[1]).slice(0, PLACEMENT_TERMS_PER_STORY).map(([term]) => term).join(" ");
+}
+
+export function buildPlacement({ index, nodes = [], parents = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
+  const interests = INTERESTS.map(({ id }) => id);
+  if (!index) return JSON.stringify({ version: 1, generatedAt: null, interests, nodes: [], stories: [], pages: [] });
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const rows = new Map(parents.map((row) => [row.story_id, row]));
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  const named = (id) => {
+    let node = byId.get(id);
+    for (let depth = 0; node && !node.name && depth < 4; depth++) node = byId.get(node.parent_id);
+    return node?.name ? node.id : null;
+  };
+  const descendants = new Map();
+  const stories = [];
+  for (const [id, keys] of indexStories(index)) {
+    const row = rows.get(id);
+    const interest = interests.indexOf(row?.interest);
+    if (interest < 0) continue;
+    const pages = keys.map((key) => ({ domain: domainOf(key) }));
+    for (let node = byId.get(row.storyline_id), depth = 0; node && depth < 4; node = byId.get(node.parent_id), depth++) {
+      if (!descendants.has(node.id)) descendants.set(node.id, []);
+      descendants.get(node.id).push(...pages);
+    }
+    stories.push({ id, label: labels.get(id), keys, interest, parent: named(row.storyline_id), reliable: isReliable(pages),
+      terms: storyTerms(labels.get(id), keys, titles) });
+  }
+  const reliable = new Map([...descendants].map(([id, pages]) => [id, isReliable(pages)]));
+  const stamp = new Date(generatedAt).toISOString();
+  const build = (count) => {
+    const kept = stories.slice(0, count);
+    const order = [];
+    const position = new Map();
+    const place = (id) => {
+      if (id === null || position.has(id)) return;
+      place(named(byId.get(id).parent_id));
+      position.set(id, order.length);
+      order.push(id);
+    };
+    for (const { parent } of kept) place(parent);
+    const at = (id) => (id === null ? -1 : position.get(id));
+    const seen = new Set();
+    const pages = [];
+    kept.forEach(({ keys }, story) => {
+      for (const key of keys) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        pages.push([key, story]);
+      }
+    });
+    return JSON.stringify({
+      version: 1, generatedAt: stamp, interests,
+      nodes: order.map((id) => {
+        const node = byId.get(id);
+        return [id, node.level, node.name, at(named(node.parent_id)), interests.indexOf(node.interest), reliable.get(id) ? 1 : 0];
+      }),
+      stories: kept.map(({ id, label, parent, interest, reliable: alone, terms }) => [id, label, at(parent), interest, alone ? 1 : 0, terms]),
+      pages,
+    });
+  };
+  const fits = (body) => utf8.encode(body).byteLength <= maxBytes;
+  const full = build(stories.length);
+  if (fits(full)) return full;
+  let low = 0;
+  let high = stories.length - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(build(middle))) low = middle;
+    else high = middle - 1;
+  }
+  return build(low);
+}

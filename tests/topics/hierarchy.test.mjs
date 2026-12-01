@@ -6,6 +6,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { centroid, encodeVector, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest,
   nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
+import { buildPlacement, PLACEMENT_MAX_BYTES } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -359,4 +360,81 @@ test("naming is capped per run", async (t) => {
   assert.equal(HIERARCHY_NAMES_PER_RUN, 12);
   assert.equal(ai.prompts.length, 12);
   assert.equal((await names(db)).filter(({ name }) => name).length, 12);
+});
+
+function placementFixture(count = 4) {
+  const stories = Array.from({ length: count }, (_v, n) => ({
+    id: "story:P" + n, label: n < 3 ? "Samsung cuts consumer GPU supply " + n : "Memory makers raise prices",
+    pages: [{ key: "outlet" + n + ".example/2026/12/gpu-" + n }],
+  }));
+  const nodes = [
+    { id: "theme:T", level: "theme", parent_id: null, interest: "technology", name: "AI datacenters" },
+    { id: "storyline:L", level: "storyline", parent_id: "theme:T", interest: "technology", name: "Memory shortages" },
+    { id: "storyline:U", level: "storyline", parent_id: "theme:T", interest: "technology", name: null },
+  ];
+  const parents = stories.map(({ id }, n) => ({ story_id: id, storyline_id: n < 3 ? "storyline:L" : "storyline:U", interest: "technology" }));
+  const titles = new Map(stories.map(({ pages: [{ key }] }, n) => [key, "Samsung cuts GPU supply as memory prices soar " + n]));
+  return { index: publish(stories), nodes, parents, titles, generatedAt: NOW };
+}
+
+test("placement lists named paths", () => {
+  const placement = JSON.parse(buildPlacement(placementFixture()));
+  assert.equal(placement.version, 1);
+  assert.equal(placement.generatedAt, new Date(NOW).toISOString());
+  assert.deepEqual(placement.interests, INTERESTS.map(({ id }) => id));
+  assert.deepEqual(placement.nodes.map(([id, level, name]) => [id, level, name]),
+    [["theme:T", "theme", "AI datacenters"], ["storyline:L", "storyline", "Memory shortages"]]);
+  const [theme, storyline] = placement.nodes;
+  assert.equal(theme[3], -1);
+  assert.equal(storyline[3], 0);
+  assert.equal(storyline[4], INTERESTS.findIndex(({ id }) => id === "technology"));
+  assert.equal(storyline[5], 1);
+  const first = placement.stories[0];
+  assert.equal(first[0], "story:P0");
+  assert.equal(first[2], 1);
+  assert.equal(first[4], 0);
+  assert.match(first[5], /\bsamsung\b/);
+  assert.ok(first[5].split(" ").length <= 12);
+  assert.equal(placement.stories[3][2], 0);
+  assert.deepEqual(placement.pages[0], ["outlet0.example/2026/12/gpu-0", 0]);
+  for (const [index, entry] of placement.nodes.entries()) assert.ok(entry[3] < index);
+});
+
+test("placement over the cap drops oldest stories whole", () => {
+  const fixture = placementFixture(60);
+  const full = buildPlacement(fixture);
+  assert.ok(Buffer.byteLength(full) > 2_000);
+  assert.equal(PLACEMENT_MAX_BYTES, 1_200_000);
+  const body = buildPlacement({ ...fixture, maxBytes: 2_000 });
+  assert.ok(Buffer.byteLength(body) <= 2_000);
+  const placement = JSON.parse(body);
+  assert.ok(placement.stories.length > 0 && placement.stories.length < 60);
+  assert.deepEqual(placement.stories.map(([id]) => id), fixture.index.topics.slice(0, placement.stories.length).map(({ id }) => id));
+  assert.ok(placement.pages.every(([, story]) => story >= 0 && story < placement.stories.length));
+  const referenced = new Set([...placement.stories.map((story) => story[2]), ...placement.nodes.map((node) => node[3])]);
+  assert.ok(placement.nodes.every((_node, index) => referenced.has(index)));
+});
+
+test("the placement endpoint revalidates", async (t) => {
+  mockOneStory(t);
+  const empty = await refreshService(t, pageAI());
+  const none = await empty.request("/api/topics/placement");
+  assert.equal(none.status, 200);
+  assert.deepEqual((await none.json()).nodes, []);
+
+  const { refresh, request } = await refreshService(t, pageAI());
+  await refresh();
+  const response = await request("/api/topics/placement");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+  const etag = response.headers.get("ETag");
+  assert.match(etag, /^W\/"placement-v1-\d+"$/);
+  const placement = await response.json();
+  assert.deepEqual(placement.pages.map(([key]) => key), ["paper.example/seawall"]);
+  assert.equal(placement.stories.length, 1);
+  const revalidated = await request("/api/topics/placement", { headers: { "If-None-Match": etag } });
+  assert.equal(revalidated.status, 304);
+  const head = await request("/api/topics/placement", { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
 });
