@@ -652,6 +652,22 @@ async function articleEvidence(db, wanted) {
   return { pages: topicPageEvidence([...pages.values()]), selected };
 }
 
+async function resolveArticleTopic(db, index, id) {
+  if (!/^(?:storyline|theme):/.test(id)) {
+    const topic = resolvePublishedTopic(index, id);
+    return topic && { topic, index };
+  }
+  if (!index) return null;
+  const node = await db.prepare("SELECT id, name FROM topic_nodes WHERE id = ? AND name IS NOT NULL").bind(id).first();
+  if (!node) return null;
+  const { results } = await db.prepare("SELECT story_id FROM topic_story_parents WHERE storyline_id = ?1 " +
+    "OR storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1)").bind(node.id).all();
+  const stories = new Set(results.map(({ story_id }) => story_id));
+  const topic = { id: node.id, label: node.name, kind: "topic" };
+  const pages = index.pages.map((page) => (page.topicIds.some((story) => stories.has(story)) ? { ...page, topicIds: [...page.topicIds, node.id] } : page));
+  return { topic, index: { ...index, topics: [...index.topics, topic], pages } };
+}
+
 async function readArticleInput(db, id) {
   const lookup = await db.prepare(`
     SELECT g.generation, s.topic_id, s.label, s.members, EXISTS(SELECT 1 FROM topics_index WHERE id = 1) AS published,
@@ -665,9 +681,10 @@ async function readArticleInput(db, id) {
     topic = { id: lookup.topic_id, label: lookup.label };
     ({ pages } = await articleEvidence(db, cached.pages));
   } else {
-    const index = await readPublishedTopics(db);
-    topic = resolvePublishedTopic(index, id);
-    if (!topic) return null;
+    const resolved = await resolveArticleTopic(db, await readPublishedTopics(db), id);
+    if (!resolved) return null;
+    const { index } = resolved;
+    topic = resolved.topic;
     const candidates = await articleCandidates(db, index, topic);
     const evidence = await articleEvidence(db, candidates);
     pages = evidence.pages;
@@ -801,7 +818,7 @@ async function generateArticle(request, env, id, input, owner, claim) {
 async function serveTopicArticle(request, url, env, context) {
   if (url.searchParams.size !== 1 || !url.searchParams.has("id")) return articleStatus(400);
   const id = url.searchParams.get("id");
-  if (id.length > 272 || !/^(?:topic|story|coverage):[^\s\x00-\x1f]+$/u.test(id)) return articleStatus(404);
+  if (id.length > 272 || !/^(?:topic|story|coverage|storyline|theme):[^\s\x00-\x1f]+$/u.test(id)) return articleStatus(404);
   const db = env.TOPICS_DB;
   const input = await readArticleInput(db, id);
   if (!input) return articleStatus(404);

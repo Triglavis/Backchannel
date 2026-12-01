@@ -2004,3 +2004,35 @@ test("a publication winning the final cache write cannot leak an article from ju
   const fresh = await (await request(path)).json();
   assert.deepEqual(fresh.sources.map(({ url }) => url), [bridgeSources[0].url]);
 });
+
+async function storylineFixture(t, { name = "River bridge works", run = bridgeInference } = {}) {
+  const fixture = await articleFixture(t, { run });
+  const detour = { id: "story:bridge-detour", label: "Bridge detour for buses", kind: "story" };
+  fixture.index.topics.push(detour);
+  fixture.index.pages[1].topicIds = [detour.id];
+  await fixture.publish();
+  await fixture.db.batch([
+    fixture.db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) " +
+      "VALUES ('storyline:bridge', 'storyline', NULL, 'us', ?, '', 1, 1)").bind(name),
+    fixture.db.prepare("INSERT INTO topic_story_parents (story_id, storyline_id, interest, centroid, updated_at) VALUES " +
+      "('story:bridge-repairs', 'storyline:bridge', 'us', '', 1), ('story:bridge-detour', 'storyline:bridge', 'us', '', 1)"),
+  ]);
+  return fixture;
+}
+
+test("a storyline article draws on its stories", async (t) => {
+  const inputs = [];
+  const { request } = await storylineFixture(t, { run: (_model, options) => { inputs.push(options); return bridgeInference(); } });
+  const response = await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"));
+  assert.ok([200, 202].includes(response.status), String(response.status));
+  const prompt = inputs.map(({ messages }) => messages.map(({ content }) => content).join("\n")).join("\n");
+  assert.match(prompt, /River bridge works/);
+  for (const { title } of bridgeSources) assert.ok(prompt.includes(title), title);
+  if (response.status === 200) assert.equal((await response.json()).topic.id, "storyline:bridge");
+});
+
+test("an unnamed storyline has no article", async (t) => {
+  const { request } = await storylineFixture(t, { name: null });
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"))).status, 404);
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("theme:missing"))).status, 404);
+});
