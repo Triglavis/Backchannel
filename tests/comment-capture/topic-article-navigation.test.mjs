@@ -1310,3 +1310,46 @@ test("desktop Reader keeps its rail filters and shows no Interests item", async 
 	assert.equal(await page.locator("#app-rail-interests").isVisible(), false);
 	assert.deepEqual(app.errors, []);
 });
+
+const iconTip = (page) => page.locator(".app-tip.icon-tip");
+
+test("an icon button in Reader shows its name in a tooltip and keeps its title", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	const sync = page.locator("#app-list-sync");
+	await sync.hover();
+	await iconTip(page).waitFor();
+	assert.equal((await iconTip(page).textContent()).split("\n")[0], "Sync");
+	const [tipBox, syncBox] = await Promise.all([iconTip(page).boundingBox(), sync.boundingBox()]);
+	assert(tipBox.y >= syncBox.y + syncBox.height, "the tip sits below the button");
+	await page.mouse.move(5, 600);
+	await iconTip(page).waitFor({ state: "hidden" });
+	assert.equal(await sync.getAttribute("title"), "Sync");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an icon button without a title shows its label as the tooltip", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).hover();
+	const more = page.locator("#app-list-body .browse-more").first();
+	await more.hover();
+	await iconTip(page).waitFor();
+	assert.equal(await iconTip(page).textContent(), "More");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an icon button in the Sidebar shows its name in a tooltip", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#minimize").hover();
+	await iconTip(page).waitFor();
+	assert.equal(await iconTip(page).textContent(), "Minimize");
+	assert.deepEqual(app.errors, []);
+});

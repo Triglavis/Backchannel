@@ -28295,6 +28295,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			.forEach((button) => destroyFloatingButton(button));
 
 		sidebar = host;
+		wireIconTips(shadow);
 
 		const ui = {
 			shadow,
@@ -39279,6 +39280,26 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	transform:rotate(45deg);
 }
 
+.app-tip.icon-tip {
+	position:fixed;
+	z-index:2147483647;
+	transform:none;
+	text-align:left;
+	letter-spacing:normal;
+	text-transform:none;
+}
+
+.app-tip.icon-tip::before {
+	top:-4px;
+	left:var(--tip-arrow, 50%);
+	margin:0 0 0 -4px;
+}
+
+.app-tip.icon-tip.is-above::before {
+	top:auto;
+	bottom:-4px;
+}
+
 .app-tip.is-flipped::before {
 	right:-4px;
 	left:auto;
@@ -48737,6 +48758,104 @@ ${readingListShareHTML()}
 		tip.classList.toggle("is-flipped", flip);
 		tip.style.left = `${Math.round((flip ? box.left - 10 - tip.offsetWidth : box.right + 10) - frame.left)}px`;
 		tip.style.top = `${Math.round(box.top + box.height / 2 - frame.top)}px`;
+	}
+
+	const ICON_TIP_TARGETS = 'button, [role="button"]';
+
+	function iconTipText(button) {
+		return (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
+	}
+
+	function wantsIconTip(button) {
+		return Boolean(
+			button &&
+				!button.closest('#app-rail, .app-tip, [role="menu"], [role="listbox"]') &&
+				!button.matches('[role^="menuitem"], [role="tab"], .source-help, .settings-tooltip-anchor, [aria-expanded="true"]') &&
+				(button.innerText || "").trim().length <= 2 &&
+				iconTipText(button),
+		);
+	}
+
+	function wireIconTips(shadow) {
+		const base = shadow.getElementById("app") || shadow.getElementById("panel");
+		if (!base) return;
+		const tip = document.createElement("div");
+		tip.className = "app-tip icon-tip";
+		tip.setAttribute("role", "tooltip");
+		tip.hidden = true;
+		base.append(tip);
+		let current = null;
+		let suppressed = null;
+
+		const hide = () => {
+			if (current && !current.hasAttribute("title") && current._tipTitle != null) current.setAttribute("title", current._tipTitle);
+			if (current) delete current._tipTitle;
+			current = null;
+			tip.hidden = true;
+		};
+
+		const show = (button, pointer) => {
+			const label = iconTipText(button);
+			if (!label) return;
+			hide();
+			current = button;
+			if (pointer && button.hasAttribute("title")) {
+				button._tipTitle = button.getAttribute("title");
+				button.removeAttribute("title");
+			}
+			const layer = button.closest("dialog") || base;
+			if (tip.parentNode !== layer) layer.append(tip);
+			tip.textContent = label;
+			tip.hidden = false;
+			tip.style.left = "0px";
+			tip.style.top = "0px";
+			const origin = tip.getBoundingClientRect();
+			tip.style.left = "100px";
+			const scale = (tip.getBoundingClientRect().left - origin.left) / 100 || 1;
+			const box = button.getBoundingClientRect();
+			const bounds = (button.closest("dialog") || button.closest("#panel") || base).getBoundingClientRect();
+			const minX = Math.max(bounds.left, 0) + 6;
+			const maxX = Math.min(bounds.right, window.innerWidth) - 6;
+			const above = box.bottom + 8 + origin.height > Math.min(bounds.bottom, window.innerHeight) - 4;
+			const left = Math.max(minX, Math.min(box.left + box.width / 2 - origin.width / 2, maxX - origin.width));
+			const top = above ? box.top - 8 - origin.height : box.bottom + 8;
+			tip.classList.toggle("is-above", above);
+			tip.style.setProperty("--tip-arrow", `${Math.round((box.left + box.width / 2 - left) / scale)}px`);
+			tip.style.left = `${Math.round((left - origin.left) / scale)}px`;
+			tip.style.top = `${Math.round((top - origin.top) / scale)}px`;
+		};
+
+		shadow.addEventListener("pointerover", (event) => {
+			if (event.pointerType === "touch") return;
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (button === current || button === suppressed) return;
+			if (wantsIconTip(button)) show(button, true);
+			else hide();
+		});
+		shadow.addEventListener("pointerout", (event) => {
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (!button || button.contains(event.relatedTarget)) return;
+			if (button === suppressed) suppressed = null;
+			if (button === current) hide();
+		});
+		shadow.addEventListener(
+			"pointerdown",
+			() => {
+				suppressed = current;
+				hide();
+			},
+			true,
+		);
+		shadow.addEventListener("focusin", (event) => {
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (button !== current && wantsIconTip(button) && button.matches(":focus-visible")) show(button, false);
+		});
+		shadow.addEventListener("focusout", (event) => {
+			if (current && current === event.target && !current.matches(":hover")) hide();
+		});
+		shadow.addEventListener("keydown", (event) => event.key === "Escape" && hide(), true);
+		shadow.addEventListener("scroll", hide, true);
+		shadow.addEventListener("click", () => current?.getAttribute("aria-expanded") === "true" && hide());
 	}
 
 	function applyAppListWidth(app, width) {
