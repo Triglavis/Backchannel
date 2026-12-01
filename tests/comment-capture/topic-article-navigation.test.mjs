@@ -405,6 +405,20 @@ test("a story's Topic Article shows its interest and its event above the title",
 	assert.deepEqual(app.errors, []);
 });
 
+test("the trail ends with a hanging slash so the title reads as its last crumb", async (t) => {
+	const app = await openStoryWithTrail();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	const parts = await topicTrail(page).evaluate((nav) => [...nav.children].map((node) => [node.className, node.textContent]));
+	assert.deepEqual(parts, [
+		["app-topic-crumb", "Technology"], ["app-topic-crumb-sep", "/"],
+		["app-topic-crumb", harborWeek.name], ["app-topic-crumb-sep", "/"],
+	]);
+	assert.equal(await topicTrail(page).locator(".app-topic-crumb-sep[aria-hidden=\"true\"]").count(), 2);
+	assert.deepEqual(app.errors, []);
+});
+
 test("an event named like the story's own title is left out of that story's trail", async (t) => {
 	const app = await openStoryWithTrail({ nodes: [[harborWeek.id, "storyline", topics[0].label, -1, 3, 1]] });
 	t.after(() => app.browser.close());

@@ -52415,6 +52415,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			};
 			nav.append(more);
 		});
+		nav.append(appTopicArticleNode("span", "app-topic-crumb-sep", "/"));
 		for (const separator of nav.querySelectorAll(".app-topic-crumb-sep")) separator.setAttribute("aria-hidden", "true");
 		return nav;
 	}
