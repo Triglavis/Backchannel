@@ -4,6 +4,7 @@ import { cosine, indexStories, unpackVector } from "./hierarchy.mjs";
 export const ATTACH_FLOOR = 0.75;
 export const ATTACH_JUDGE_PER_RUN = 100;
 export const ATTACH_BUDGET_MS = 120_000;
+export const ATTACH_ATTEMPTS = 3;
 export const JUDGE_MODEL = "@cf/openai/gpt-oss-120b";
 export const JUDGE_INSTRUCTION = "You decide whether a news item belongs with one specific news event: the single occurrence or announcement that " +
   "the event headlines report. Answer yes only if the item's main subject is that occurrence: it reports it, or it is a " +
@@ -95,7 +96,7 @@ export async function attachStories(env, index, now, { limit = ATTACH_JUDGE_PER_
   const [rows, lines, verdicts] = await Promise.all([
     db.prepare("SELECT story_id, storyline_id, centroid FROM topic_story_parents").all(),
     db.prepare("SELECT id, centroid FROM topic_nodes WHERE level = 'storyline'").all(),
-    db.prepare("SELECT story_id, storyline_id FROM topic_attachments").all(),
+    db.prepare("SELECT story_id, storyline_id, verdict, attempts FROM topic_attachments").all(),
   ]).then((answers) => answers.map(({ results }) => results));
   const memberOf = new Map(rows.map(({ story_id, storyline_id }) => [story_id, storyline_id]));
   const events = new Map(lines.map(({ id, centroid }) => [id, unpackVector(centroid)]));
@@ -108,8 +109,11 @@ export async function attachStories(env, index, now, { limit = ATTACH_JUDGE_PER_
   const vectors = rows.map((row) => ({ id: row.story_id, storyline: row.storyline_id, vector: unpackVector(row.centroid) }));
   const members = vectors.filter(({ storyline }) => storyline && events.has(storyline));
   const dropped = new Set(stale);
-  const judged = new Set(verdicts.map(({ story_id, storyline_id }) => story_id + " " + storyline_id).filter((key) => !dropped.has(key)));
-  const candidates = attachCandidates({ loose: vectors.filter(({ storyline }) => !storyline), members, judged, floor: ATTACH_FLOOR });
+  const kept = verdicts.map((row) => ({ ...row, key: row.story_id + " " + row.storyline_id })).filter(({ key }) => !dropped.has(key));
+  const judged = new Set(kept.filter(({ verdict, attempts }) => verdict || attempts >= ATTACH_ATTEMPTS).map(({ key }) => key));
+  const tries = new Map(kept.map(({ key, attempts }) => [key, attempts]));
+  const candidates = attachCandidates({ loose: vectors.filter(({ storyline }) => !storyline), members, judged, floor: ATTACH_FLOOR })
+    .sort((left, right) => (tries.get(left.story + " " + left.storyline) || 0) - (tries.get(right.story + " " + right.storyline) || 0));
   stats.candidates = candidates.length;
 
   const chosen = candidates.slice(0, limit);
@@ -134,18 +138,16 @@ export async function attachStories(env, index, now, { limit = ATTACH_JUDGE_PER_
     const result = await ask(env.AI, judgePrompt(headlines, { label: labels.get(story) || "", description }));
     stats.tokens += Number(result?.usage?.total_tokens) || 0;
     const verdict = judgeVerdict(result);
-    if (!verdict) {
-      stats.unanswered++;
-      continue;
-    }
+    if (!verdict) stats.unanswered++;
     if (verdict === "yes") stats.attached++;
     writes.push({ story, storyline, verdict });
   }
   stats.ms = Date.now() - started;
   for (const batch of batches(writes, ROW_BATCH)) {
-    statements.push(db.prepare("INSERT INTO topic_attachments (story_id, storyline_id, verdict, judged_at) " +
-      "SELECT value->>'story', value->>'storyline', value->>'verdict', ? FROM json_each(?) WHERE true " +
-      "ON CONFLICT(story_id, storyline_id) DO UPDATE SET verdict = excluded.verdict, judged_at = excluded.judged_at").bind(now, JSON.stringify(batch)));
+    statements.push(db.prepare("INSERT INTO topic_attachments (story_id, storyline_id, verdict, attempts, judged_at) " +
+      "SELECT value->>'story', value->>'storyline', value->>'verdict', 1, ? FROM json_each(?) WHERE true " +
+      "ON CONFLICT(story_id, storyline_id) DO UPDATE SET verdict = excluded.verdict, attempts = topic_attachments.attempts + 1, " +
+      "judged_at = excluded.judged_at").bind(now, JSON.stringify(batch)));
   }
   if (statements.length) await db.batch(statements);
   return stats;

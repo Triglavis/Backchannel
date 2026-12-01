@@ -1,7 +1,8 @@
 CREATE TABLE topic_attachments (
   story_id TEXT NOT NULL,
   storyline_id TEXT NOT NULL,
-  verdict TEXT NOT NULL CHECK (verdict IN ('yes', 'no')),
+  verdict TEXT CHECK (verdict IN ('yes', 'no')),
+  attempts INTEGER NOT NULL DEFAULT 1,
   judged_at INTEGER NOT NULL,
   PRIMARY KEY (story_id, storyline_id)
 );

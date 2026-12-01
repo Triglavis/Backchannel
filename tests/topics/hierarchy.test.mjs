@@ -5,7 +5,7 @@ import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
   HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
-import { ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
+import { ATTACH_ATTEMPTS, ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
   judgeVerdict } from "../../topics/attach.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
@@ -672,14 +672,22 @@ test("a no stays a no and a story under the floor is never judged", async (t) =>
   assert.equal(ai.asked.length, 1);
 });
 
-test("an unreadable or failed verdict stores nothing and is asked again", async (t) => {
+test("an unreadable or failed verdict counts as an attempt and is asked again", async (t) => {
   const { db, ai, env, index } = await eventWith(t, [REACTION], ["I think so", new Error("Model unavailable"), "yes"]);
   assert.equal((await attachStories(env, index, NOW)).unanswered, 1);
   assert.equal((await attachStories(env, index, NOW + 1)).unanswered, 1);
-  assert.deepEqual(await attachments(db), []);
+  assert.deepEqual((await attachments(db)).map(({ verdict }) => verdict), [null]);
   await attachStories(env, index, NOW + 2);
   assert.equal(ai.asked.length, 3);
   assert.deepEqual((await attachments(db)).map(({ verdict }) => verdict), ["yes"]);
+});
+
+test("an unanswered candidate yields to untried ones and stops after its attempts", async (t) => {
+  assert.equal(ATTACH_ATTEMPTS, 3);
+  const { ai, env, index } = await eventWith(t, [REACTION, REACTION_B], Array(10).fill("I think so"));
+  for (let run = 0; run < 7; run++) await attachStories(env, index, NOW + run, { limit: 1 });
+  const items = ai.asked.map(({ messages }) => messages[1].content.match(/Item headline: (.*)/)[1]);
+  assert.deepEqual(items, [REACTION, REACTION_B, REACTION, REACTION_B, REACTION, REACTION_B].map(({ label }) => label));
 });
 
 test("judging stops at its limit and its time", async (t) => {
