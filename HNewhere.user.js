@@ -43826,7 +43826,7 @@ header .item-action-link {
 	const APP_ICON = (paths) =>
 		`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${paths}</svg>`;
 
-	const APP_INTERESTS_ICON = APP_ICON('<path fill="currentColor" d="M8.4 1.3a3.4 3.4 0 0 1 3.1 2 2.9 2.9 0 0 1 2.9 4 2.7 2.7 0 0 1-1.8 4.6H5.4A2.7 2.7 0 0 1 3.6 7a3 3 0 0 1 2-4.6 3.4 3.4 0 0 1 2.8-1.1z"/><circle cx="3.6" cy="13.4" r="1.15" fill="currentColor"/><circle cx="1.8" cy="15" r=".7" fill="currentColor"/>');
+	const APP_INTERESTS_ICON = APP_ICON('<g fill="currentColor"><rect x="2.8" y="6" width="12" height="4.8" rx="2.4"/><circle cx="5.7" cy="6.3" r="2.3"/><circle cx="9" cy="4.5" r="3.2"/><circle cx="12.3" cy="6.2" r="2.3"/><circle cx="4.2" cy="12.9" r="1.35"/><circle cx="2" cy="14.9" r=".9"/></g>');
 
 	const APP_HEADLINES = {
 		view: "top-stories",
