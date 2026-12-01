@@ -18854,6 +18854,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		clearSidebarDiscussionControls(ui);
 		resetFilterBanner();
 		body.replaceChildren();
+		mountSidebarTopicHead(ui);
 
 		const message = document.createElement("div");
 		message.className = appState ? "browse-empty no-discussion app-discussion-empty" : "browse-empty no-discussion";
@@ -28273,6 +28274,10 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 		if (browseToggle) {
 			browseToggle.onclick = (event) => {
 				const browsing = isBrowsing(ui);
+				if (!browsing && sidebarTopicView && event.target?.closest?.(".wordmark-where")) {
+					closeSidebarTopic(ui).catch(console.error);
+					return;
+				}
 				const where = shadow.querySelector(".wordmark-where");
 				const target = browsing ? where && where.clientWidth < where.scrollWidth ? ".wordmark-root, .wordmark-where" : ".wordmark-where" : ".wordmark-root";
 
@@ -30994,10 +30999,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank);
 	}
 
-	function createDiscussionStream(ui, { arrival = true, onThreadsLoaded = null, refresh = false, settings = null, operation = null, replace = false } = {}) {
+	function createDiscussionStream(ui, { arrival = true, onThreadsLoaded = null, refresh = false, settings = null, operation = null, replace = false, cacheKey = null } = {}) {
 		const run = ++discussionStreamRun;
 		const opened = appState?.open;
 		const page = openPageKey();
+		const cached = cacheKey || page;
 		const current = () => run === discussionStreamRun && sidebarUI === ui && openPageKey() === page && (!appState || appState.open === opened);
 		const stories = new Map();
 		const readers = new Map();
@@ -31115,7 +31121,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			if (!painted && !readers.size && !ui.body.querySelector(".discussion-loading") && !canReconcileDiscussion(ui) && stories.size) prepareDiscussionStream([...stories.values()], ui, settings);
 			updateProgress();
 		};
-		for (const story of discussionViewCache.get(page) || []) {
+		for (const story of discussionViewCache.get(cached) || []) {
 			if (replace) break;
 			if (settings && !enabledSourceIds(settings, registeredSourceIds()).includes(story.source)) continue;
 			const cached = threadCache.get(story.key);
@@ -31142,8 +31148,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					for (const key of stories.keys()) if (!keys.has(key)) { stories.delete(key); readers.delete(key); removed = true; }
 					for (const entry of renderedComments) if (!keys.has(entry.discussionKey)) entry.element?.remove();
 					renderedComments = renderedComments.filter((entry) => keys.has(entry.discussionKey));
-					discussionViewCache.delete(page);
-					discussionViewCache.set(page, rows);
+					discussionViewCache.delete(cached);
+					discussionViewCache.set(cached, rows);
 					while (discussionViewCache.size > THREAD_CACHE_MAX) discussionViewCache.delete(discussionViewCache.keys().next().value);
 					if (removed) { revision++; await paint(); }
 				}
@@ -31177,6 +31183,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const menuState = captureDiscussionMenu(ui);
 		const waiting = discussionLoading();
 		ui.body.replaceChildren(waiting);
+		mountSidebarTopicHead(ui);
 		renderedFor = openPageKey();
 		renderedDiscussions = stories;
 		renderedComments = [];
@@ -31226,11 +31233,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		clearArticleAnnotations();
 		clearCommentFilter({ animate: false });
 		activeCommentFilter = selection;
-		setWordmarkLocation(ui, "Discussion");
+		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && sidebarTopicView) });
 		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
 		ui.body.innerHTML = "";
+		mountSidebarTopicHead(ui);
 
 		if (kept && !bar) {
 			ui.body.appendChild(kept._hnewhereDock.home());
@@ -40432,6 +40440,14 @@ ${SEARCH_CSS}
 ${TOPIC_TABS_CSS}
 ${TOPIC_CARD_CSS}
 .browse-home #app-list-view { border-bottom:0; }
+.sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
+.sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
+.sidebar-topic .app-topic-trail { display:flex; flex-wrap:wrap; align-items:center; gap:0 2px; color:var(--meta); font-size:12px; font-weight:400; }
+.sidebar-topic .app-topic-crumb { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
+.sidebar-topic button.app-topic-crumb:is(:hover, :focus-visible) { color:var(--accent); text-decoration:underline; }
+.sidebar-topic span.app-topic-crumb { cursor:default; }
+.sidebar-topic .app-topic-crumb-sep { padding:0 1px; }
+#panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
 `;
 
 
@@ -52777,7 +52793,102 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		hydrateAppTopicPhotos(pending, selection).catch(console.error);
 	}
 
-	function openSidebarTopicCard() {}
+	let sidebarTopicView = null;
+
+	function openSidebarTopicCard(ui, group) {
+		openSidebarTopic(ui, { id: group.id, label: group.label, kind: group.kind || "story", discussions: sidebarTopicDiscussions(group.rows) }).catch(console.error);
+	}
+
+	function sidebarTopicDiscussions(rows) {
+		const found = new Map();
+		for (const row of rows) {
+			for (const story of [row.story, ...(row.also || [])]) {
+				const discussion = story && knownDiscussionFromFeed(story);
+				if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+			}
+		}
+		return [...found.values()];
+	}
+
+	async function openSidebarTopic(ui, topic) {
+		if (!sidebarTopicView || sidebarTopicView.page !== openPageKey()) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
+		const view = sidebarTopicView = { ...topic, page: openPageKey(), trail: [] };
+		ui.shadow.getElementById("panel")?.classList.add("topic-view");
+		if (isBrowsing(ui)) setBrowseMode(ui, false);
+		loadTopicPlacement().then((placement) => {
+			if (sidebarTopicView !== view) return;
+			view.trail = topicPlacementTrail(placement, sharedTopicCache?.index?.redirects?.get(view.id) || view.id)
+				.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(view.label));
+			ui.body.querySelector(":scope > .sidebar-topic")?.replaceWith(sidebarTopicHead(ui));
+		}).catch(console.error);
+		if (!topic.discussions.length) {
+			clearSidebarDiscussionControls(ui);
+			const empty = document.createElement("div");
+			empty.className = "browse-empty no-discussion";
+			empty.textContent = "No discussion of this topic could be loaded.";
+			ui.body.replaceChildren(sidebarTopicHead(ui), empty);
+			setWordmarkLocation(ui, "Discussion", { elsewhere: true });
+			return;
+		}
+		await renderDiscussions(topic.discussions, ui, { cacheKey: "topic:" + topic.id });
+		if (sidebarTopicView === view && !ui.body.querySelector(".comment")) {
+			const empty = document.createElement("div");
+			empty.className = "browse-empty no-discussion";
+			empty.textContent = "No discussion of this topic could be loaded.";
+			ui.body.querySelector(":scope > .sidebar-topic")?.after(empty);
+		}
+	}
+
+	async function closeSidebarTopic(ui) {
+		if (!sidebarTopicView) return;
+		sidebarTopicView = null;
+		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
+		const stories = discussionViewCache.get(openPageKey()) || [];
+		if (stories.length) await renderDiscussions(stories, ui);
+		else renderNoDiscussion(ui);
+		const scroller = ui.shadow.getElementById("comments");
+		if (scroller) scroller.scrollTop = ui.pageDiscussionScroll || 0;
+	}
+
+	function mountSidebarTopicHead(ui) {
+		if (appState || !sidebarTopicView || sidebarTopicView.page !== openPageKey() || ui.body.querySelector(":scope > .sidebar-topic")) return;
+		ui.body.prepend(sidebarTopicHead(ui));
+	}
+
+	function sidebarTopicHead(ui) {
+		const view = sidebarTopicView;
+		const section = document.createElement("section");
+		section.className = "sidebar-topic";
+		section.setAttribute("aria-labelledby", "sidebar-topic-title");
+		const title = document.createElement("h3");
+		title.id = "sidebar-topic-title";
+		title.textContent = view.label;
+		section.append(sidebarTopicTrail(view.trail, { followed: new Set(ui.browseHome?.topicIds || []) }), title);
+		return section;
+	}
+
+	function sidebarTopicTrail(trail, { followed = new Set() } = {}) {
+		const nav = document.createElement("nav");
+		nav.className = "app-topic-trail";
+		nav.setAttribute("aria-label", "Topic trail");
+		const separator = () => {
+			const sep = document.createElement("span");
+			sep.className = "app-topic-crumb-sep";
+			sep.setAttribute("aria-hidden", "true");
+			sep.textContent = "/";
+			return sep;
+		};
+		for (const entry of [{ kind: "all", id: "all", label: "All\u00a0Front\u00a0Pages" }, ...trail]) {
+			const plain = entry.kind === "interest" && !followed.has(entry.id);
+			const crumb = document.createElement(plain ? "span" : "button");
+			crumb.className = "app-topic-crumb";
+			crumb.textContent = entry.label;
+			if (!plain) crumb.type = "button";
+			crumb.dataset.crumb = entry.kind;
+			nav.append(crumb, separator());
+		}
+		return nav;
+	}
 
 	function paintSidebarTopicTabs(ui, available = ui.browseHome?.topicTabsAvailable) {
 		const state = ui.browseHome;

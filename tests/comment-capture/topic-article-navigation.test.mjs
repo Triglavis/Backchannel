@@ -701,6 +701,23 @@ const sidebarArticle = STORIES[0].url;
 const sidebarList = (page) => page.locator("#browse-view #browse-list");
 const sidebarTabs = (page) => page.locator("#browse-view #app-list-view");
 
+const topicComments = {
+	89101: ["Inspectors reopened two lanes first, then the rest after the load test.", "The overnight checks found nothing structural."],
+	89102: ["Monday traffic was lighter than expected."],
+};
+function topicItemResponses() {
+	const responses = [];
+	for (const story of reports) {
+		const texts = topicComments[story.id] || [];
+		const kids = texts.map((_, k) => story.id * 100 + k + 1);
+		responses.push({ match: (url) => url === "https://hacker-news.firebaseio.com/v0/item/" + story.id + ".json",
+			json: { id: story.id, type: "story", by: "poster", title: story.title, url: story.url, score: 40, time: story.time, descendants: kids.length, kids } });
+		texts.forEach((text, k) => responses.push({ match: (url) => url === "https://hacker-news.firebaseio.com/v0/item/" + (story.id * 100 + k + 1) + ".json",
+			json: { id: story.id * 100 + k + 1, type: "comment", by: "reader" + k, text, time: now - 600 * (k + 1), parent: story.id, kids: [] } }));
+	}
+	return responses;
+}
+
 async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [] } = {}) {
 	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
 	const app = await launchApp({
@@ -721,7 +738,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 		},
 		responses: [
 			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages } },
-			placementRoute(), ...responses,
+			placementRoute(), ...topicItemResponses(), ...responses,
 		],
 	});
 	app.page.setDefaultTimeout(8000);
@@ -818,4 +835,54 @@ test("topic cards and tabs look the same in the Sidebar and Reader", async (t) =
 	assert.deepEqual(sidebar.errors, []);
 });
 
+const sidebarTopic = (page) => page.locator("#comments-content .sidebar-topic");
+const sidebarCard = (page, index) => sidebarList(page).locator(".app-topic-row").filter({ hasText: topics[index].label });
+
+test("a Sidebar topic card opens the topic's comments under its title and trail", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await sidebarCard(page, 0).click();
+	await sidebarTopic(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("browsing")), false);
+	const trail = sidebarTopic(page).getByRole("navigation", { name: "Topic trail" });
+	await trail.locator(".app-topic-crumb").nth(2).waitFor();
+	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["All\u00a0Front\u00a0Pages", "Technology", harborWeek.name]);
+	assert.equal(await trail.locator(":scope > :last-child").getAttribute("class"), "app-topic-crumb-sep");
+	assert.equal(await page.locator("#browse-toggle .wordmark-where").textContent(), "Discussion");
+	assert.deepEqual(app.errors, []);
+});
+
+test("Discussion returns from a Sidebar topic to the page's own comments", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	const before = await page.locator("#comments-content .comment[data-comment-id]").evaluateAll((nodes) => nodes.map((node) => node.dataset.commentId));
+	await page.locator("#browse-toggle .wordmark-root").click();
+	await sidebarCard(page, 0).click();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await sidebarTopic(page).waitFor({ state: "detached" });
+	const ids = () => page.locator("#comments-content .comment[data-comment-id]").evaluateAll((nodes) => nodes.map((node) => node.dataset.commentId));
+	await waitFor(async () => (await ids()).length >= before.length);
+	assert.deepEqual(await ids(), before);
+	assert.equal(await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a Sidebar topic whose threads won't load keeps its trail and says so", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await sidebarCard(page, 1).click();
+	await sidebarTopic(page).getByRole("heading", { name: topics[1].label, exact: true }).waitFor();
+	await page.waitForTimeout(1500);
+	assert.equal(await page.locator("#comments-content .comment").count(), 0);
+	assert.match(await page.locator("#comments-content").innerText(), /couldn.t|unavailable|no discussion/i);
+	assert.equal(await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).count(), 1);
+	assert.deepEqual(app.errors, []);
+});
 
