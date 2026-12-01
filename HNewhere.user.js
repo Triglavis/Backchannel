@@ -42637,7 +42637,6 @@ header .item-action-link {
 #app-bar-back,
 #app-search,
 #app-list-heading,
-#app-list-tags,
 #app-next {
 	display:none !important;
 }
@@ -43417,59 +43416,9 @@ header .item-action-link {
 		font-size:16px;
 	}
 
-	#app-list-tags:not([hidden]) {
-		display:flex !important;
-		gap:6px;
-		padding:8px 16px 10px;
-		overflow-x:auto;
-		scrollbar-width:none;
-	}
-
-	#app-list-tags::-webkit-scrollbar {
-		display:none;
-	}
-
-	#app-list-tags .front-page-topic {
-		flex:0 0 auto;
-	}
-
-	@media (pointer: coarse) {
-		#app-list-tags .front-page-topic {
-			gap:6px;
-			height:32px;
-			padding:0 12px 0 10px;
-			border-radius:16px;
-			font-size:13px;
-		}
-	}
-
 	#app-list-body > .browse-empty:only-child {
 		position:static;
 		min-height:50vh;
-	}
-
-	#app-list-tags .rail-hn {
-		min-width:0;
-		height:13px;
-		padding:0 2px;
-		border-radius:3px;
-		background:var(--accent);
-		color:var(--accent-ink);
-		font-size:7px;
-	}
-
-	#app-list-tags [aria-pressed="true"] .rail-hn {
-		background:var(--accent-ink);
-		color:var(--accent);
-	}
-
-	#app-list-tags .rail-monogram {
-		color:var(--accent);
-		font-size:9px;
-	}
-
-	#app-list-tags [aria-pressed="true"] .rail-monogram {
-		color:inherit;
 	}
 
 	#app[data-searching] #app-rail,
@@ -46523,7 +46472,6 @@ ${listViewControls}
 <button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
 <button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="app-list-body" tabindex="-1">By topic</button>
 </div>
-<div id="app-list-tags" class="app-list-tags" role="group" aria-label="Filters" hidden></div>
 <div id="app-list-topic" class="app-topic-header" hidden>
 <button id="app-list-topic-back" class="app-head-icon app-byline-icon" type="button" aria-label="Back to topics" title="Back to topics">${APP_BACK_ICON}</button>
 <button type="button" class="app-topic-summary" id="app-list-topic-article" aria-label="Read topic\u00a0article"><strong id="app-list-topic-title"></strong><span id="app-list-topic-count" class="app-topic-meta"></span></button>
@@ -46747,14 +46695,6 @@ ${readingListShareHTML()}
 		for (const button of rail.querySelectorAll("[data-app-view]:disabled")) {
 			button.disabled = false;
 		}
-
-		shadow.querySelector("#app-list-tags").addEventListener("click", (event) => {
-			const chip = event.target?.closest?.("[data-app-view]");
-
-			if (chip) {
-				chooseAppView(chip.dataset.appView === appState?.view ? "all" : chip.dataset.appView);
-			}
-		});
 
 		shadow.querySelector("#app-mark-read").onclick = () => {
 			markAppViewRead().catch(console.error);
@@ -47500,11 +47440,10 @@ ${readingListShareHTML()}
 			showAppTip(focused);
 		});
 
-		const pills = shadow.querySelector("#app-list-tags");
 		let fit = "";
 
 		const refit = new ResizeObserver(() => {
-			const next = appIsPhone() ? `p${pills.clientWidth}` : `d${section.clientHeight}`;
+			const next = appIsPhone() ? "p" : `d${section.clientHeight}`;
 
 			if (appState?.ui.shadow === shadow && next !== fit) {
 				fit = next;
@@ -47516,7 +47455,6 @@ ${readingListShareHTML()}
 		});
 
 		refit.observe(section);
-		refit.observe(pills);
 		rail.addEventListener("scroll", hideAppTip);
 		rail.addEventListener("click", hideAppTip);
 
@@ -47841,12 +47779,6 @@ ${readingListShareHTML()}
 
 		appState.railOrder = order;
 		appState.railOrderRevision = (appState.railOrderRevision || 0) + 1;
-		const tags = appState.ui.shadow.querySelector("#app-list-tags");
-		const chips = new Map([...tags.children].map((chip) => [chip.dataset.appView, chip]));
-
-		for (const view of visible) {
-			if (chips.has(view)) tags.append(chips.get(view));
-		}
 		appRailOrderSave = appRailOrderSave.catch(console.error).then(() => save(STORAGE.appRailOrder, order));
 		appRailOrderSave.catch(console.error);
 	}
@@ -48012,7 +47944,6 @@ ${readingListShareHTML()}
 		if (state.hasHeadlines) filters.unshift(APP_HEADLINES);
 		holder._cancelReorder?.();
 
-		state.ui.shadow.querySelector("#app-list-tags").replaceChildren();
 		state.railMenuFilters = filters;
 		state.ui.shadow.getElementById("app-rail-interests").hidden = !filters.length;
 
@@ -48659,7 +48590,6 @@ ${readingListShareHTML()}
 		const search = state.ui.shadow.querySelector("#app-rail-search");
 
 		const filtered = frontPageViewIsFiltered(state.view);
-		const tags = state.ui.shadow.querySelector("#app-list-tags");
 
 		for (const button of state.ui.shadow.querySelectorAll("#app-rail [data-app-view]")) {
 			const current =
@@ -48670,16 +48600,11 @@ ${readingListShareHTML()}
 			button.setAttribute("aria-pressed", String(current));
 		}
 
-		tags.hidden = !tags.children.length || !appViewIsFrontPage(state.view);
 		const interests = state.ui.shadow.getElementById("app-rail-interests");
 		if (interests) {
 			const current = !searching && filtered;
 			interests.classList.toggle("is-current", current);
 			interests.setAttribute("aria-pressed", String(current));
-		}
-
-		for (const chip of tags.children) {
-			chip.setAttribute("aria-pressed", String(chip.dataset.appView === state.view));
 		}
 
 		search.classList.toggle("is-current", searching);
@@ -48708,8 +48633,8 @@ ${readingListShareHTML()}
 
 	function revealAppFilter() {
 		const state = appState;
-		const phone = appIsPhone();
-		const container = state.ui.shadow.querySelector(phone ? "#app-list-tags" : "#app-rail-sources");
+		if (appIsPhone()) return true;
+		const container = state.ui.shadow.querySelector("#app-rail-sources");
 		const control = [...container.querySelectorAll("[data-app-view]")].find((each) => each.dataset.appView === state.view);
 
 		if (!control) {
@@ -48723,9 +48648,7 @@ ${readingListShareHTML()}
 		const style = getComputedStyle(container);
 		const frame = container.getBoundingClientRect();
 		const box = control.getBoundingClientRect();
-		const [start, end, scroll, before, after] = phone
-			? ["left", "right", "scrollLeft", style.paddingLeft, style.paddingRight]
-			: ["top", "bottom", "scrollTop", style.scrollPaddingTop, style.scrollPaddingBottom];
+		const [start, end, scroll, before, after] = ["top", "bottom", "scrollTop", style.scrollPaddingTop, style.scrollPaddingBottom];
 		const early = frame[start] + (parseFloat(before) || 0) - box[start];
 		const late = box[end] - (frame[end] - (parseFloat(after) || 0));
 
