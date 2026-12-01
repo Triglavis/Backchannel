@@ -970,7 +970,7 @@ test("the Sidebar keeps the placement file in script storage and revalidates it"
 const quietArticle = "https://quiet.example.com/2026/12/harbor-bridge";
 const quietTitle = "Harbor bridge reopens after the overnight inspections";
 
-async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:89102", 1, 0]] } = {}) {
+async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:89102", 1, 0]], title = quietTitle, script = "", values = {} } = {}) {
 	const fixture = {
 		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
 		stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge reopens overnight inspections"]],
@@ -978,7 +978,8 @@ async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:8
 	const app = await launchApp({
 		topHosts: [new URL(quietArticle).hostname], sharedStore: true,
 		settings: { sources: { hn: true }, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"] },
-		pages: { [quietArticle]: { html: `<!doctype html><title>${quietTitle}</title><article><h1>${quietTitle}</h1><p>The bridge carried traffic again on Monday after a night of checks.</p></article>` } },
+		values,
+		pages: { [quietArticle]: { html: `<!doctype html><title>${title}</title><article><h1>${quietTitle}</h1><p>The bridge carried traffic again on Monday after a night of checks.</p></article>${script}` } },
 		responses: [placementRoute(fixture), ...topicItemResponses()],
 	});
 	app.page.setDefaultTimeout(8000);
@@ -1020,19 +1021,19 @@ test("a page whose event isn't reliable shows nothing new", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
-async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [["hn:89101", 3, 0], ["hn:89102", 1, 0]] } = {}) {
+async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [["hn:89101", 3, 0], ["hn:89102", 1, 0]], article = sidebarArticle, responses = [] } = {}) {
 	const fixture = {
 		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
-		pages: [[sidebarArticle.slice(8), 0]],
+		pages: [[article.slice(8), 0]],
 	};
 	const app = await launchApp({
-		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
+		topHosts: [new URL(article).hostname], sharedStore: true,
 		settings: { sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"] },
-		responses: [placementRoute(fixture), ...topicItemResponses()],
+		responses: [placementRoute(fixture), ...topicItemResponses(), ...responses],
 	});
 	app.page.setDefaultTimeout(8000);
 	if (reducedMotion) await app.page.emulateMedia({ reducedMotion: "reduce" });
-	await app.page.goto(sidebarArticle);
+	await app.page.goto(article);
 	await app.page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	return app;
 }
@@ -1193,6 +1194,67 @@ test("a switched-off source never supplies related discussions", async (t) => {
 	await page.locator("#hn-submit-button").click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(app.requests.some(({ url }) => /offsource/.test(url)), false);
+	assert.deepEqual(app.errors, []);
+});
+
+function longThreadResponses(id, count) {
+	const kids = Array.from({ length: count }, (_, k) => id * 100 + k + 1);
+	return [
+		{ match: (url) => url === "https://hacker-news.firebaseio.com/v0/item/" + id + ".json",
+			json: { id, type: "story", by: "poster", title: "Harbor bridge follow-up " + id, url: "https://follow.example.org/" + id, score: 20, time: now - 3600, descendants: count, kids } },
+		...kids.map((kid, k) => ({ match: (url) => url === "https://hacker-news.firebaseio.com/v0/item/" + kid + ".json",
+			json: { id: kid, type: "comment", by: "long" + k, text: "Thread " + id + " reply " + k + ". " + substantiveRelated, time: now - 900 * (k + 1), parent: id, kids: [] } })),
+	];
+}
+
+test("a resize after the (BC) button is replaced keeps the new related badge", async (t) => {
+	const app = await openQuietPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#hn-submit-button[data-hnewhere-related]").click();
+	await page.locator("#comments-content .sidebar-topic").waitFor();
+	await page.locator("#minimize").click();
+	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
+	await page.locator("#hn-related-count").waitFor();
+	await page.setViewportSize({ width: 1180, height: 760 });
+	await page.waitForTimeout(400);
+	assert.equal(await page.locator("#hn-related-count").count(), 1);
+	assert.deepEqual(app.errors, []);
+});
+
+test("with few comments of its own, a page takes at most one related comment near the top", async (t) => {
+	const article = STORIES[2].url;
+	const app = await openExtendedPage({
+		article, posts: [["hn:89150", 2, 0], ["hn:89151", 2, 0]],
+		responses: [...longThreadResponses(89150, 2), ...longThreadResponses(89151, 2)],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#comments-content .comment .comment-related").first().waitFor();
+	await page.waitForTimeout(800);
+	const roots = await page.locator("#comments-content .top-level-comments > .comment").evaluateAll((nodes) => nodes.map((node) => Boolean(node.querySelector(":scope .comment-related"))));
+	assert(roots.slice(0, 5).filter(Boolean).length <= 1, JSON.stringify(roots));
+	assert.deepEqual(app.errors, []);
+});
+
+test("a page whose title settles late still finds its event", async (t) => {
+	const app = await openQuietPage({ title: "Loading", script: `<script>setTimeout(() => { document.title = ${JSON.stringify(quietTitle)}; }, 400);</script>` });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#hn-submit-button").waitFor();
+	await page.waitForTimeout(1500);
+	await page.locator("#hn-submit-button").click();
+	await page.locator("#comments-content .sidebar-topic .settings-notice").waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+test("a stored placement file from before event discussions is downloaded again", async (t) => {
+	const old = placementFixture({ stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge reopens overnight inspections"]] });
+	const app = await openQuietPage({ values: { "HNewhere:topic_placement": { revision: 1, fetchedAt: Date.now(), etag: "", text: JSON.stringify(old) } } });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
+	assert.equal(placementTraffic(app).length, 1);
 	assert.deepEqual(app.errors, []);
 });
 

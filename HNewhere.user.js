@@ -11134,7 +11134,8 @@ button {
 	}
 
 	function rememberRedditPage(stories, readers, batch) {
-		const reddit = stories.flatMap((story, index) => story.source === "reddit" ? [{ story, reader: readers[index] }] : []);
+		if (!appState && currentSidebarTopic()) return;
+		const reddit = stories.flatMap((story, index) => story.source === "reddit" && !story.related ? [{ story, reader: readers[index] }] : []);
 		const refreshed = reddit.filter(({ story, reader }) => !reader.empty && threadCache.get(story.key)?.at >= batch?.created).map(({ story }) => story.key);
 		if (!batch?.connected || batch.cancelled || !refreshed.length || !reddit.every(({ story, reader }) => reader.empty || threadCache.has(story.key))) return;
 		const page = openPageKey();
@@ -31024,15 +31025,19 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}
 		const result = entries.filter((entry) => !related.has(entry.discussionKey));
 		chosen.forEach(({ entry, index }, rank) => {
+			const minimum = rank ? 5 * rank : 1;
+			if (result.length < minimum) return;
 			const natural = entries.slice(0, index).filter((other) => !related.has(other.discussionKey)).length;
-			result.splice(Math.min(result.length, Math.max(natural + rank, rank ? 5 * rank : 1)), 0, entry);
+			result.splice(Math.max(natural + rank, minimum), 0, entry);
 		});
 		return result;
 	}
 
 	async function withRelatedDiscussions(rows) {
 		if (appState || !rows.length) return rows;
-		const related = await Promise.race([findPageRelatedEvent(), new Promise((resolve) => setTimeout(() => resolve(null), 1500))]);
+		let timer;
+		const related = await Promise.race([findPageRelatedEvent(), new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1500); })]);
+		clearTimeout(timer);
 		if (!related || related.page !== openPageKey()) return rows;
 		const own = new Set(rows.map((story) => story.key));
 		const extra = related.discussions.filter((discussion) => !own.has(discussion.key))
@@ -50176,7 +50181,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const TOPIC_INDEX_STORE = "index";
 	const TOPIC_INDEX_RECORD = "current";
 	const TOPIC_PLACEMENT_URL = SHARED_TOPIC_INDEX_URL + "/placement";
-	const TOPIC_PLACEMENT_REVISION = 1;
+	const TOPIC_PLACEMENT_REVISION = 2;
 	const TOPIC_PLACEMENT_DB = "backchannel-topic-placement";
 	const TOPIC_PLACEMENT_STORE = "placement";
 	const TOPIC_PLACEMENT_KEY = "HNewhere:topic_placement";
@@ -53045,6 +53050,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			return { page, id: node.id, label: node.name, discussions, comments: discussions.reduce((sum, discussion) => sum + discussion.commentCount, 0) };
 		})().catch(() => null);
 		pageRelatedEvent = { page, found };
+		found.then((value) => {
+			if (!value && pageRelatedEvent?.found === found) pageRelatedEvent = null;
+		});
 		return found;
 	}
 
@@ -53079,14 +53087,22 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		button.setAttribute("aria-label", label);
 		pinButtonStyle(button, { outline: `2px solid ${activeAccent(detectDarkMode()).accent}`, outlineOffset: "2px" });
 		placeRelatedCount(button);
-		new MutationObserver(() => placeRelatedCount(button)).observe(button, { attributes: true, attributeFilter: ["style", "class"] });
-		window.addEventListener("resize", () => placeRelatedCount(button));
+		const observer = new MutationObserver(() => placeRelatedCount(button));
+		const onResize = () => placeRelatedCount(button);
+		observer.observe(button, { attributes: true, attributeFilter: ["style", "class"] });
+		window.addEventListener("resize", onResize);
+		const cleanup = button._cleanup;
+		button._cleanup = () => {
+			observer.disconnect();
+			window.removeEventListener("resize", onResize);
+			cleanup?.();
+		};
 	}
 
 	function placeRelatedCount(button) {
 		let badge = document.getElementById("hn-related-count");
 		if (!button.isConnected || !button.dataset.hnewhereRelated || !button.getClientRects().length) {
-			badge?.remove();
+			if (!badge?._hnewhereFor || badge._hnewhereFor === button || !badge._hnewhereFor.isConnected) badge?.remove();
 			return;
 		}
 		if (!badge) {
@@ -53099,6 +53115,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				font: "bold 10px/16px Verdana,sans-serif", textAlign: "center", pointerEvents: "none",
 			});
 		}
+		badge._hnewhereFor = button;
 		badge.textContent = compactCount(Number(button.dataset.hnewhereRelated));
 		const box = button.getBoundingClientRect();
 		pinButtonStyle(badge, { left: `${Math.round(box.right - 12)}px`, top: `${Math.round(box.bottom - 12)}px` });
