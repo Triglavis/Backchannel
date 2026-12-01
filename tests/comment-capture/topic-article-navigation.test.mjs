@@ -1555,3 +1555,18 @@ test("widening past the phone layout on the Interests page goes to All Front Pag
 	assert.equal(await interestRows(page).count(), 0);
 	assert.deepEqual(app.errors, []);
 });
+
+test("the Sync tooltip shows its last-synced line as a hint below the label", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-list-sync").hover();
+	const hint = iconTip(page).locator("span");
+	await hint.waitFor();
+	assert.match(await hint.textContent(), syncedLine);
+	const colors = await hint.evaluate((node) => ({ hint: getComputedStyle(node).color, label: getComputedStyle(node.parentElement).color }));
+	assert.notEqual(colors.hint, colors.label, JSON.stringify(colors));
+	assert.deepEqual(app.errors, []);
+});

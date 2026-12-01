@@ -48709,9 +48709,11 @@ ${readingListShareHTML()}
 	const ICON_TIP_TARGETS = 'button, [role="button"]';
 
 	function iconTipText(button) {
-		const label = (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
-		const synced = label && button.matches("#app-list-sync, #browse-home-sync") ? lastSyncedText(button) : "";
-		return synced ? `${label}\n${synced}` : label;
+		return (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
+	}
+
+	function iconTipHint(button) {
+		return button.matches("#app-list-sync, #browse-home-sync") ? lastSyncedText(button) : "";
 	}
 
 	function wantsIconTip(button) {
@@ -48768,6 +48770,12 @@ ${readingListShareHTML()}
 			const layer = button.closest("dialog") || base;
 			if (tip.parentNode !== layer) layer.append(tip);
 			tip.textContent = label;
+			const hint = iconTipHint(button);
+			if (hint) {
+				const line = document.createElement("span");
+				line.textContent = hint;
+				tip.append("\n", line);
+			}
 			tip.hidden = false;
 			tip.style.left = "0px";
 			tip.style.top = "0px";
