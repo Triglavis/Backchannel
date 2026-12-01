@@ -40875,19 +40875,29 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 }
 
 .app-menu-icon {
-	--rail-glyph:currentColor;
+	--rail-glyph:var(--text, #111);
 	--rail-knock:var(--surface, #fff);
 	display:inline-flex;
 	align-items:center;
 	justify-content:center;
 	width:16px;
+	height:15px;
 	margin-right:7px;
-	vertical-align:-3px;
+	vertical-align:middle;
 }
 
 .app-menu-icon svg {
 	width:15px;
 	height:15px;
+}
+
+.app-menu-icon .rail-hn {
+	min-width:0;
+	width:16px;
+	height:13px;
+	padding:0;
+	border-radius:3px;
+	font-size:7px;
 }
 
 #app-rail .rail-button.rail-empty {

@@ -1398,3 +1398,24 @@ test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t)
 	assert.match(await iconTip(page).textContent(), /^Sync\nLast synced (just now|\d+ minutes? ago)$/);
 	assert.deepEqual(app.errors, []);
 });
+
+test("the phone Interests menu draws the Hacker News mark visibly", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-rail-interests").click();
+	const mark = page.locator("#app-row-menu .app-menu-icon .rail-hn");
+	await mark.waitFor();
+	const colors = await mark.evaluate((node) => {
+		const style = getComputedStyle(node);
+		return { background: style.backgroundColor, text: style.color, surface: getComputedStyle(node.closest("#app-row-menu")).backgroundColor, width: node.getBoundingClientRect().width };
+	});
+	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
+	assert.notEqual(colors.background, colors.surface, JSON.stringify(colors));
+	assert(colors.width <= 16, JSON.stringify(colors));
+	const heights = await page.locator("#app-row-menu").getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
+	assert.equal(new Set(heights).size, 1, JSON.stringify(heights));
+	assert.deepEqual(app.errors, []);
+});
