@@ -8,6 +8,7 @@ import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
 import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
+import { attachStories } from "./attach.mjs";
 import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
@@ -311,6 +312,12 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic hierarchy unavailable", error.message);
     }
+    let attachments = null;
+    try {
+      attachments = await attachStories(env, published, now);
+    } catch (error) {
+      console.warn("Topic attachments unavailable", error.message);
+    }
     try {
       await publishPlacement(db, published, now);
     } catch (error) {
@@ -325,7 +332,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();

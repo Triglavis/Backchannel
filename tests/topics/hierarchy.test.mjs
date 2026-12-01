@@ -5,6 +5,8 @@ import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
   HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
+import { ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
+  judgeVerdict } from "../../topics/attach.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
@@ -574,6 +576,137 @@ test("naming starts no name after its time runs out and leaves the rest untried"
   assert.ok(rows.filter(({ name }) => !name).every(({ name_attempts }) => name_attempts === 0));
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 1);
   assert.equal((await names(db, "theme")).filter(({ name }) => name).length, 4);
+});
+
+test("judge replies are read from every response shape", () => {
+  assert.equal(judgeVerdict({ response: "Yes" }), "yes");
+  assert.equal(judgeVerdict({ choices: [{ message: { content: " no." } }] }), "no");
+  assert.equal(judgeVerdict({ output: [{ content: [{ type: "output_text", text: "yes" }] }] }), "yes");
+  for (const reply of [{}, { response: "" }, { response: "Maybe" }, null]) assert.equal(judgeVerdict(reply), null);
+});
+
+test("the judge sees five event headlines and the item", () => {
+  assert.equal(judgePrompt(["a", "b", "c", "d", "e"], { label: "Item", description: "" }),
+    "Event headlines:\n- a\n- b\n- c\n- d\n- e\n\nItem headline: Item\nItem description: (none)");
+  assert.match(JUDGE_INSTRUCTION, /^You decide whether a news item belongs with one specific news event/);
+  assert.match(JUDGE_INSTRUCTION, /belongs to the same larger saga, or is the same kind of event\. Reply with yes or no only\.$/);
+  assert.equal(JUDGE_MODEL, "@cf/openai/gpt-oss-120b");
+  assert.deepEqual([ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, ATTACH_BUDGET_MS], [0.75, 100, 120_000]);
+});
+
+test("candidates are loose stories near an event that were not judged for it", () => {
+  const members = [{ id: "M1", storyline: "L", vector: unit(0) }, { id: "M2", storyline: "L", vector: unit(10) }];
+  const loose = [{ id: "X", vector: unit(35) }, { id: "Y", vector: unit(80) }];
+  const [found, ...rest] = attachCandidates({ loose, members, judged: new Set(), floor: 0.75 });
+  assert.deepEqual(rest, []);
+  assert.deepEqual([found.story, found.storyline], ["X", "L"]);
+  assert.ok(Math.abs(found.score - Math.cos(25 * Math.PI / 180)) < 1e-4);
+  assert.deepEqual(attachCandidates({ loose, members, judged: new Set(["X L"]), floor: 0.75 }), []);
+});
+
+function judgeAI(answers, { delay = 0 } = {}) {
+  const embeddings = seedAI();
+  const asked = [];
+  return {
+    asked,
+    run: async (model, options) => {
+      if (!options.messages) return embeddings.run(model, options);
+      if (model !== JUDGE_MODEL) return { response: null };
+      asked.push(options);
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return { response: answer, usage: { total_tokens: 40 } };
+    },
+  };
+}
+
+const EVENT = [story("V1", 0, { label: "Valve cancels Steam Next Fest over AI slop" }),
+  story("V2", 5, { label: "Steam Next Fest called off by Valve this February" })];
+const REACTION = story("VR", 38, { label: "An update on the February Next Fest from Valve" });
+const REACTION_B = story("VB", 0, { extra: { 1: 0, 2: 0.781 }, label: "Developers react to the Next Fest cancellation" });
+const REACTION_C = story("VC", 0, { extra: { 1: 0, 3: 0.781 }, label: "What the Next Fest cancellation means for indies" });
+const FAR = story("VF", -60, { label: "Valve ships a new Steam Deck firmware update" });
+
+async function attachments(db) {
+  return (await db.prepare("SELECT story_id, storyline_id, verdict FROM topic_attachments ORDER BY story_id, storyline_id").all()).results;
+}
+
+async function eventWith(t, extra, answers, options) {
+  const db = await database(t);
+  const ai = judgeAI(answers, options);
+  const env = { TOPICS_DB: db, AI: ai };
+  const index = publish([...EVENT, ...extra]);
+  await embed(db, [...EVENT, ...extra]);
+  await updateHierarchy(env, index, NOW);
+  const line = (await parents(db)).get(EVENT[0].id).storyline_id;
+  assert.ok(line);
+  return { db, ai, env, index, line };
+}
+
+test("a reaction near an event is judged once and attached", async (t) => {
+  const { db, ai, env, index, line } = await eventWith(t, [REACTION], ["yes"]);
+  await db.prepare("UPDATE pages SET description = ? WHERE id = ?").bind("d".repeat(300), pageId(REACTION.pages[0].key)).run();
+  const before = await db.prepare("SELECT centroid FROM topic_nodes WHERE id = ?").bind(line).first();
+  const result = await attachStories(env, index, NOW);
+  assert.deepEqual([result.candidates, result.judged, result.attached, result.tokens], [1, 1, 1, 40]);
+  assert.deepEqual(await attachments(db), [{ story_id: REACTION.id, storyline_id: line, verdict: "yes" }]);
+  assert.equal((await parents(db)).get(REACTION.id).storyline_id, null);
+  assert.deepEqual(await db.prepare("SELECT centroid FROM topic_nodes WHERE id = ?").bind(line).first(), before);
+  const [{ messages, max_tokens, temperature }] = ai.asked;
+  assert.equal(messages[0].content, JUDGE_INSTRUCTION);
+  const [head, item] = messages[1].content.split("\n\n");
+  assert.deepEqual(head.split("\n").slice(1).sort(), EVENT.map(({ label }) => "- " + label).sort());
+  assert.equal(item, "Item headline: " + REACTION.label + "\nItem description: " + "d".repeat(200));
+  assert.deepEqual([max_tokens, temperature], [800, 0]);
+  await attachStories(env, index, NOW + 1);
+  assert.equal(ai.asked.length, 1);
+});
+
+test("a no stays a no and a story under the floor is never judged", async (t) => {
+  const { db, ai, env, index, line } = await eventWith(t, [REACTION, FAR], ["no"]);
+  const result = await attachStories(env, index, NOW);
+  assert.deepEqual([result.candidates, result.attached], [1, 0]);
+  assert.deepEqual(await attachments(db), [{ story_id: REACTION.id, storyline_id: line, verdict: "no" }]);
+  await attachStories(env, index, NOW + 1);
+  assert.equal(ai.asked.length, 1);
+});
+
+test("an unreadable or failed verdict stores nothing and is asked again", async (t) => {
+  const { db, ai, env, index } = await eventWith(t, [REACTION], ["I think so", new Error("Model unavailable"), "yes"]);
+  assert.equal((await attachStories(env, index, NOW)).unanswered, 1);
+  assert.equal((await attachStories(env, index, NOW + 1)).unanswered, 1);
+  assert.deepEqual(await attachments(db), []);
+  await attachStories(env, index, NOW + 2);
+  assert.equal(ai.asked.length, 3);
+  assert.deepEqual((await attachments(db)).map(({ verdict }) => verdict), ["yes"]);
+});
+
+test("judging stops at its limit and its time", async (t) => {
+  const limited = await eventWith(t, [REACTION, REACTION_B, REACTION_C], ["yes", "yes", "yes"]);
+  assert.equal((await attachStories(limited.env, limited.index, NOW, { limit: 2 })).candidates, 3);
+  assert.equal(limited.ai.asked.length, 2);
+  const timed = await eventWith(t, [REACTION, REACTION_B, REACTION_C], ["yes", "yes", "yes"], { delay: 150 });
+  await attachStories(timed.env, timed.index, NOW, { budgetMs: 100 });
+  assert.equal(timed.ai.asked.length, 1);
+});
+
+test("attachments to retired events, for stories now in an event or gone are dropped", async (t) => {
+  const { db, env, index, line } = await eventWith(t, [REACTION], ["no"]);
+  await db.prepare("INSERT INTO topic_attachments (story_id, storyline_id, verdict, judged_at) VALUES " +
+    "(?1, 'storyline:gone', 'yes', ?3), (?2, ?4, 'yes', ?3), ('story:missing', ?4, 'no', ?3)").bind(REACTION.id, EVENT[0].id, NOW, line).run();
+  assert.equal((await attachStories(env, index, NOW)).dropped, 3);
+  assert.deepEqual(await attachments(db), [{ story_id: REACTION.id, storyline_id: line, verdict: "no" }]);
+});
+
+test("an attachment failure still publishes the index", async (t) => {
+  mockOneStory(t);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const { db, refresh, request } = await refreshService(t, pageAI());
+  await db.exec("DROP TABLE topic_attachments");
+  const result = await (await refresh()).json();
+  assert.equal((await (await request()).json()).generatedAt, result.generatedAt);
+  assert.ok(warnings.mock.calls.some(({ arguments: [message] }) => message === "Topic attachments unavailable"));
 });
 
 function placementFixture(count = 4) {
