@@ -852,14 +852,15 @@ test("a posted page is placed by its key", () => {
     { story: 0, path: [1, 0], openingNode: 1, storyReliable: false });
 });
 
-test("an unposted page is placed by two shared terms", () => {
-  assert.equal(PLACEMENT_MIN_SHARED, 2);
-  assert.equal(placePage(PLACED, { key: "elsewhere.example/x", title: "Samsung trims GPU shipments" }).story, 0);
-  assert.equal(placePage(PLACED, { title: "Memory prices climb again" }).story, 2);
+test("an unposted page is placed by three shared terms", () => {
+  assert.equal(PLACEMENT_MIN_SHARED, 3);
+  assert.equal(placePage(PLACED, { key: "elsewhere.example/x", title: "Samsung trims consumer GPU shipments" }).story, 0);
+  assert.equal(placePage(PLACED, { title: "Micron memory prices climb again" }).story, 2);
 });
 
-test("one shared term is not enough", () => {
-  assert.equal(placePage(PLACED, { key: "elsewhere.example/y", title: "Samsung opens a new store" }), null);
+test("two shared terms are not enough", () => {
+  assert.equal(placePage(PLACED, { key: "elsewhere.example/y", title: "Samsung opens a new GPU store" }), null);
+  assert.equal(placePage(PLACED, { key: "elsewhere.example/z", title: "Samsung opens a new store" }), null);
 });
 
 test("a title with no useful terms is not placed", () => {

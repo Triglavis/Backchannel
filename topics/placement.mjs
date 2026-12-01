@@ -5,7 +5,7 @@ import { INTERESTS } from "./interests.mjs";
 export const PLACEMENT_LEVELS = new Set(["storyline"]);
 export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
-export const PLACEMENT_MIN_SHARED = 2;
+export const PLACEMENT_MIN_SHARED = 3;
 const utf8 = new TextEncoder();
 
 function domainOf(key) {
