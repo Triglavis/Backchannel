@@ -7,6 +7,7 @@ export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
 export const PLACEMENT_MIN_SHARED = 3;
 const utf8 = new TextEncoder();
+const SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
 
 function domainOf(key) {
   return key.split("/")[0].replace(/^www\./, "");
@@ -103,23 +104,37 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
 
 const lookups = new WeakMap();
 
+function shareFreeKey(key) {
+  const at = key.indexOf("?");
+  if (at < 0) return key;
+  const params = new URLSearchParams(key.slice(at + 1));
+  for (const name of new Set(params.keys())) {
+    if (SHARE_PARAMETER.test(name) || (name.toLowerCase() === "cmp" && params.getAll(name).every((value) => /^share[_-]/i.test(value)))) params.delete(name);
+  }
+  const rest = params.toString();
+  return key.slice(0, at) + (rest ? "?" + rest : "");
+}
+
 function lookup(placement) {
   if (!lookups.has(placement)) {
     const keys = new Map();
+    const loose = new Map();
     const pages = new Array(placement.stories.length).fill(0);
     for (const [key, story] of placement.pages) {
       if (!keys.has(key)) keys.set(key, story);
+      if (!loose.has(shareFreeKey(key))) loose.set(shareFreeKey(key), story);
       pages[story]++;
     }
-    lookups.set(placement, { keys, pages, terms: placement.stories.map((story) => story[5].split(" ").filter(Boolean)) });
+    lookups.set(placement, { keys, loose, pages, terms: placement.stories.map((story) => story[5].split(" ").filter(Boolean)) });
   }
   return lookups.get(placement);
 }
 
 export function placePage(placement, { key, title } = {}) {
   if (!placement?.stories?.length) return null;
-  const { keys, pages, terms } = lookup(placement);
-  let story = typeof key === "string" && keys.has(key) ? keys.get(key) : -1;
+  const { keys, loose, pages, terms } = lookup(placement);
+  let story = -1;
+  if (typeof key === "string") story = keys.has(key) ? keys.get(key) : loose.get(shareFreeKey(key)) ?? -1;
   if (story < 0 && typeof title === "string") {
     const wanted = new Set(titleTerms(title));
     let best = null;

@@ -852,6 +852,16 @@ test("a posted page is placed by its key", () => {
     { story: 0, path: [1, 0], openingNode: 1, storyReliable: false });
 });
 
+test("a posted page is placed by its key despite share parameters on either side", () => {
+  const shared = { ...PLACED, pages: [...PLACED.pages,
+    ["www.nytimes.com/2026/11/30/us/politics/x.html?smid=url-share&unlocked_article_code=1.UVE.pZqD", 2],
+    ["www.ft.com/content/8426bab7", 0],
+    ["example.com/item?id=1", 1]] };
+  assert.equal(placePage(shared, { key: "www.nytimes.com/2026/11/30/us/politics/x.html", title: "Unrelated words entirely" }).story, 2);
+  assert.equal(placePage(shared, { key: "www.ft.com/content/8426bab7?syn-25a6b1a6=1", title: "Unrelated words entirely" }).story, 0);
+  assert.equal(placePage(shared, { key: "example.com/item?id=2", title: "Unrelated words entirely" }), null);
+});
+
 test("an unposted page is placed by three shared terms", () => {
   assert.equal(PLACEMENT_MIN_SHARED, 3);
   assert.equal(placePage(PLACED, { key: "elsewhere.example/x", title: "Samsung trims consumer GPU shipments" }).story, 0);
