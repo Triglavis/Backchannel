@@ -518,6 +518,76 @@ test("crumbs are plain links with no rule beneath the trail", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
+const eventRoute = (event = harborWeek, kind = "storyline") => ({
+	match: (url) => url === api + "/article?id=" + encodeURIComponent(event.id),
+	json: { ...responseFor(0), topic: { id: event.id, kind, label: event.name } },
+});
+
+test("a followed interest crumb selects its rail view with By topic on", async (t) => {
+	const app = await openReader({ byTopic: false, responses: [placementRoute()] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base + "?topic=" + encodeURIComponent(topics[0].id));
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	await topicTrail(page).getByRole("button", { name: "Technology", exact: true }).click();
+	await articlePane(page).waitFor({ state: "detached" });
+	const rail = page.locator('#app-rail [data-app-view="topic:technology"]');
+	assert.equal(await rail.getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator("#app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.equal(new URL(page.url()).searchParams.has("topic"), false);
+	await card(page, 0).click();
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	await topicTrail(page).getByRole("button", { name: "Technology", exact: true }).click();
+	await articlePane(page).waitFor({ state: "detached" });
+	assert.equal(await rail.getAttribute("aria-pressed"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an interest crumb the user doesn't follow is plain text", async (t) => {
+	const app = await openStoryWithTrail({
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 6, 1]],
+		stories: [[topics[0].id, topics[0].label, 0, 6, 1, "harbor bridge"]],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Science", harborWeek.name]);
+	const science = topicTrail(page).locator(".app-topic-crumb").first();
+	assert.deepEqual(await science.evaluate((node) => ({ tag: node.tagName, role: node.getAttribute("role"), cursor: getComputedStyle(node).cursor })),
+		{ tag: "SPAN", role: null, cursor: "default" });
+	assert.equal(await topicTrail(page).getByRole("button", { name: "Science" }).count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("an event crumb opens the event's Topic Article", async (t) => {
+	const app = await openStoryWithTrail(undefined, undefined, { responses: [eventRoute()] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).getByRole("button", { name: harborWeek.name, exact: true }).click();
+	await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology"]);
+	assert.deepEqual(traffic(app).map(({ url }) => new URL(url).searchParams.get("id")), [topics[0].id, harborWeek.id]);
+	assert.equal(new URL(page.url()).searchParams.get("topic"), harborWeek.id);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a crumb in the … menu opens its level", async (t) => {
+	const theme = { id: "theme:harbor", name: "Harbor works" };
+	const app = await openStoryWithTrail({
+		nodes: [[theme.id, "theme", theme.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"]],
+	}, undefined, { responses: [eventRoute(theme, "theme")] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).getByRole("button", { name: "More levels" }).click();
+	await page.locator("#app-row-menu").getByRole("menuitem", { name: theme.name, exact: true }).click();
+	await articlePane(page).getByRole("heading", { name: theme.name, exact: true }).waitFor();
+	await page.locator("#app-row-menu").waitFor({ state: "hidden" });
+	assert.deepEqual(traffic(app).map(({ url }) => new URL(url).searchParams.get("id")), [topics[0].id, theme.id]);
+	assert.deepEqual(app.errors, []);
+});
+
 test("a shared topic keeps By link selected and returns desktop keyboard focus to that list", async (t) => {
 	const app = await openReader({ byTopic: false });
 	t.after(() => app.browser.close());

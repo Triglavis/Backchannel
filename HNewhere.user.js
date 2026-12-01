@@ -41316,7 +41316,8 @@ ${BOOKMARK_DIALOG_CSS}
 .app-topic-article .bc-reader-byline { margin:.55em 0 0; }
 .app-topic-trail { display:flex; flex-wrap:wrap; align-items:center; gap:0 2px; margin:0 0 .45em; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); }
 .app-topic-crumb, .app-topic-crumb-more { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
-.app-topic-crumb:is(:hover, :focus-visible), .app-topic-crumb-more:is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
+button:is(.app-topic-crumb, .app-topic-crumb-more):is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
+span.app-topic-crumb { cursor:default; }
 .app-topic-crumb-sep { padding:0 1px; }
 .app-topic-illustration { margin:0 0 1.45em; }
 .app-topic-brief-section .app-topic-illustration { margin:1em 0 0; }
@@ -52381,9 +52382,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!trail.length) return null;
 		const nav = appTopicArticleNode("nav", "app-topic-trail");
 		nav.setAttribute("aria-label", "Topic trail");
-		const crumb = ({ label }) => {
-			const button = appTopicArticleNode("button", "app-topic-crumb", label);
+		const crumb = (entry) => {
+			if (entry.kind === "interest" && !followed.has(entry.id)) return appTopicArticleNode("span", "app-topic-crumb", entry.label);
+			const button = appTopicArticleNode("button", "app-topic-crumb", entry.label);
 			button.type = "button";
+			button.onclick = () => openAppTopicCrumb(entry);
 			return button;
 		};
 		const hidden = trail.length > 2 ? trail.slice(1, -1) : [];
@@ -52408,12 +52411,24 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				if (open) return;
 				menu.setAttribute("aria-label", "More levels");
 				more.setAttribute("aria-expanded", "true");
-				showAppMenu(menu, more, hidden.map(({ label }) => ({ label })), { start: true });
+				showAppMenu(menu, more, hidden.map((entry) => ({ label: entry.label, run: () => openAppTopicCrumb(entry) })), { start: true });
 			};
 			nav.append(more);
 		});
 		for (const separator of nav.querySelectorAll(".app-topic-crumb-sep")) separator.setAttribute("aria-hidden", "true");
 		return nav;
+	}
+
+	function openAppTopicCrumb({ kind, id, label }) {
+		if (kind === "node") {
+			openAppTopicArticle({ id, label, rows: [], extraRows: [] }, { standalone: true });
+			return;
+		}
+		closeAppTopicArticle();
+		if (appIsPhone()) setAppStage("list");
+		setAppTopicsMode(true);
+		chooseAppView("topic:" + id);
+		appState.ui.shadow.getElementById("app-topics-tab")?.focus({ preventScroll: true });
 	}
 
 	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set(), trail = null } = {}) {
