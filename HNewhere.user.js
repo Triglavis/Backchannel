@@ -40871,34 +40871,32 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	display:none;
 }
 
-#app-row-menu[data-interests] {
-	max-height:min(60dvh, 420px) !important;
+#app-list-body .app-interest-row {
+	cursor:pointer;
 }
 
-.app-menu-icon {
-	--rail-glyph:var(--text, #111);
-	--rail-knock:var(--surface, #fff);
-	display:inline-flex;
+#app-list-body .app-interest-cover {
+	--rail-glyph:var(--accent);
+	--rail-knock:var(--accent-ink);
+	display:flex;
 	align-items:center;
 	justify-content:center;
-	width:16px;
-	height:15px;
-	margin-right:7px;
-	vertical-align:middle;
+	color:var(--accent);
 }
 
-.app-menu-icon svg {
-	width:15px;
-	height:15px;
+#app-list-body .app-interest-cover svg {
+	width:55%;
+	height:55%;
 }
 
-.app-menu-icon .rail-hn {
-	min-width:0;
-	width:16px;
-	height:13px;
+.app-interest-link {
 	padding:0;
-	border-radius:3px;
-	font-size:7px;
+	border:0;
+	background:none;
+	color:inherit;
+	font:inherit;
+	text-align:start;
+	cursor:pointer;
 }
 
 #app-rail .rail-button.rail-empty {
@@ -46443,7 +46441,7 @@ ${readerMenuHTML()}
 <div class="rail-rule" aria-hidden="true"></div>
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
 ${APP_VIEWS.map((view) => appRailButtonHTML(view.id, view.label, view.icon, { disabled: true })).join("\n")}
-<button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
+<button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
 <div id="app-rail-rule" class="rail-rule" aria-hidden="true"></div>
 <div id="app-rail-sources"></div>
 <div class="rail-spacer"></div>
@@ -46662,10 +46660,7 @@ ${readingListShareHTML()}
 		const allLinksTab = shadow.getElementById("app-all-links-tab");
 		const topicsTab = shadow.getElementById("app-topics-tab");
 		allLinksTab.onclick = () => setAppTopicsMode(false);
-		shadow.getElementById("app-rail-interests").onclick = (event) => {
-			event.stopPropagation();
-			openAppInterestsMenu(event.currentTarget);
-		};
+		shadow.getElementById("app-rail-interests").onclick = () => chooseAppView("interests");
 		topicsTab.onclick = () => setAppTopicsMode(true);
 		shadow.getElementById("app-list-view").addEventListener("keydown", (event) => {
 			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -47041,7 +47036,8 @@ ${readingListShareHTML()}
 
 		let phoneStage = null;
 
-		window.matchMedia("(max-width: 700px)").addEventListener("change", () => {
+		window.matchMedia("(max-width: 700px)").addEventListener("change", (event) => {
+			if (!event.matches && appState?.view === "interests") chooseAppView("all");
 			setAppSearchOpen(false);
 			settleAppList();
 			setAppViewMenuOpen(false);
@@ -48390,13 +48386,13 @@ ${readingListShareHTML()}
 		const { view, bulk, ui: { shadow } } = appState;
 		menu.setAttribute("aria-label", appViewLabel(view));
 		const synced = lastSyncedText(shadow.getElementById("app-list-sync"));
-		const items = appViewIsFrontPage(view) ? [
+		const frontPage = appViewIsFrontPage(view);
+		const items = frontPage || view === "interests" ? [
 			...(synced ? [{ heading: synced }] : []),
 			{ label: "Sync", run: () => shadow.getElementById("app-list-sync").click() },
-			{ rule: true },
-			{ label: "Mark all as read", run: () => markAppViewRead().catch(console.error) },
+			...(frontPage ? [{ rule: true }, { label: "Mark all as read", run: () => markAppViewRead().catch(console.error) }] : []),
 		] : [];
-		items.push({
+		if (view !== "interests") items.push({
 			id: "app-menu-select-links",
 			label: bulk ? "Stop selecting" : "Select links",
 			disabled: !appListCanSelect(shadow),
@@ -48449,7 +48445,7 @@ ${readingListShareHTML()}
 
 	function showAppMenu(menu, button, items, { start = false, above = null, point = null } = {}) {
 		menu.replaceChildren(
-			...items.map(({ id, label, run, href, rule = false, checked, heading, disabled = false, icon = "" }) => {
+			...items.map(({ id, label, run, href, rule = false, checked, heading, disabled = false }) => {
 				if (rule) {
 					const divider = document.createElement("div");
 
@@ -48483,7 +48479,6 @@ ${readingListShareHTML()}
 					item.setAttribute("aria-label", label);
 				}
 				item.textContent = label;
-				if (icon) item.insertAdjacentHTML("afterbegin", `<span class="app-menu-icon" aria-hidden="true">${icon}</span>`);
 				item.onclick = (event) => {
 					event.stopPropagation();
 					closeAppRowMenu();
@@ -48560,12 +48555,11 @@ ${readingListShareHTML()}
 		shadow?.querySelector('.app-collection-filter[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('#app-list-body .browse-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
-		shadow?.getElementById("app-rail-interests")?.setAttribute("aria-expanded", "false");
-		if (menu) delete menu.dataset.interests;
 	}
 
 	function appViewLabel(view) {
 		if (view === APP_HEADLINES.view) return APP_HEADLINES.label;
+		if (view === "interests") return "Interests";
 
 		if (view.startsWith("source:")) {
 			const id = view.slice("source:".length);
@@ -48602,7 +48596,7 @@ ${readingListShareHTML()}
 
 		const interests = state.ui.shadow.getElementById("app-rail-interests");
 		if (interests) {
-			const current = !searching && filtered;
+			const current = !searching && (filtered || state.view === "interests");
 			interests.classList.toggle("is-current", current);
 			interests.setAttribute("aria-pressed", String(current));
 		}
@@ -52796,24 +52790,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return nav;
 	}
 
-	function openAppInterestsMenu(button) {
-		const state = appState;
-		const menu = state.ui.shadow.getElementById("app-row-menu");
-		const open = !menu.hidden && button.getAttribute("aria-expanded") === "true";
-		closeAppRowMenu();
-		hideAppTip();
-		if (open) return;
-		menu.setAttribute("aria-label", "Interests");
-		menu.dataset.interests = "1";
-		button.setAttribute("aria-expanded", "true");
-		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
-		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
-		showAppMenu(menu, button, filters.map((filter) => ({
-			label: filter.label, icon: filter.railMark ?? filter.mark, checked: state.view === filter.view,
-			run: () => chooseAppView(filter.view),
-		})), { start: true });
-	}
-
 	function openAppTopicCrumb({ kind, id, label }) {
 		if (kind === "node") {
 			openAppTopicArticle({ id, label, rows: [], extraRows: [] }, { standalone: true });
@@ -53990,6 +53966,23 @@ ${frontPageChooserHTML()}
 			await renderQueueView(ui, list, () => request === state.listSeq);
 		} else if (view === "collection") {
 			await renderReaderCollectionView(ui, list, () => request === state.listSeq);
+		} else if (view === "interests" && !state.noSources) {
+			if (state.listView !== view || !list.childElementCount) renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
+			const cardSettings = await loadSettings();
+			if (request !== state.listSeq) return;
+			const paint = async ({ rows: allRows, feedStates = [] }) => {
+				ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
+				const [hiddenKeys, seen] = await Promise.all([loadHiddenStoryKeys(), load(STORAGE.seen, {})]);
+				if (request !== state.listSeq) return;
+				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
+				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
+				const { rows } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, false);
+				if (request !== state.listSeq) return;
+				list.replaceChildren(...appInterestRows(rows, seen || {}));
+				fillAppRowThumbs(list);
+				return { feedStates };
+			};
+			outcome = await loadFrontPageView("all", cardSettings, { force, automatic, redditReady, dueFeedKeys }, paint);
 		} else if (state.noSources) {
 			state.rows = [];
 			state.rowsView = view;
@@ -54122,10 +54115,31 @@ ${frontPageChooserHTML()}
 		return outcome;
 	}
 
+	function appInterestRows(rows, seen) {
+		const state = appState;
+		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
+		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
+		return filters.map((filter) => {
+			const top = appViewRows(rows, filter.view, seen)[0]?.story;
+			const preview = top && state.previews?.get(normalizeURL(top.url) || top.url);
+			const row = document.createElement("div");
+			row.className = "story browse-row reader-collection-row app-interest-row";
+			row.dataset.interestView = filter.view;
+			row.innerHTML = `
+${preview ? appRowThumbHTML(top, { fallbackFavicon: false }) : `<span class="browse-thumb-wrap app-interest-cover" aria-hidden="true">${filter.railMark ?? filter.mark}</span>`}
+<div class="browse-main">
+	<div class="story-title"><button type="button" class="app-interest-link">${escapeHTML(filter.label)}</button></div>
+	${top ? `<div class="browse-site reader-collection-meta">${escapeHTML(top.title)}</div>` : ""}
+</div>`;
+			row.onclick = () => chooseAppView(filter.view);
+			return row;
+		});
+	}
+
 	function decorateAppRows(list) {
 		fillAppRowThumbs(list);
 
-		for (const element of list.querySelectorAll(".browse-row, .browse-card")) {
+		for (const element of list.querySelectorAll(".browse-row:not(.app-interest-row), .browse-card")) {
 			const href = element.querySelector(".browse-title-link")?.getAttribute("href") || "";
 
 			element.classList.add("app-row");

@@ -1308,21 +1308,22 @@ for (const surface of ["phone", "Sidebar"]) {
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
 			const filters = page.locator(phone ? "#app-row-menu" : "#browse-home-filters");
 			const attr = "data-browse-view";
-			const menuItem = (name) => page.locator("#app-row-menu").getByRole("menuitemradio", { name, exact: true });
+			const interestButton = (name) => page.locator("#app-list-body .app-interest-row").getByRole("button", { name, exact: true });
 			const pick = async (name, view) => {
 				if (!phone) return filters.locator(`[${attr}="${view}"]`).click();
 				await page.locator("#app-rail-interests").click();
-				await menuItem(name).click();
+				await interestButton(name).click();
 			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
 			if (phone) {
 				await page.locator("#app-rail-interests").click();
-				await menuItem("Headlines").waitFor();
-				const names = await page.locator("#app-row-menu").getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")));
+				await interestButton("Headlines").waitFor();
+				const names = await page.locator("#app-list-body .app-interest-link").allTextContents();
 				assert.equal(names[0], "Headlines");
 				assert.equal(await rail(page, "top-stories").isVisible(), false);
-				await page.keyboard.press("Escape");
+				await page.locator('#app-rail [data-app-view="all"]').click();
+				await generalLink.waitFor();
 			} else {
 				const top = filters.getByRole("button", { name: "Headlines", exact: true });
 				await top.waitFor();
@@ -1341,9 +1342,8 @@ for (const surface of ["phone", "Sidebar"]) {
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
 			if (phone) {
-				await page.locator("#app-rail-interests").click();
-				assert.equal(await menuItem("Headlines").getAttribute("aria-checked"), "true");
-				await page.keyboard.press("Escape");
+				assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
+				assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
 			} else {
 				assert.equal(await filters.getByRole("button", { name: "Headlines", exact: true }).getAttribute("aria-pressed"), "true");
 			}
@@ -2594,7 +2594,7 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		await showAllFrontPages(page);
 		const pick = async (name) => {
 			await page.locator("#app-rail-interests").tap();
-			await page.locator("#app-row-menu").getByRole("menuitemradio", { name }).tap();
+			await page.locator("#app-list-body .app-interest-row").getByRole("button", { name }).tap();
 		};
 		await pick("Lemmy");
 		const list = page.locator("#app-list-body");

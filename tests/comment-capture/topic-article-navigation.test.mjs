@@ -657,10 +657,8 @@ for (const phone of [false, true]) {
 		const { page } = app;
 		await page.goto(base);
 		const filter = page.locator(phone ? "#app-rail-interests" : '#app-rail [data-app-view="topic:technology"]');
-		if (phone) {
-			await filter.click();
-			await page.locator("#app-row-menu").getByRole("menuitemradio", { name: "Technology" }).click();
-		} else await filter.click();
+		await filter.click();
+		if (phone) await page.locator("#app-list-body .app-interest-row").getByRole("button", { name: "Technology" }).click();
 		const target = page.locator('[data-shared-topic="' + moreTopics[12].id + '"]');
 		await target.scrollIntoViewIfNeeded();
 		const offset = () => target.evaluate((node, phone) => phone ? window.scrollY : node.closest("#app-list-body").scrollTop, phone);
@@ -1280,25 +1278,6 @@ test("the phone rail offers Interests after Collection and no pills row", async 
 	assert.deepEqual(app.errors, []);
 });
 
-test("choosing from the phone Interests menu switches the view and marks Interests current", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await page.locator("#app-rail-interests").click();
-	const menu = page.locator("#app-row-menu");
-	await menu.getByRole("menuitemradio", { name: "Technology" }).waitFor();
-	assert.deepEqual(await menu.getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label").replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
-	await menu.getByRole("menuitemradio", { name: "Technology" }).click();
-	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
-	await menu.waitFor({ state: "hidden" });
-	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
-	await page.locator("#app-rail-interests").click();
-	assert.equal(await menu.getByRole("menuitemradio", { name: "Technology" }).getAttribute("aria-checked"), "true");
-	assert.deepEqual(app.errors, []);
-});
 
 test("desktop Reader keeps its rail filters and shows no Interests item", async (t) => {
 	const app = await openReader();
@@ -1399,26 +1378,6 @@ test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t)
 	assert.deepEqual(app.errors, []);
 });
 
-test("the phone Interests menu draws the Hacker News mark visibly", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await page.locator("#app-rail-interests").click();
-	const mark = page.locator("#app-row-menu .app-menu-icon .rail-hn");
-	await mark.waitFor();
-	const colors = await mark.evaluate((node) => {
-		const style = getComputedStyle(node);
-		return { background: style.backgroundColor, text: style.color, surface: getComputedStyle(node.closest("#app-row-menu")).backgroundColor, width: node.getBoundingClientRect().width };
-	});
-	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
-	assert.notEqual(colors.background, colors.surface, JSON.stringify(colors));
-	assert(colors.width <= 16, JSON.stringify(colors));
-	const heights = await page.locator("#app-row-menu").getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getBoundingClientRect().height));
-	assert.equal(new Set(heights).size, 1, JSON.stringify(heights));
-	assert.deepEqual(app.errors, []);
-});
 
 async function openSourcesReader() {
 	const synced = now * 1000;
@@ -1518,5 +1477,81 @@ test("the phone Reader no longer carries the filter pills row", async (t) => {
 	await page.goto(base);
 	await card(page, 0).waitFor();
 	assert.equal(await page.locator("#app-list-tags").count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+const interestRows = (page) => page.locator("#app-list-body .app-interest-row");
+
+async function openInterestsPage(page) {
+	await page.locator("#app-rail-interests").click();
+	await page.locator("#app-list-heading-text").filter({ hasText: "Interests" }).waitFor();
+	await interestRows(page).first().waitFor();
+}
+
+test("the phone Interests page lists each Front Page with its top link", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390, byTopic: false });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await page.locator("#app-list-body .browse-title-link").first().waitFor();
+	await openInterestsPage(page);
+	assert.deepEqual(await interestRows(page).locator(".app-interest-link").evaluateAll((nodes) => nodes.map((node) => node.textContent.replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
+	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
+	const preview = await interestRows(page).first().locator(".reader-collection-meta").textContent();
+	assert(preview.length > 0);
+	await interestRows(page).first().getByRole("button", { name: "Technology" }).click();
+	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
+	await page.locator("#app-list-body .browse-title-link").first().waitFor();
+	assert.equal(await page.locator("#app-list-body .browse-title-link").first().textContent(), preview);
+	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an Interests row without a preview image shows the Front Page's own icon", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await openInterestsPage(page);
+	await interestRows(page).first().locator(".app-interest-cover svg").waitFor();
+	const mark = interestRows(page).filter({ hasText: /Hacker.News/ }).locator(".app-interest-cover .rail-hn");
+	await mark.waitFor();
+	const colors = await mark.evaluate((node) => {
+		const style = getComputedStyle(node);
+		return { background: style.backgroundColor, text: style.color, tile: getComputedStyle(node.closest(".app-interest-cover")).backgroundColor };
+	});
+	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
+	assert.notEqual(colors.background, colors.tile, JSON.stringify(colors));
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Interests page title menu offers Sync and when it last synced", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await openInterestsPage(page);
+	await page.locator("#app-list-heading-button").click();
+	const menu = page.locator("#app-row-menu");
+	await menu.locator(".app-menu-label").waitFor();
+	const names = await menu.locator(":scope > *").evaluateAll((nodes) => nodes.map((node) => node.textContent));
+	assert.match(names[0], syncedLine);
+	assert.deepEqual(names.slice(1), ["Sync"]);
+	assert.deepEqual(app.errors, []);
+});
+
+test("widening past the phone layout on the Interests page goes to All Front Pages", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await openInterestsPage(page);
+	await page.setViewportSize({ width: 1200, height: 800 });
+	await page.locator('#app-rail [data-app-view="all"][aria-pressed="true"]').waitFor();
+	assert.equal(await interestRows(page).count(), 0);
 	assert.deepEqual(app.errors, []);
 });
