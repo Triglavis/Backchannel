@@ -19254,6 +19254,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		return `<div class="browse-home-toolbar">
 <div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}</nav></div>
 <div id="browse-home-filters" class="is-collapsed" hidden><div class="browse-home-filter-section"><div class="browse-home-scroll" role="group" aria-label="Front\u00a0Pages"></div></div></div>
+<div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button></div>
 </div>
 <div id="browse-home-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="browse-home-search" class="app-search-input" type="search" placeholder="Search Backchannel" aria-label="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false"><button id="browse-home-search-close" class="app-search-close" type="button">Cancel</button></div><div id="browse-home-search-results" class="app-search-results"></div></div>`;
 	}
@@ -19348,6 +19349,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		filters.classList.toggle("is-collapsed", !visible);
 		filters.setAttribute("aria-hidden", String(!visible));
 		filters.inert = !visible;
+		paintSidebarTopicTabs(ui);
 	}
 
 	function renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines) {
@@ -19501,6 +19503,21 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const list = shadow.querySelector("#browse-list");
 		const search = shadow.querySelector("#browse-home-search");
 		const toggle = shadow.querySelector("#browse-home-search-toggle");
+		const linkView = shadow.getElementById("app-list-view");
+		if (linkView) {
+			linkView.onclick = (event) => {
+				const tab = event.target.closest('[role="tab"]');
+				if (tab) setSidebarTopicsMode(ui, tab.id === "app-topics-tab");
+			};
+			linkView.onkeydown = (event) => {
+				if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+				event.preventDefault();
+				const topicsMode = event.key === "End" || (event.key === "ArrowRight" ? true : event.key === "ArrowLeft" ? false : !state.topicsMode);
+				const wanted = event.key === "Home" ? false : topicsMode;
+				setSidebarTopicsMode(ui, wanted);
+				shadow.getElementById(wanted ? "app-topics-tab" : "app-all-links-tab")?.focus();
+			};
+		}
 
 		for (const button of shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
 			button.onclick = () => {
@@ -19599,6 +19616,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const settings = await loadSettings();
 		if (!isCurrent() || browseTab !== "front") return;
 		const state = ui.browseHome;
+		if (state && state.topicsMode === undefined) state.topicsMode = (await load(APP_TOPICS_MODE_KEY, false)) === true;
+		if (!isCurrent() || browseTab !== "front") return;
 		const sourceIds = [...new Set(frontPageFeedsForView(settings).map((feed) => feed.source))];
 		const topicIds = followedFrontPageInterests(settings);
 		const hasHeadlines = frontPageHasHeadlines(settings);
@@ -19625,11 +19644,21 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 			const queuedKeys = new Set(queued.map(queueKey));
 			const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-			const rows = settings.hiddenTopics.length
-				? (await readerFrontPageTopics(candidates, readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys), settings.hiddenTopics)).rows
-				: candidates;
+			const topicsMode = Boolean(state?.topicsMode);
+			const coverage = state || settings.hiddenTopics.length ? readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys) : null;
+			const { rows, groups = [] } = settings.hiddenTopics.length || topicsMode
+				? await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics, topicsMode)
+				: { rows: candidates };
 			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) return;
 			const shown = appViewRows(rows, view, seen || {}, unread);
+			const paintCurrent = () => isCurrent() && browseTab === "front" && revision === paintRevision;
+			const projection = state && topicsMode && shown.length
+				? appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows) : null;
+			if (projection) await applyAppTopicVisits(projection, paintCurrent);
+			if (!paintCurrent()) return;
+			const topicCards = projection?.topics?.length
+				? rankFrontPageTopics(unread ? appUnreadTopics(projection.topics, { topicArticle: null, unreadTopic: null, visitedTopics: new Set() }) : projection.topics)
+				: [];
 			const filteredEmpty = !shown.length && rows !== candidates && appViewRows(candidates, view, seen || {}, unread).length > 0;
 			const failureText = frontPageFailureText(feedStates, view);
 
@@ -19656,7 +19685,17 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				list.append(notice);
 			}
 
-			shown.forEach((row, index) => {
+			if (state) {
+				if (topicsMode) paintSidebarTopicTabs(ui, Boolean(projection?.topics?.length));
+				else if (shown.length > 1) {
+					paintSidebarTopicTabs(ui, false);
+					readerFrontPageTopicGroups(rows, coverage, { includeStories: true })
+						.then((local) => { if (paintCurrent()) paintSidebarTopicTabs(ui, appTopicProjection(shown, local).topics.length > 0); })
+						.catch(() => {});
+				} else paintSidebarTopicTabs(ui, false);
+			}
+			if (topicCards.length) paintSidebarTopicCards(ui, list, topicCards, paintCurrent);
+			(projection?.topics?.length ? projection.rows : shown).forEach((row, index) => {
 				const element = renderBrowseRow(row.story, list, state ? 0 : index + 1, {
 						also: row.also,
 						queuedKeys,
@@ -39804,6 +39843,124 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 
 `;
 
+	const TOPIC_TABS_CSS = `
+#app-list-view {
+	display:flex;
+	flex:0 0 auto;
+	gap:16px;
+	padding:0 12px;
+	border-bottom:1px solid var(--border-soft);
+}
+
+#app-list-view[hidden] { display:none; }
+
+#app-list-view button {
+	min-height:30px;
+	margin:0 0 -1px;
+	padding:0 2px;
+	border:0;
+	border-bottom:2px solid transparent;
+	background:none;
+	color:var(--muted);
+	font:600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	white-space:nowrap;
+	cursor:pointer;
+}
+
+#app-list-view button:hover { color:var(--text); }
+#app-list-view button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--accent); }
+#app-list-view button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+`;
+
+	const TOPIC_CARD_CSS = `
+.app-topic-meta { color:var(--muted); font-size:11px; }
+.app-topic-more { min-height:36px; padding:6px 0; }
+.app-topic-more-status { color:var(--muted); }
+.app-topic-list-row {
+	position:relative;
+	border-bottom:1px solid var(--border-soft);
+}
+
+.app-topic-row {
+	display:flex;
+	align-items:center;
+	gap:10px;
+	box-sizing:border-box;
+	width:100%;
+	min-height:52px;
+	padding:8px 44px 8px 12px;
+	border:0;
+	background:none;
+	color:var(--text);
+	text-align:left;
+	font:inherit;
+	cursor:pointer;
+}
+
+@media (hover: hover) {
+	.app-topic-list-row:hover { background:var(--hover-tint); }
+}
+.app-topic-list-row:has(> .app-topic-row[aria-current]) { background:var(--open-row); }
+.app-topic-row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.app-topic-row:not(.is-unread) .app-topic-name { color:var(--muted); }
+.app-topic-media {
+	display:block;
+	flex:none;
+	position:relative;
+	width:54px;
+	height:44px;
+	border-radius:6px;
+	overflow:hidden;
+	background:var(--hover-tint);
+}
+.app-topic-row .app-topic-media { overflow:visible; }
+
+.app-topic-icon {
+	display:grid;
+	place-items:center;
+	flex:none;
+	width:24px;
+	height:24px;
+	border-radius:5px;
+	background:var(--hover-tint);
+	color:var(--text);
+	background:color-mix(in srgb, hsl(var(--topic-icon-hue) 58% 52%) 15%, var(--surface));
+	color:color-mix(in srgb, hsl(var(--topic-icon-hue) 65% 48%) 45%, var(--text));
+}
+
+.app-topic-icon > svg { width:18px; height:18px; }
+.app-topic-media > .app-topic-icon {
+	width:100%;
+	height:100%;
+	border-radius:inherit;
+}
+.app-topic-media > .app-topic-icon > svg { width:26px; height:26px; }
+.app-topic-header > .app-topic-media { width:24px; height:24px; }
+.app-topic-header > .app-topic-media svg { width:18px; height:18px; }
+
+.app-topic-picture {
+	display:block;
+	position:absolute;
+	inset:0;
+	width:100%;
+	height:100%;
+	border-radius:inherit;
+	object-fit:cover;
+	opacity:0;
+}
+
+.app-topic-picture[data-loaded] { opacity:1; }
+.app-topic-media:has(> .app-topic-picture[data-loaded]) > .app-topic-icon { visibility:hidden; }
+.app-topic-picture[src*="/Flag_of_" i] { object-fit:contain; }
+.app-topic-picture[src*="screenshot" i] { object-position:center bottom; }
+.app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
+.app-topic-meta { display:block; }
+
+@media (pointer:coarse) {
+	.app-topic-row { padding-inline-start:16px; }
+}
+`;
+
 	const SIDEBAR_HOME_CSS = `
 ${READER_LIST_CSS}
 ${SEARCH_CSS}
@@ -40271,6 +40428,10 @@ ${SEARCH_CSS}
 	margin:0;
 	padding:12px;
 }
+
+${TOPIC_TABS_CSS}
+${TOPIC_CARD_CSS}
+.browse-home #app-list-view { border-bottom:0; }
 `;
 
 
@@ -40829,32 +40990,7 @@ ${TIP_CSS}
 	margin-left:auto;
 }
 
-#app-list-view {
-	display:flex;
-	flex:0 0 auto;
-	gap:16px;
-	padding:0 12px;
-	border-bottom:1px solid var(--border-soft);
-}
-
-#app-list-view[hidden] { display:none; }
-
-#app-list-view button {
-	min-height:30px;
-	margin:0 0 -1px;
-	padding:0 2px;
-	border:0;
-	border-bottom:2px solid transparent;
-	background:none;
-	color:var(--muted);
-	font:600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-	white-space:nowrap;
-	cursor:pointer;
-}
-
-#app-list-view button:hover { color:var(--text); }
-#app-list-view button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--accent); }
-#app-list-view button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+${TOPIC_TABS_CSS}
 
 ${APP_ICON_CSS}
 ${DISCUSSION_TOOLS_CSS}
@@ -41590,92 +41726,7 @@ span.app-topic-crumb { cursor:default; }
 	-webkit-line-clamp:3;
 	overflow:hidden;
 }
-.app-topic-meta { color:var(--muted); font-size:11px; }
-.app-topic-more { min-height:36px; padding:6px 0; }
-.app-topic-more-status { color:var(--muted); }
-.app-topic-list-row {
-	position:relative;
-	border-bottom:1px solid var(--border-soft);
-}
-
-.app-topic-row {
-	display:flex;
-	align-items:center;
-	gap:10px;
-	box-sizing:border-box;
-	width:100%;
-	min-height:52px;
-	padding:8px 44px 8px 12px;
-	border:0;
-	background:none;
-	color:var(--text);
-	text-align:left;
-	font:inherit;
-	cursor:pointer;
-}
-
-@media (hover: hover) {
-	.app-topic-list-row:hover { background:var(--hover-tint); }
-}
-.app-topic-list-row:has(> .app-topic-row[aria-current]) { background:var(--open-row); }
-.app-topic-row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.app-topic-row:not(.is-unread) .app-topic-name { color:var(--muted); }
-.app-topic-media {
-	display:block;
-	flex:none;
-	position:relative;
-	width:54px;
-	height:44px;
-	border-radius:6px;
-	overflow:hidden;
-	background:var(--hover-tint);
-}
-.app-topic-row .app-topic-media { overflow:visible; }
-
-.app-topic-icon {
-	display:grid;
-	place-items:center;
-	flex:none;
-	width:24px;
-	height:24px;
-	border-radius:5px;
-	background:var(--hover-tint);
-	color:var(--text);
-	background:color-mix(in srgb, hsl(var(--topic-icon-hue) 58% 52%) 15%, var(--surface));
-	color:color-mix(in srgb, hsl(var(--topic-icon-hue) 65% 48%) 45%, var(--text));
-}
-
-.app-topic-icon > svg { width:18px; height:18px; }
-.app-topic-media > .app-topic-icon {
-	width:100%;
-	height:100%;
-	border-radius:inherit;
-}
-.app-topic-media > .app-topic-icon > svg { width:26px; height:26px; }
-.app-topic-header > .app-topic-media { width:24px; height:24px; }
-.app-topic-header > .app-topic-media svg { width:18px; height:18px; }
-
-.app-topic-picture {
-	display:block;
-	position:absolute;
-	inset:0;
-	width:100%;
-	height:100%;
-	border-radius:inherit;
-	object-fit:cover;
-	opacity:0;
-}
-
-.app-topic-picture[data-loaded] { opacity:1; }
-.app-topic-media:has(> .app-topic-picture[data-loaded]) > .app-topic-icon { visibility:hidden; }
-.app-topic-picture[src*="/Flag_of_" i] { object-fit:contain; }
-.app-topic-picture[src*="screenshot" i] { object-position:center bottom; }
-.app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
-.app-topic-meta { display:block; }
-
-@media (pointer:coarse) {
-	.app-topic-row { padding-inline-start:16px; }
-}
+${TOPIC_CARD_CSS}
 
 .app-selection-bar {
 	--selection-bar-surface:#fff;
@@ -51762,6 +51813,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function appTopicPhotoMedia({ group, media }, selection) {
+		if (selection.isCurrent) return selection.isCurrent() && media.isConnected ? media : null;
 		const state = appState;
 		if (state?.listTopicPhotos !== selection || state.view !== selection.view) return null;
 		const heading = state.listTopic === group.id && state.ui.shadow.querySelector("#app-list-topic > .app-topic-media");
@@ -52680,33 +52732,73 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		state.listTopicPhotos = selection;
 		const pendingPhotos = [];
 		for (const group of topics) {
-			const row = appTopicArticleNode("div", "app-topic-list-row");
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "app-topic-row";
 			const current = state.topicArticle?.group.id === group.id;
-			if (current) button.setAttribute("aria-current", "true");
-			const visited = current || group.visited || state.visitedTopics.has(group.id);
-			button.classList.toggle("is-unread", !visited);
-			button.setAttribute("aria-description", visited ? "Read" : "Unread");
-			button.dataset.sharedTopic = group.id;
-			const labels = document.createElement("span");
-			const name = document.createElement("span");
-			name.className = "app-topic-name";
-			name.textContent = topicDisplayName(group.label);
-			const meta = document.createElement("span");
-			meta.className = "app-topic-meta";
-			paintAppTopicCounts(meta, group);
-			labels.append(name, meta);
-			const media = appTopicPicture(group, selection);
-			button.append(media, labels);
+			const { row, button, media } = appTopicCard(group, selection, {
+				current, visited: current || group.visited || state.visitedTopics.has(group.id), onOpen: () => openAppTopicArticle(group),
+			});
 			pendingPhotos.push({ group, media });
-			button.onclick = () => openAppTopicArticle(group);
-			row.append(button);
 			mountAppRowMenu(row, (anchor) => appTopicRowMenuItems(button, group, anchor), { topicButton: button });
 			list.append(row);
 		}
 		hydrateAppTopicPhotos(pendingPhotos, selection).catch(console.error);
+	}
+
+	function appTopicCard(group, selection, { current = false, visited = false, onOpen }) {
+		const row = appTopicArticleNode("div", "app-topic-list-row");
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "app-topic-row";
+		if (current) button.setAttribute("aria-current", "true");
+		button.classList.toggle("is-unread", !visited);
+		button.setAttribute("aria-description", visited ? "Read" : "Unread");
+		button.dataset.sharedTopic = group.id;
+		const labels = document.createElement("span");
+		const name = document.createElement("span");
+		name.className = "app-topic-name";
+		name.textContent = topicDisplayName(group.label);
+		const meta = document.createElement("span");
+		meta.className = "app-topic-meta";
+		paintAppTopicCounts(meta, group);
+		labels.append(name, meta);
+		const media = appTopicPicture(group, selection);
+		button.append(media, labels);
+		button.onclick = onOpen;
+		row.append(button);
+		return { row, button, media };
+	}
+
+	function paintSidebarTopicCards(ui, list, topics, isCurrent) {
+		const selection = { view: ui.browseHome.view, index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
+		const pending = topics.map((group) => {
+			const { row, media } = appTopicCard(group, selection, { visited: Boolean(group.visited), onOpen: () => openSidebarTopicCard(ui, group) });
+			list.append(row);
+			return { group, media };
+		});
+		hydrateAppTopicPhotos(pending, selection).catch(console.error);
+	}
+
+	function openSidebarTopicCard() {}
+
+	function paintSidebarTopicTabs(ui, available = ui.browseHome?.topicTabsAvailable) {
+		const state = ui.browseHome;
+		const tabs = ui.shadow.getElementById("app-list-view");
+		if (!state || !tabs) return;
+		state.topicTabsAvailable = Boolean(available);
+		tabs.hidden = !state.topicTabsAvailable || browseTab !== "front" || !appViewIsFrontPage(state.view) || Boolean(state.searchOpen);
+		for (const tab of tabs.querySelectorAll('[role="tab"]')) {
+			const selected = (tab.id === "app-topics-tab") === Boolean(state.topicsMode);
+			tab.setAttribute("aria-selected", String(selected));
+			tab.tabIndex = selected ? 0 : -1;
+		}
+	}
+
+	function setSidebarTopicsMode(ui, topicsMode) {
+		const state = ui.browseHome;
+		if (!state || state.topicsMode === topicsMode) return;
+		state.topicsMode = topicsMode;
+		save(APP_TOPICS_MODE_KEY, topicsMode).catch(console.error);
+		paintSidebarTopicTabs(ui);
+		renderBrowseView(ui).catch(console.error);
 	}
 
 	function topicArticleLinkKey(value) {

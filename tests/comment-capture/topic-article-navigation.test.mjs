@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchApp, waitFor } from "./harness.mjs";
+import { launchApp, STORIES, waitFor } from "./harness.mjs";
 
 const base = "https://backchnnl.app/";
 const api = "https://topics.backchnnl.app/api/topics";
@@ -696,3 +696,126 @@ test("hidden sources are excluded from the brief, timeline and list of sources",
 	assert.doesNotMatch(await article.textContent(), /confidential cargo|shipping dispatch|shipping lane|port\.example|Shipping resumes/i);
 	assert.deepEqual(app.errors, []);
 });
+
+const sidebarArticle = STORIES[0].url;
+const sidebarList = (page) => page.locator("#browse-view #browse-list");
+const sidebarTabs = (page) => page.locator("#browse-view #app-list-view");
+
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [] } = {}) {
+	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
+	const app = await launchApp({
+		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
+		settings: {
+			sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0,
+			frontPageMode: "topics", frontPageTopics: ["technology"],
+		},
+		values: {
+			"HNewhere:app_browse_topics": byTopic,
+			"HNewhere:frontpage_feed:technology/hn/front/": {
+				timestamp: now * 1000, stories: reports.map((story) => ({ ...story, topic: "technology" })),
+			},
+			"HNewhere:queue": [{ ...reports[2], key: reports[2].url.slice(8), addedAt: now * 1000 }],
+			"HNewhere:collection_filed": true,
+			"HNewhere:collected_migrated": true,
+			"HNewhere:collected": [{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 }],
+		},
+		responses: [
+			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages } },
+			placementRoute(), ...responses,
+		],
+	});
+	app.page.setDefaultTimeout(8000);
+	await showSidebarHome(app.page);
+	return app;
+}
+
+async function showSidebarHome(page) {
+	await page.goto(sidebarArticle);
+	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	await page.locator("#browse-toggle .wordmark-root").click();
+	await sidebarList(page).locator(".browse-row, .app-topic-row").first().waitFor();
+}
+
+test("the Sidebar's Front Pages show By link | By topic when a topic has two links", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await sidebarTabs(page).waitFor();
+	assert.equal(await page.locator("#browse-view #app-all-links-tab").getAttribute("aria-selected"), "true");
+	await page.locator("#browse-view #app-topics-tab").click();
+	await sidebarList(page).locator(".app-topic-row").first().waitFor();
+	const names = await sidebarList(page).locator(".app-topic-name").allTextContents();
+	assert(names.includes("#" + topics[0].label), names.join(" | "));
+	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("By link restores the Sidebar's rows", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await sidebarList(page).locator(".app-topic-row").first().waitFor();
+	await page.locator("#browse-view #app-all-links-tab").click();
+	await sidebarList(page).locator(".browse-row").first().waitFor();
+	assert.equal(await sidebarList(page).locator(".app-topic-row").count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar keeps By topic for the next page", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#browse-view #app-topics-tab").click();
+	await sidebarList(page).locator(".app-topic-row").first().waitFor();
+	await showSidebarHome(page);
+	await sidebarList(page).locator(".app-topic-row").first().waitFor();
+	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("Queue and Collection never show the Sidebar's topic tabs", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await sidebarTabs(page).waitFor();
+	for (const tab of ["queue", "collection"]) {
+		await page.locator("#browse-tab-" + tab).click();
+		await page.waitForTimeout(300);
+		assert.equal(await sidebarTabs(page).isVisible(), false, tab);
+	}
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar's By topic still lists the Front Pages when the index is unavailable", async (t) => {
+	const app = await openSidebarHome({ byTopic: true, catalogStatus: 503 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	assert(await sidebarList(page).locator(".browse-row, .app-topic-row").count() > 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("topic cards and tabs look the same in the Sidebar and Reader", async (t) => {
+	const measure = (page) => page.evaluate(() => {
+		const find = (selector) => {
+			const walk = (root) => root.querySelector(selector) || [...root.querySelectorAll("*")].map((node) => node.shadowRoot && walk(node.shadowRoot)).find(Boolean);
+			return walk(document);
+		};
+		const pick = (node, keys) => Object.fromEntries(keys.map((key) => [key, getComputedStyle(node)[key]]));
+		return {
+			card: pick(find(".app-topic-row"), ["display", "minHeight", "columnGap", "paddingTop", "paddingLeft", "alignItems"]),
+			media: pick(find(".app-topic-media"), ["width", "height", "borderRadius"]),
+			tab: pick(find('#app-list-view button[aria-selected="true"]'), ["borderBottomWidth", "fontWeight", "fontSize"]),
+		};
+	});
+	const reader = await openReader({ responses: [placementRoute()] });
+	t.after(() => reader.browser.close());
+	await reader.page.goto(base);
+	await card(reader.page, 0).waitFor();
+	const sidebar = await openSidebarHome({ byTopic: true });
+	t.after(() => sidebar.browser.close());
+	await sidebarList(sidebar.page).locator(".app-topic-row").first().waitFor();
+	assert.deepEqual(await measure(sidebar.page), await measure(reader.page));
+	assert.deepEqual(sidebar.errors, []);
+});
+
+
