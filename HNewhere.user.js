@@ -41314,6 +41314,10 @@ ${BOOKMARK_DIALOG_CSS}
 	font:normal .77em/1.45 var(--topic-sans);
 }
 .app-topic-article .bc-reader-byline { margin:.55em 0 0; }
+.app-topic-trail { display:flex; flex-wrap:wrap; align-items:center; gap:0 2px; margin:0 0 .45em; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); }
+.app-topic-crumb, .app-topic-crumb-more { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
+.app-topic-crumb:is(:hover, :focus-visible), .app-topic-crumb-more:is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
+.app-topic-crumb-sep { padding:0 1px; }
 .app-topic-illustration { margin:0 0 1.45em; }
 .app-topic-brief-section .app-topic-illustration { margin:1em 0 0; }
 .app-topic-illustration img { display:block; width:100%; height:auto; max-height:min(48dvh, 23em); object-fit:contain; }
@@ -48377,6 +48381,7 @@ ${readingListShareHTML()}
 		shadow?.querySelector("#app-list-heading-button")?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-collection-filter[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('#app-list-body .browse-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 	}
 
 	function appViewLabel(view) {
@@ -50456,6 +50461,21 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		})().finally(() => { topicPlacementRequest = null; });
 	}
 
+	function topicPlacementTrail(placement, id) {
+		const story = placement?.storyAt.get(id);
+		const node = placement?.nodeAt.get(id);
+		const entry = story !== undefined ? placement.stories[story] : node !== undefined ? placement.nodes[node] : null;
+		if (!entry) return [];
+		const trail = [];
+		for (let parent = entry.parent; parent >= 0; parent = placement.nodes[parent].parent) {
+			const { id: nodeId, name } = placement.nodes[parent];
+			trail.unshift({ kind: "node", id: nodeId, label: name });
+		}
+		const interest = TOPICS.find(({ id: topicId }) => topicId === placement.interests[entry.interest]);
+		if (interest) trail.unshift({ kind: "interest", id: interest.id, label: interest.label });
+		return trail;
+	}
+
 	function parseSharedTopicCoverage(data) {
 		const topic = parseSharedTopic(data?.topic);
 		if (data?.version !== 1 || !topic || !Array.isArray(data.links) || data.links.length > SHARED_TOPIC_MAX_LINKS) return null;
@@ -52357,7 +52377,46 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return aside;
 	}
 
-	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set() } = {}) {
+	function appTopicTrail(trail, { followed = new Set() } = {}) {
+		if (!trail.length) return null;
+		const nav = appTopicArticleNode("nav", "app-topic-trail");
+		nav.setAttribute("aria-label", "Topic trail");
+		const crumb = ({ label }) => {
+			const button = appTopicArticleNode("button", "app-topic-crumb", label);
+			button.type = "button";
+			return button;
+		};
+		const hidden = trail.length > 2 ? trail.slice(1, -1) : [];
+		const shown = hidden.length ? [crumb(trail[0]), null, crumb(trail[trail.length - 1])] : trail.map(crumb);
+		shown.forEach((node, index) => {
+			if (index) nav.append(appTopicArticleNode("span", "app-topic-crumb-sep", "/"));
+			if (node) {
+				nav.append(node);
+				return;
+			}
+			const more = appTopicArticleNode("button", "app-topic-crumb-more", "…");
+			more.type = "button";
+			more.setAttribute("aria-label", "More levels");
+			more.setAttribute("aria-haspopup", "menu");
+			more.setAttribute("aria-expanded", "false");
+			more.setAttribute("aria-controls", "app-row-menu");
+			more.onclick = (event) => {
+				event.stopPropagation();
+				const menu = more.getRootNode().getElementById("app-row-menu");
+				const open = !menu.hidden && more.getAttribute("aria-expanded") === "true";
+				closeAppRowMenu();
+				if (open) return;
+				menu.setAttribute("aria-label", "More levels");
+				more.setAttribute("aria-expanded", "true");
+				showAppMenu(menu, more, hidden.map(({ label }) => ({ label })), { start: true });
+			};
+			nav.append(more);
+		});
+		for (const separator of nav.querySelectorAll(".app-topic-crumb-sep")) separator.setAttribute("aria-hidden", "true");
+		return nav;
+	}
+
+	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set(), trail = null } = {}) {
 		const root = body.getRootNode();
 		if (!root.getElementById("app-topic-reader-style")) {
 			const style = appTopicArticleNode("style");
@@ -52389,6 +52448,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		title.dir = "auto";
 		title.tabIndex = -1;
 		title.id = "app-topic-article-heading";
+		if (trail) head.append(trail);
 		head.append(title);
 		narrative.append(head);
 		const references = new Map(article.sources.map((source, index) => [source.id, { source, number: index + 1 }]));
@@ -52837,8 +52897,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!pending && !article.sections.length) article.sections = appTopicCoverageSections(article.sources, true);
 		const extra = reading.topicExtra;
 		const coverage = appTopicExtraCoverage(reading.group, reading.hidden, reading.settings, extra, reading.remote?.sources);
+		const trailId = reading.publicId || reading.group.id;
+		const trail = topicPlacementTrail(reading.placement, sharedTopicCache?.index?.redirects?.get(trailId) || trailId)
+			.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(article.topic.label));
+		const followed = new Set(appState.topicIds || []);
 		const signature = JSON.stringify([article, pending, reading.retry, coverage.ids, coverage.available,
-			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size]);
+			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size, trail, [...followed]]);
 		if (signature === reading.painted) {
 			if (reading.discussionPanel) syncAppTopicDiscussions(reading, reading.discussionPanel.scroller, article);
 			return;
@@ -52850,6 +52914,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			failedPhotos: reading.failedPhotos ||= new Set(),
 			retry: reading.retry ? () => fetchAppTopicArticle(reading) : null,
 			onOpenDiscussion: (entry, anchor) => openAppTopicDiscussion(reading, entry, anchor),
+			trail: appTopicTrail(trail, { followed }),
 		});
 		const control = appTopicExtraControl(coverage, extra, reading);
 		if (control) {
@@ -52893,6 +52958,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	async function refreshAppTopicArticle(reading, group) {
 		const revision = ++reading.revision;
+		reading.placementLoad ??= loadTopicPlacement().then((placement) => {
+			if (appState.topicArticle !== reading) return;
+			reading.placement = placement;
+			showAppTopicArticle(reading);
+		}).catch(console.error);
 		reading.group = group;
 		const [settings, hidden, looks, collected, split] = await Promise.all([loadSettings(), loadHiddenStories(), loadLooks(), loadCollected(),
 			appState.topicDiscussionSplit ?? load(STORAGE.appTopicSplit, 40)]);

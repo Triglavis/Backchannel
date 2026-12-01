@@ -377,6 +377,147 @@ test("the placement file is kept with its ETag and revalidated after three hours
 	assert.deepEqual(app.errors, []);
 });
 
+const topicTrail = (page) => articlePane(page).getByRole("navigation", { name: "Topic trail" });
+const crumbTexts = (page) => topicTrail(page).locator(":scope > .app-topic-crumb, :scope > .app-topic-crumb-more").allTextContents();
+const placementRoute = (fixture, route = {}) => ({ match: (url) => url === placementURL, json: placementFixture(fixture), ...route });
+
+async function openStoryWithTrail(fixture, route, options = {}) {
+	const app = await openReader({ ...options, responses: [placementRoute(fixture, route), ...(options.responses || [])] });
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).click();
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	return app;
+}
+
+test("a story's Topic Article shows its interest and its event above the title", async (t) => {
+	const app = await openStoryWithTrail();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology", harborWeek.name]);
+	const order = await topicTrail(page).evaluate((nav) => {
+		const title = nav.closest("header").querySelector("h1");
+		return { before: Boolean(nav.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING), title: title.textContent };
+	});
+	assert.equal(order.before, true, "the trail precedes the title");
+	assert(!(await crumbTexts(page)).includes(order.title), "no crumb repeats the title");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an event named like the story's own title is left out of that story's trail", async (t) => {
+	const app = await openStoryWithTrail({ nodes: [[harborWeek.id, "storyline", topics[0].label, -1, 3, 1]] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology"]);
+	assert.deepEqual(app.errors, []);
+});
+
+test("an event's Topic Article trail shows its interest", async (t) => {
+	const app = await openReader({
+		responses: [placementRoute(), { match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() }],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base + "?topic=" + encodeURIComponent(harborWeek.id));
+	await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology"]);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a topic outside the placement file shows no trail", async (t) => {
+	const app = await openReader({ responses: [placementRoute()] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).click();
+	await articlePane(page).getByRole("heading", { name: topics[1].label, exact: true }).waitFor();
+	assert(await waitFor(() => placementTraffic(app).length > 0));
+	await page.waitForTimeout(300);
+	assert.equal(await topicTrail(page).count(), 0);
+	assert.equal(await articlePane(page).locator("header.bc-reader-head > :first-child").evaluate((node) => node.tagName), "H1");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a redirected story ID finds its trail", async (t) => {
+	const old = "story:harbor-before-the-inspection";
+	const app = await openReader({ redirects: { [old]: topics[0].id }, responses: [placementRoute()] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base + "?topic=" + encodeURIComponent(old));
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology", harborWeek.name]);
+	assert.deepEqual(app.errors, []);
+});
+
+test("the trail appears when the placement file arrives after the brief", async (t) => {
+	const app = await openStoryWithTrail(undefined, { delay: 1500 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await articlePane(page).getByText(summaries[0], { exact: false }).first().waitFor();
+	assert.equal(await topicTrail(page).count(), 0, "the brief paints before the placement file arrives");
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology", harborWeek.name]);
+	assert.equal(traffic(app).length, 1, "the article was not reopened");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a placement file that fails to load leaves the brief without a trail", async (t) => {
+	const app = await openStoryWithTrail(undefined, { status: 503, text: "" });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await articlePane(page).getByText(summaries[0], { exact: false }).first().waitFor();
+	assert(await waitFor(() => placementTraffic(app).length > 0));
+	await page.waitForTimeout(300);
+	assert.equal(await topicTrail(page).count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a long trail compacts to first, an ellipsis and last", async (t) => {
+	const app = await openStoryWithTrail({
+		nodes: [["theme:harbor", "theme", "Harbor works", -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"]],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	assert.deepEqual(await crumbTexts(page), ["Technology", "…", harborWeek.name]);
+	await topicTrail(page).getByRole("button", { name: "More levels" }).click();
+	const menu = page.locator("#app-row-menu");
+	await menu.getByRole("menuitem", { name: "Harbor works", exact: true }).waitFor();
+	assert(await menu.evaluate((node) => node.classList.contains("dropdown")));
+	assert.equal(await topicTrail(page).getByRole("button", { name: "More levels" }).getAttribute("aria-expanded"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("crumbs are plain links with no rule beneath the trail", async (t) => {
+	const app = await openStoryWithTrail();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	const crumb = topicTrail(page).locator(".app-topic-crumb").first();
+	const rest = await crumb.evaluate((node) => {
+		const style = getComputedStyle(node);
+		return { size: style.fontSize, weight: style.fontWeight, line: style.textDecorationLine, rule: getComputedStyle(node.parentElement).borderBottomWidth };
+	});
+	assert.deepEqual(rest, { size: "12px", weight: "400", line: "none", rule: "0px" });
+	await crumb.hover();
+	const hovered = await crumb.evaluate((node) => {
+		const probe = document.createElement("span");
+		probe.style.color = "var(--reader-link)";
+		node.parentElement.append(probe);
+		const accent = getComputedStyle(probe).color;
+		probe.remove();
+		return { line: getComputedStyle(node).textDecorationLine, color: getComputedStyle(node).color, accent };
+	});
+	assert.equal(hovered.line, "underline");
+	assert.equal(hovered.color, hovered.accent);
+	assert.deepEqual(app.errors, []);
+});
+
 test("a shared topic keeps By link selected and returns desktop keyboard focus to that list", async (t) => {
 	const app = await openReader({ byTopic: false });
 	t.after(() => app.browser.close());
