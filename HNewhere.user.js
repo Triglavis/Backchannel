@@ -18885,7 +18885,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			.then(loadOpenCollectedDocument)
 			.then(() => paintCollectionTag(ui, [], new Map()))
 			.catch(console.error);
-		if (!appState && !sidebarTopicView) offerRelatedEvent(ui);
+		if (!appState && !currentSidebarTopic()) offerRelatedEvent(ui);
 	}
 
 	const PANEL_ENTER_MS = 180;
@@ -28285,7 +28285,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 		if (browseToggle) {
 			browseToggle.onclick = (event) => {
 				const browsing = isBrowsing(ui);
-				if (!browsing && sidebarTopicView && !sidebarTopicView.alert && event.target?.closest?.(".wordmark-where")) {
+				if (!browsing && currentSidebarTopic() && !sidebarTopicView.alert && event.target?.closest?.(".wordmark-where")) {
 					closeSidebarTopic(ui).catch(console.error);
 					return;
 				}
@@ -28592,6 +28592,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 
 		return stories.filter(
 			(story) =>
+				!story.related &&
 				getSource(story.source)?.capabilities.reply &&
 				(!filtered || filtered.has(story.key)),
 		);
@@ -31001,9 +31002,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		if (!best) return entries.filter((entry) => !groups.find((group) => group.discussionKey === entry.discussionKey)?.story.related);
 
 		const sources = new Map(stories.map((story) => [story.key, story.source]));
+		const related = new Set(stories.filter((story) => story.related).map((story) => story.key));
 		const ranks = new Map();
 		return placeRelatedRoots(entries.map((entry) => {
-			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread]);
+			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread, related.has(entry.discussionKey)]);
 			const rank = ranks.get(bucket) || 0;
 			ranks.set(bucket, rank + 1);
 			return { ...entry, sourceRank: rank };
@@ -31272,7 +31274,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		clearArticleAnnotations();
 		clearCommentFilter({ animate: false });
 		activeCommentFilter = selection;
-		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && sidebarTopicView && !sidebarTopicView.alert) });
+		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && currentSidebarTopic() && !sidebarTopicView.alert) });
 		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
@@ -31498,6 +31500,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		syncLiveBookends();
 
 		for (const [index, story] of stories.entries()) {
+			if (story.related) continue;
 			mountMoreReplies(threads[index].rootMore, threads[index], comments, story, {
 				seenTime: seenTimes.get(story.key) || 0,
 				collapsedKeys,
@@ -37252,6 +37255,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 	function teardownSurfaces() {
 		clearArticleAnnotations();
+		sidebarTopicView = null;
 
 		for (const id of [
 			BUTTON_PENDING_ID,
@@ -37612,6 +37616,11 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 	}
 
 	async function syncDiscussions(ui, stories, onThreadsLoaded = null, { found: alreadyFound = null, refresh = true, redditReady = null } = {}) {
+		const topic = appState ? null : currentSidebarTopic();
+		if (topic) {
+			if (topic.discussions.length) await renderDiscussions(topic.discussions, ui, { cacheKey: "topic:" + topic.id, refresh: true });
+			return;
+		}
 		const operation = beginSyncOperation("discussion", { redditReady });
 		setSidebarStage(ui, "discussion");
 		try {
@@ -37763,7 +37772,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			if (!current()) return;
 			for (let index = 0; index < nextStories.length; index++) {
 				const story = nextStories[index];
-				if (!retained.has(story.key)) syncMoreReplies(threads[index]?.rootMore, threads[index], comments, story, {
+				if (!retained.has(story.key) && !story.related) syncMoreReplies(threads[index]?.rootMore, threads[index], comments, story, {
 					seenTime: seenTimes.get(story.key) || 0, collapsedKeys, generation, parentKey: null,
 					sorting: { sort: settings.commentSort, unreadFirst: settings.newCommentsFirst },
 				});
@@ -52919,6 +52928,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	let sidebarTopicView = null;
 
+	function currentSidebarTopic() {
+		if (sidebarTopicView && sidebarTopicView.page !== openPageKey()) {
+			sidebarTopicView = null;
+			sidebarUI?.shadow?.getElementById("panel")?.classList.remove("topic-view");
+		}
+		return sidebarTopicView;
+	}
+
 	function openSidebarTopicCard(ui, group) {
 		openSidebarTopic(ui, { id: group.id, label: group.label, kind: group.kind || "story", discussions: sidebarTopicDiscussions(group.rows) }).catch(console.error);
 	}
@@ -52936,10 +52953,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function mountExtendedDiscussionLink(ui, stories) {
 		const tools = ui.shadow.getElementById("sidebar-discussion-tools");
-		if (!tools || sidebarTopicView) return;
+		if (!tools || currentSidebarTopic()) return;
 		const own = new Set(stories.map((story) => story.key));
 		findPageRelatedEvent().then((related) => {
-			if (!related || sidebarTopicView || !tools.isConnected || tools.querySelector(":scope > .sidebar-extended-link")) return;
+			if (!related || currentSidebarTopic() || !tools.isConnected || tools.querySelector(":scope > .sidebar-extended-link")) return;
 			if (!related.discussions.some((discussion) => !own.has(discussion.key))) return;
 			const link = document.createElement("button");
 			link.type = "button";
@@ -52957,8 +52974,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	async function openSidebarTopic(ui, topic, { background = false, motion = false } = {}) {
-		if (!sidebarTopicView || sidebarTopicView.page !== openPageKey()) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
-		const view = sidebarTopicView = { ...topic, page: openPageKey(), trail: [], motion };
+		const previous = currentSidebarTopic();
+		if (!previous) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
+		const view = sidebarTopicView = {
+			...topic, page: openPageKey(), trail: [], motion,
+			pageRows: previous ? previous.pageRows : discussionViewCache.get(openPageKey()) || null,
+			pageFilter: previous ? previous.pageFilter : activeCommentFilter,
+		};
+		activeCommentFilter = null;
 		ui.shadow.getElementById("panel")?.classList.add("topic-view");
 		if (isBrowsing(ui) && !background) setBrowseMode(ui, false);
 		if (motion) {
@@ -53011,23 +53034,25 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const page = openPageKey();
 		if (pageRelatedEvent?.page === page) return pageRelatedEvent.found;
 		const found = (async () => {
-			const placement = await loadTopicPlacement();
+			const [placement, settings] = await Promise.all([loadTopicPlacement(), loadSettings()]);
+			const enabled = new Set(enabledSourceIds(settings, registeredSourceIds()));
 			const title = document.querySelector('meta[property="og:title"]')?.content || document.title || "";
 			const hit = placeTopicPage(placement, { key: sharedTopicURLKey(pageAddress()), title });
 			const node = hit && hit.openingNode !== null ? placement.nodes[hit.openingNode] : null;
 			if (!node?.name || !node.posts.length || openPageKey() !== page) return null;
-			const discussions = placementPostDiscussions(placement, node);
+			const discussions = placementPostDiscussions(placement, node, enabled);
 			if (!discussions.length) return null;
-			return { page, id: node.id, label: node.name, discussions, comments: node.posts.reduce((sum, [, comments]) => sum + comments, 0) };
+			return { page, id: node.id, label: node.name, discussions, comments: discussions.reduce((sum, discussion) => sum + discussion.commentCount, 0) };
 		})().catch(() => null);
 		pageRelatedEvent = { page, found };
 		return found;
 	}
 
-	function placementPostDiscussions(placement, node) {
+	function placementPostDiscussions(placement, node, enabled) {
 		const found = new Map();
 		for (const [threadKey, comments, story] of node.posts) {
 			const thread = parseSourceKey(threadKey);
+			if (!thread || !enabled.has(thread.source)) continue;
 			const page = placement.storyPages.get(story)?.[0];
 			const discussion = thread && page && knownDiscussionFromFeed({
 				source: thread.source, id: thread.id, url: "https://" + page, title: placement.stories[story]?.label || "", descendants: comments,
@@ -53041,7 +53066,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const background = Boolean(ui.relatedInBackground);
 		ui.relatedInBackground = false;
 		findPageRelatedEvent().then((related) => {
-			if (!related || sidebarUI !== ui || sidebarHasDiscussion || sidebarTopicView || related.page !== openPageKey()) return;
+			if (!related || sidebarUI !== ui || sidebarHasDiscussion || currentSidebarTopic() || related.page !== openPageKey()) return;
 			openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions, alert: related.discussions.length },
 				{ background }).catch(console.error);
 		}).catch(console.error);
@@ -53081,10 +53106,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	async function sidebarEventDiscussions(nodeId) {
-		const placement = await loadTopicPlacement();
+		const [placement, settings] = await Promise.all([loadTopicPlacement(), loadSettings()]);
+		const enabled = new Set(enabledSourceIds(settings, registeredSourceIds()));
 		const node = placement?.nodeAt.get(nodeId);
 		if (node === undefined) return [];
-		if (placement.nodes[node].posts.length) return placementPostDiscussions(placement, placement.nodes[node]);
+		if (placement.nodes[node].posts.length) return placementPostDiscussions(placement, placement.nodes[node], enabled);
 		const index = await loadSharedTopicIndex();
 		const within = (parent) => {
 			for (let at = parent; at >= 0; at = placement.nodes[at].parent) if (at === node) return true;
@@ -53096,7 +53122,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			for (const key of placement.storyPages.get(position) || []) {
 				for (const [threadKey, comments] of index?.posts.get(key) || []) {
 					const thread = parseSourceKey(threadKey);
-					const discussion = thread && knownDiscussionFromFeed({ source: thread.source, id: thread.id, url: "https://" + key, title: story.label, descendants: comments });
+					const discussion = thread && enabled.has(thread.source) && knownDiscussionFromFeed({ source: thread.source, id: thread.id, url: "https://" + key, title: story.label, descendants: comments });
 					if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
 				}
 			}
@@ -53105,12 +53131,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	async function closeSidebarTopic(ui, { background = false } = {}) {
-		if (!sidebarTopicView) return;
-		const { motion } = sidebarTopicView;
-		if (motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
+		const view = currentSidebarTopic();
+		if (!view) return;
+		if (view.motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
 		sidebarTopicView = null;
 		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
-		const stories = discussionViewCache.get(openPageKey()) || [];
+		if (view.pageRows) discussionViewCache.set(openPageKey(), view.pageRows);
+		activeCommentFilter = view.pageFilter || null;
+		const stories = view.pageRows || discussionViewCache.get(openPageKey()) || [];
 		ui.relatedInBackground = background;
 		if (stories.length) await renderDiscussions(stories, ui);
 		else renderNoDiscussion(ui);
@@ -57073,7 +57101,7 @@ ${frontPageChooserHTML()}
 					const copy = document.cloneNode(true);
 					copy.title = stopTitle.sourceTitle();
 
-					for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
+					for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#hn-related-count,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
 						own.remove();
 					}
 

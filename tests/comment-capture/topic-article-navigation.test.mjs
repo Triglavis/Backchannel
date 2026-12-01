@@ -970,9 +970,9 @@ test("the Sidebar keeps the placement file in script storage and revalidates it"
 const quietArticle = "https://quiet.example.com/2026/12/harbor-bridge";
 const quietTitle = "Harbor bridge reopens after the overnight inspections";
 
-async function openQuietPage({ reliable = 1 } = {}) {
+async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:89102", 1, 0]] } = {}) {
 	const fixture = {
-		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, [["hn:89101", 2, 0], ["hn:89102", 1, 0]]]],
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
 		stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge reopens overnight inspections"]],
 	};
 	const app = await launchApp({
@@ -1119,6 +1119,80 @@ test("the page's own discussion is never shown as related", async (t) => {
 	const labelled = await page.locator("#comments-content .comment").evaluateAll((nodes) =>
 		nodes.filter((node) => node.querySelector(":scope .comment-related") && String(node.dataset.commentId || "").startsWith("hn:9001")).length);
 	assert.equal(labelled, 0);
+	assert.deepEqual(app.errors, []);
+});
+
+const pageCommentIds = (page) => page.locator("#comments-content .comment[data-comment-id]:visible").evaluateAll((nodes) => nodes.map((node) => node.dataset.commentId));
+const sourcesButton = (page) => page.locator("#sidebar-discussion-tools").getByRole("button", { name: "Sources", exact: true });
+
+test("a Sources filter on the page neither blanks a topic view nor is lost on return", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const related = page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first();
+	await related.waitFor();
+	await sourcesButton(page).click();
+	await page.locator("#source-menu .source-group-head").filter({ hasText: "Related discussions" }).locator("input").uncheck();
+	await related.waitFor({ state: "hidden" });
+	await sourcesButton(page).click();
+	await extendedLink(page).click();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await sidebarTopic(page).waitFor({ state: "detached" });
+	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	await page.waitForTimeout(500);
+	assert.equal(await related.isVisible(), false, "the page's own Sources choice comes back");
+	assert.deepEqual(app.errors, []);
+});
+
+test("Sync inside a topic view leaves the page's own discussion as it was", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first().waitFor();
+	await extendedLink(page).click();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	await page.locator("#browse-toggle .wordmark-root").click();
+	const sync = page.locator("#browse-home-sync");
+	await sync.click();
+	await waitFor(async () => (await sync.getAttribute("aria-busy")) !== "true", 10000);
+	await page.waitForTimeout(800);
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await page.waitForTimeout(500);
+	if (await sidebarTopic(page).count()) {
+		await page.locator("#browse-toggle .wordmark-where").click();
+		await sidebarTopic(page).waitFor({ state: "detached" });
+	}
+	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	await page.waitForTimeout(800);
+	assert.equal(await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).count(), 0, "no topic thread joins the page");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a topic view does not outlive a soft navigation", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await extendedLink(page).click();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	await page.evaluate((next) => history.pushState({}, "", next), STORIES[7].url);
+	await page.locator('#comments-content .comment[data-story-id="9008"]').first().waitFor({ timeout: 20000 });
+	await page.waitForTimeout(500);
+	assert.equal(await sidebarTopic(page).count(), 0);
+	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("topic-view")), false);
+	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("trail-elsewhere")), false, "the new page's discussion is not a topic view");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a switched-off source never supplies related discussions", async (t) => {
+	const app = await openQuietPage({ posts: [["reddit:t3_offsource", 50, 0], ["hn:89101", 2, 0], ["hn:89102", 1, 0]] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
+	assert.equal(await page.locator("#hn-related-count").textContent(), "3");
+	await page.locator("#hn-submit-button").click();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	assert.equal(app.requests.some(({ url }) => /offsource/.test(url)), false);
 	assert.deepEqual(app.errors, []);
 });
 
