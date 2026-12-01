@@ -1,4 +1,5 @@
 import { fingerprint } from "./feeds.mjs";
+import { titleTerms } from "./grouping.mjs";
 import { INTEREST_SEEDS_REVISION, INTERESTS } from "./interests.mjs";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -7,6 +8,7 @@ export const STORYLINE_JOIN = 0.8;
 export const THEME_JOIN = 0.65;
 export const HIERARCHY_STORIES_PER_RUN = 600;
 export const HIERARCHY_NAMES_PER_RUN = 12;
+export const HIERARCHY_NAME_ATTEMPTS = 5;
 export const RELIABLE_MIN_PAGES = 3;
 export const RELIABLE_MIN_DOMAINS = 3;
 const STORY_KINDS = new Set(["story", "coverage"]);
@@ -16,6 +18,8 @@ const NAMING_TIMEOUT_MS = 15_000;
 const NAMING_INSTRUCTION = "Name the shared subject of these headlines in two to four words, the way a news section " +
   "would label it, for example \"Memory shortages\". Reply with the name only. Do not write a headline, a sentence, " +
   "a date or a publisher's name.";
+const NAMING_REFUSAL = /^(?:i|i'm|i’m|sure|as an|sorry|here|certainly|okay|ok|unfortunately)\b/i;
+const NAMING_FILLER = new Set(["none", "n/a", "na", "null", "unknown", "untitled", "unnamed", "no name"]);
 const ROW_BATCH = 40;
 const ID_BATCH = 200;
 
@@ -118,8 +122,11 @@ export function usableNodeName(text, memberLabels) {
   const name = text.trim().replace(/\.$/, "").trim();
   const words = name.split(/\s+/).filter(Boolean);
   if (!words.length || words.length > 5 || name.length > 40) return null;
-  if (/["“”:]/.test(name) || /\b(?:19|20)\d{2}\b/.test(name)) return null;
+  if (/["“”:\r\n*_#`]/.test(name) || /\b(?:19|20)\d{2}\b/.test(name)) return null;
   const lower = name.toLowerCase();
+  if (NAMING_REFUSAL.test(name) || NAMING_FILLER.has(lower)) return null;
+  const memberTerms = new Set(memberLabels.flatMap(titleTerms));
+  if (!titleTerms(name).some((term) => memberTerms.has(term))) return null;
   return memberLabels.some((label) => label.trim().toLowerCase() === lower) ? null : name;
 }
 
@@ -384,11 +391,11 @@ export async function nameNodes(env, index, limit = HIERARCHY_NAMES_PER_RUN) {
     SELECT n.id, json_group_array(p.story_id) AS stories
     FROM topic_nodes AS n
     JOIN topic_story_parents AS p ON p.storyline_id = n.id OR p.storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = n.id)
-    WHERE n.name IS NULL
+    WHERE n.name IS NULL AND n.name_attempts < ?
     GROUP BY n.id
-    ORDER BY COUNT(*) DESC, n.name_attempts, n.id
+    ORDER BY n.name_attempts, COUNT(*) DESC, n.id
     LIMIT ?
-  `).bind(limit).all();
+  `).bind(HIERARCHY_NAME_ATTEMPTS, limit).all();
   if (!results.length) return 0;
   const order = new Map([...indexStories(index).keys()].map((id, position) => [id, position]));
   const labels = new Map(index.topics.map(({ id, label }) => [id, label]));

@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, encodeVector, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest,
-  nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
+import { centroid, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters,
+  nearestInterest, nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
@@ -92,9 +92,9 @@ function seedAI({ fail = false } = {}) {
 
 const pageId = (key) => createHash("sha256").update(key, "utf8").digest().subarray(0, 16).toString("hex");
 
-function story(id, angle, { pages = 1, extra, domain } = {}) {
+function story(id, angle, { pages = 1, extra, domain, label } = {}) {
   return {
-    id: "story:" + id, label: "Story " + id,
+    id: "story:" + id, label: label || "Memory story " + id,
     pages: Array.from({ length: pages }, (_v, n) => ({
       key: (domain || id.toLowerCase() + n) + ".example/" + id + "/" + n, vector: vector(angle, extra),
     })),
@@ -316,12 +316,15 @@ async function names(db) {
 }
 
 test("usable node names are short labels, not headlines", () => {
-  assert.equal(usableNodeName("  Memory shortages. ", ["Samsung cuts GPU supply"]), "Memory shortages");
+  const labels = ["Memory makers cut GPU supply", "Spain votes in a snap election"];
+  assert.equal(usableNodeName("  Memory shortages. ", labels), "Memory shortages");
   for (const text of ["Samsung cuts GPU supply as memory prices soar: report", "\"Memory\"", "“Memory”", "", "   ",
-    "Spain's 2026 election", "One two three four five six", "A name that runs well past the forty character limit"]) {
-    assert.equal(usableNodeName(text, []), null, text);
+    "Spain's 2026 election", "One two three four five six", "A name that runs well past the forty character limit",
+    "I can't help with that.", "Sure! Here is the name", "As an AI language model", "None", "N/A", "Unknown", "Untitled",
+    "**Memory shortages**", "Memory shortages\nAI chips", "#Memory", "`Memory`", "Chip shortage crunch"]) {
+    assert.equal(usableNodeName(text, labels), null, text);
   }
-  assert.equal(usableNodeName("story s1", ["Story S1"]), null);
+  assert.equal(usableNodeName("memory makers cut gpu supply", labels), null);
 });
 
 test("a node is named once and kept", async (t) => {
@@ -331,7 +334,7 @@ test("a node is named once and kept", async (t) => {
   await updateHierarchy({ TOPICS_DB: db, AI: first }, publish([S2, S1]), NOW);
   assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
   assert.match(first.prompts[0][0].content, /^Name the shared subject of these headlines in two to four words/);
-  assert.match(first.prompts[0][1].content, /Story S1/);
+  assert.match(first.prompts[0][1].content, /Memory story S1/);
   const second = namingAI(["Chip supply"]);
   await updateHierarchy({ TOPICS_DB: db, AI: second }, publish([S2, S1]), NOW + 1);
   assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
@@ -347,14 +350,35 @@ test("a junk or failed name leaves the node unnamed", async (t) => {
   assert.equal(ai.prompts.length, 4);
 });
 
-test("naming is capped per run", async (t) => {
-  const db = await database(t);
-  const stories = Array.from({ length: 20 }, (_v, k) => [
+function pairedStories(count) {
+  return Array.from({ length: count }, (_v, k) => [
     story("N" + k + "a", 0, { extra: { 0: 0, [2 + 2 * k]: 1 } }),
     story("N" + k + "b", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 0.3 } }),
   ]).flat();
+}
+
+test("a node that keeps failing yields to untried nodes and stops after its attempts", async (t) => {
+  const db = await database(t);
+  const stories = pairedStories(14);
   await embed(db, stories);
-  const ai = namingAI(Array.from({ length: 40 }, (_v, k) => "Subject " + "abcdefghijklmnopqrstuvwxyz"[k % 26]));
+  const ai = namingAI(Array(200).fill("I can't help with that."));
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
+  assert.equal(ai.prompts.length, 12);
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 1);
+  assert.ok((await names(db)).every(({ name_attempts }) => name_attempts >= 1));
+  for (let run = 2; run < 8; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + run);
+  const before = ai.prompts.length;
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 9);
+  assert.equal(ai.prompts.length, before);
+  assert.equal(before, 14 * HIERARCHY_NAME_ATTEMPTS);
+  assert.ok((await names(db)).every(({ name, name_attempts }) => name === null && name_attempts === HIERARCHY_NAME_ATTEMPTS));
+});
+
+test("naming is capped per run", async (t) => {
+  const db = await database(t);
+  const stories = pairedStories(20);
+  await embed(db, stories);
+  const ai = namingAI(Array.from({ length: 40 }, (_v, k) => "Memory works " + "abcdefghijklmnopqrstuvwxyz"[k % 26]));
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
   assert.equal((await names(db)).filter(({ level }) => level === "storyline").length, 20);
   assert.equal(HIERARCHY_NAMES_PER_RUN, 12);
