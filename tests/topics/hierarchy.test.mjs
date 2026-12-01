@@ -897,10 +897,13 @@ test("an event carries its stories' discussions, largest first and at most twelv
   fixture.index.pages[1].posts = [["hn:2", 90], ["hn:1", 41]];
   fixture.index.pages[2].posts = Array.from({ length: 14 }, (_v, n) => ["lemmy:" + n, n]);
   fixture.index.pages[3].posts = [["hn:9", 500]];
-  const [storyline] = JSON.parse(buildPlacement(fixture)).nodes;
-  assert.deepEqual(storyline[6].slice(0, 4), [["hn:2", 90], ["hn:1", 41], ["lemmy:13", 13], ["lemmy:12", 12]]);
+  const placement = JSON.parse(buildPlacement(fixture));
+  const [storyline] = placement.nodes;
+  assert.deepEqual(storyline[6].slice(0, 4).map(([key, comments]) => [key, comments]), [["hn:2", 90], ["hn:1", 41], ["lemmy:13", 13], ["lemmy:12", 12]]);
   assert.equal(storyline[6].length, PLACEMENT_EVENT_POSTS);
   assert.equal(storyline[6].some(([key]) => key === "hn:9"), false);
+  const [, , story] = storyline[6][0];
+  assert.equal(placement.stories[story][0], "story:P1", "each discussion names the story whose page carried it");
 });
 
 test("an attached story's discussions count toward its event", () => {
@@ -908,6 +911,8 @@ test("an attached story's discussions count toward its event", () => {
   fixture.parents[3].storyline_id = null;
   fixture.attachments = [{ story_id: "story:P3", storyline_id: "storyline:L", judged_at: NOW }];
   fixture.index.pages[3].posts = [["hn:9", 500]];
-  const [storyline] = JSON.parse(buildPlacement(fixture)).nodes;
-  assert.deepEqual(storyline[6][0], ["hn:9", 500]);
+  const placement = JSON.parse(buildPlacement(fixture));
+  const [storyline] = placement.nodes;
+  assert.deepEqual(storyline[6][0].slice(0, 2), ["hn:9", 500]);
+  assert.equal(placement.stories[storyline[6][0][2]][0], "story:P3");
 });

@@ -59,7 +59,9 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
       const threads = eventPosts.get(node.id);
       for (const key of keys) {
         for (const [thread, comments] of postsOf.get(key) || []) {
-          if (typeof thread === "string" && Number.isFinite(comments) && comments > (threads.get(thread) ?? -1)) threads.set(thread, comments);
+          if (typeof thread === "string" && Number.isFinite(comments) && comments > (threads.get(thread)?.comments ?? -1)) {
+            threads.set(thread, { comments, story: stories.length });
+          }
         }
       }
     }
@@ -93,7 +95,9 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
       version: 1, generatedAt: stamp, interests,
       nodes: order.map((id) => {
         const node = byId.get(id);
-        const posts = [...(eventPosts.get(id) || [])].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1)).slice(0, PLACEMENT_EVENT_POSTS);
+        const posts = [...(eventPosts.get(id) || [])].filter(([, { story }]) => story < kept.length)
+          .sort((left, right) => right[1].comments - left[1].comments || (left[0] < right[0] ? -1 : 1))
+          .slice(0, PLACEMENT_EVENT_POSTS).map(([thread, { comments, story }]) => [thread, comments, story]);
         return [id, node.level, node.name, at(named(node.parent_id)), interests.indexOf(node.interest), reliable.get(id) ? 1 : 0, posts];
       }),
       stories: kept.map(({ id, label, parent, interest, reliable: alone, terms }) => [id, label, at(parent), interest, alone ? 1 : 0, terms]),
