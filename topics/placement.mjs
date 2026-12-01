@@ -5,6 +5,7 @@ import { INTERESTS } from "./interests.mjs";
 export const PLACEMENT_LEVELS = new Set(["storyline"]);
 export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
+export const PLACEMENT_EVENT_POSTS = 12;
 export const PLACEMENT_MIN_SHARED = 3;
 const utf8 = new TextEncoder();
 const SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
@@ -42,6 +43,8 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
     return node?.name ? node.id : null;
   };
   const descendants = new Map();
+  const postsOf = new Map(index.pages.map(({ key, posts }) => [key, Array.isArray(posts) ? posts : []]));
+  const eventPosts = new Map();
   const stories = [];
   for (const [id, keys] of indexStories(index)) {
     const row = rows.get(id);
@@ -52,6 +55,13 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
     for (let node = byId.get(line), depth = 0; node && depth < 4; node = byId.get(node.parent_id), depth++) {
       if (!descendants.has(node.id)) descendants.set(node.id, []);
       descendants.get(node.id).push(...pages);
+      if (!eventPosts.has(node.id)) eventPosts.set(node.id, new Map());
+      const threads = eventPosts.get(node.id);
+      for (const key of keys) {
+        for (const [thread, comments] of postsOf.get(key) || []) {
+          if (typeof thread === "string" && Number.isFinite(comments) && comments > (threads.get(thread) ?? -1)) threads.set(thread, comments);
+        }
+      }
     }
     stories.push({ id, label: labels.get(id), keys, interest, parent: named(line), reliable: isReliable(pages),
       terms: storyTerms(labels.get(id), keys, titles) });
@@ -83,7 +93,8 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
       version: 1, generatedAt: stamp, interests,
       nodes: order.map((id) => {
         const node = byId.get(id);
-        return [id, node.level, node.name, at(named(node.parent_id)), interests.indexOf(node.interest), reliable.get(id) ? 1 : 0];
+        const posts = [...(eventPosts.get(id) || [])].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1)).slice(0, PLACEMENT_EVENT_POSTS);
+        return [id, node.level, node.name, at(named(node.parent_id)), interests.indexOf(node.interest), reliable.get(id) ? 1 : 0, posts];
       }),
       stories: kept.map(({ id, label, parent, interest, reliable: alone, terms }) => [id, label, at(parent), interest, alone ? 1 : 0, terms]),
       pages,

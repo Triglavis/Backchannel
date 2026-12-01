@@ -8,7 +8,7 @@ import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARC
 import { ATTACH_ATTEMPTS, ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
   judgeVerdict } from "../../topics/attach.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
-import { buildPlacement, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
+import { buildPlacement, PLACEMENT_EVENT_POSTS, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -889,4 +889,25 @@ test("the opening level is the event, never the theme", () => {
   const bothReliable = { ...PLACED, nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 1], PLACED.nodes[1]] };
   assert.equal(placePage(bothReliable, { key: "a.example/micron" }).openingNode, 1);
   assert.deepEqual(placePage(PLACED, { key: "paper.example/tokyo" }), { story: 1, path: [], openingNode: null, storyReliable: false });
+});
+
+test("an event carries its stories' discussions, largest first and at most twelve", () => {
+  const fixture = placementFixture(4);
+  fixture.index.pages[0].posts = [["hn:1", 40], ["reddit:a", 7]];
+  fixture.index.pages[1].posts = [["hn:2", 90], ["hn:1", 41]];
+  fixture.index.pages[2].posts = Array.from({ length: 14 }, (_v, n) => ["lemmy:" + n, n]);
+  fixture.index.pages[3].posts = [["hn:9", 500]];
+  const [storyline] = JSON.parse(buildPlacement(fixture)).nodes;
+  assert.deepEqual(storyline[6].slice(0, 4), [["hn:2", 90], ["hn:1", 41], ["lemmy:13", 13], ["lemmy:12", 12]]);
+  assert.equal(storyline[6].length, PLACEMENT_EVENT_POSTS);
+  assert.equal(storyline[6].some(([key]) => key === "hn:9"), false);
+});
+
+test("an attached story's discussions count toward its event", () => {
+  const fixture = placementFixture(4);
+  fixture.parents[3].storyline_id = null;
+  fixture.attachments = [{ story_id: "story:P3", storyline_id: "storyline:L", judged_at: NOW }];
+  fixture.index.pages[3].posts = [["hn:9", 500]];
+  const [storyline] = JSON.parse(buildPlacement(fixture)).nodes;
+  assert.deepEqual(storyline[6][0], ["hn:9", 500]);
 });
