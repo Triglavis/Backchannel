@@ -313,11 +313,11 @@ test("a shared former topic address opens its current brief without any local me
 const interests = ["world", "us", "business", "technology", "entertainment", "sports", "science", "health"];
 const harborWeek = { id: "storyline:harbor-week", name: "Harbor bridge week: inspections, closure and reopening" };
 const placementURL = api + "/placement";
-function placementFixture({ nodes = [[harborWeek.id, "storyline", harborWeek.name, -1, 3, 1]], stories } = {}) {
+function placementFixture({ nodes = [[harborWeek.id, "storyline", harborWeek.name, -1, 3, 1]], stories, pages = [] } = {}) {
 	return {
 		version: 1, generatedAt: new Date().toISOString(), interests, nodes,
 		stories: stories || [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge"]],
-		pages: reports.filter(({ topic }) => topic === 0).map(({ url }) => [url.slice(8), 0]),
+		pages: [...pages, ...reports.filter(({ topic }) => topic === 0).map(({ url }) => [url.slice(8), 0])],
 	};
 }
 function eventArticle(event = harborWeek) {
@@ -1016,3 +1016,63 @@ test("a page whose event isn't reliable shows nothing new", async (t) => {
 	assert.equal(await sidebarTopic(page).count(), 0);
 	assert.deepEqual(app.errors, []);
 });
+
+async function openExtendedPage({ reliable = 1, reducedMotion = false } = {}) {
+	const fixture = {
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, [["hn:89101", 2, 0], ["hn:89102", 1, 0]]]],
+		pages: [[sidebarArticle.slice(8), 0]],
+	};
+	const app = await launchApp({
+		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
+		settings: { sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"] },
+		responses: [placementRoute(fixture), ...topicItemResponses()],
+	});
+	app.page.setDefaultTimeout(8000);
+	if (reducedMotion) await app.page.emulateMedia({ reducedMotion: "reduce" });
+	await app.page.goto(sidebarArticle);
+	await app.page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	return app;
+}
+
+const extendedLink = (page) => page.locator("#sidebar-discussion-tools .sidebar-extended-link");
+
+test("Extended discussion opens the page's event and Discussion returns", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await extendedLink(page).waitFor();
+	assert.equal(await extendedLink(page).textContent(), "Extended discussion");
+	const before = await page.locator("#comments-content .comment[data-comment-id]").count();
+	await extendedLink(page).click();
+	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	assert.equal(await sidebarTopic(page).locator(".settings-notice").count(), 0);
+	assert.equal(await extendedLink(page).isVisible(), false);
+	await page.locator("#browse-toggle .wordmark-where").click();
+	await sidebarTopic(page).waitFor({ state: "detached" });
+	await waitFor(async () => (await page.locator("#comments-content .comment[data-comment-id]").count()) >= before);
+	await extendedLink(page).waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+test("no Extended discussion when the page's event isn't reliable", async (t) => {
+	const app = await openExtendedPage({ reliable: 0 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	assert(await waitFor(() => placementTraffic(app).length > 0));
+	await page.waitForTimeout(500);
+	assert.equal(await extendedLink(page).count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("Extended discussion moves instantly under reduced motion", async (t) => {
+	const app = await openExtendedPage({ reducedMotion: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await extendedLink(page).click();
+	const running = await page.locator("#comments-content").evaluate((body) => body.getAnimations().length);
+	assert.equal(running, 0);
+	await sidebarTopic(page).waitFor();
+	assert.deepEqual(app.errors, []);
+});
+

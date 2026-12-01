@@ -31811,6 +31811,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 	}
 
 	function renderDiscussionControls(ui, stories, { sort = "best", loadStatus = new Map(), newCommentsFirst, onSortChange } = {}) {
+		if (!appState) mountExtendedDiscussionLink(ui, stories);
 		const control = commentSortControl("comment-sort", onSortChange);
 		control.paint(sort, newCommentsFirst);
 		ui.shadow.querySelector("#app-discussion-sort, #sidebar-discussion-sort")?.replaceChildren(control.element);
@@ -40454,6 +40455,9 @@ ${TOPIC_CARD_CSS}
 .sidebar-topic span.app-topic-crumb { cursor:default; }
 .sidebar-topic .app-topic-crumb-sep { padding:0 1px; }
 #panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
+#panel.topic-view .sidebar-extended-link { display:none; }
+.sidebar-extended-link { margin:0 auto 0 4px; padding:2px 0; border:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
+.sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
 `;
 
 
@@ -52896,11 +52900,37 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return [...found.values()];
 	}
 
-	async function openSidebarTopic(ui, topic, { background = false } = {}) {
+	function mountExtendedDiscussionLink(ui, stories) {
+		const tools = ui.shadow.getElementById("sidebar-discussion-tools");
+		if (!tools || sidebarTopicView) return;
+		const own = new Set(stories.map((story) => story.key));
+		findPageRelatedEvent().then((related) => {
+			if (!related || sidebarTopicView || !tools.isConnected || tools.querySelector(":scope > .sidebar-extended-link")) return;
+			if (!related.discussions.some((discussion) => !own.has(discussion.key))) return;
+			const link = document.createElement("button");
+			link.type = "button";
+			link.className = "sidebar-extended-link";
+			link.textContent = "Extended discussion";
+			link.onclick = () => openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions }, { motion: true })
+				.catch(console.error);
+			tools.prepend(link);
+		}).catch(console.error);
+	}
+
+	function sidebarTopicMotion(ui, frames, duration, easing) {
+		if (matchMedia("(prefers-reduced-motion: reduce)").matches || !ui.body.animate) return Promise.resolve();
+		return ui.body.animate(frames, { duration, easing }).finished.catch(() => {});
+	}
+
+	async function openSidebarTopic(ui, topic, { background = false, motion = false } = {}) {
 		if (!sidebarTopicView || sidebarTopicView.page !== openPageKey()) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
-		const view = sidebarTopicView = { ...topic, page: openPageKey(), trail: [] };
+		const view = sidebarTopicView = { ...topic, page: openPageKey(), trail: [], motion };
 		ui.shadow.getElementById("panel")?.classList.add("topic-view");
 		if (isBrowsing(ui) && !background) setBrowseMode(ui, false);
+		if (motion) {
+			ui.body.replaceChildren(sidebarTopicHead(ui), discussionLoading());
+			sidebarTopicMotion(ui, [{ transform: "translateY(-28px)", opacity: 0 }, { transform: "none", opacity: 1 }], 320, "ease-out");
+		}
 		loadTopicPlacement().then((placement) => {
 			if (sidebarTopicView !== view) return;
 			view.trail = topicPlacementTrail(placement, sharedTopicCache?.index?.redirects?.get(view.id) || view.id)
@@ -53042,6 +53072,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	async function closeSidebarTopic(ui, { background = false } = {}) {
 		if (!sidebarTopicView) return;
+		const { motion } = sidebarTopicView;
+		if (motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
 		sidebarTopicView = null;
 		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
 		const stories = discussionViewCache.get(openPageKey()) || [];
