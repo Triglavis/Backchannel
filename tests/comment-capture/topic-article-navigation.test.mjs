@@ -963,3 +963,56 @@ test("the Sidebar keeps the placement file in script storage and revalidates it"
 	assert.deepEqual(app.errors, []);
 });
 
+
+const quietArticle = "https://quiet.example.com/2026/12/harbor-bridge";
+const quietTitle = "Harbor bridge reopens after the overnight inspections";
+
+async function openQuietPage({ reliable = 1 } = {}) {
+	const fixture = {
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, [["hn:89101", 2, 0], ["hn:89102", 1, 0]]]],
+		stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge reopens overnight inspections"]],
+	};
+	const app = await launchApp({
+		topHosts: [new URL(quietArticle).hostname], sharedStore: true,
+		settings: { sources: { hn: true }, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"] },
+		pages: { [quietArticle]: { html: `<!doctype html><title>${quietTitle}</title><article><h1>${quietTitle}</h1><p>The bridge carried traffic again on Monday after a night of checks.</p></article>` } },
+		responses: [placementRoute(fixture), ...topicItemResponses()],
+	});
+	app.page.setDefaultTimeout(8000);
+	await app.page.goto(quietArticle);
+	return app;
+}
+
+test("a page with no discussion offers its event's discussion from the (BC) button", async (t) => {
+	const app = await openQuietPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const button = page.locator("#hn-submit-button[data-hnewhere-related]");
+	await button.waitFor();
+	assert.equal(await page.locator("#hn-related-count").textContent(), "3");
+	assert.match(await button.getAttribute("aria-label"), /3 comments on the same event/);
+	await button.click();
+	const notice = page.locator("#comments-content .sidebar-topic .settings-notice");
+	await notice.waitFor();
+	assert.equal(await notice.textContent(), "No one has discussed this article yet. Below is the discussion of the same event from 2 discussions of other reports.");
+	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	assert.equal(await page.locator("#hn-related-count").count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a page whose event isn't reliable shows nothing new", async (t) => {
+	const app = await openQuietPage({ reliable: 0 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const button = page.locator("#hn-submit-button");
+	await button.waitFor();
+	assert(await waitFor(() => placementTraffic(app).length > 0));
+	await page.waitForTimeout(400);
+	assert.equal(await button.getAttribute("data-hnewhere-related"), null);
+	await button.click();
+	await page.locator("#comments-content .no-discussion").waitFor({ state: "attached" });
+	await page.waitForTimeout(400);
+	assert.equal(await sidebarTopic(page).count(), 0);
+	assert.deepEqual(app.errors, []);
+});

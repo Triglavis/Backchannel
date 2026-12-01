@@ -16401,6 +16401,7 @@ html[data-backchannel-installed] .chin {
 		button._dragController?.cleanup?.();
 		button._cleanup?.();
 		button.remove();
+		if (button.dataset.hnewhereRelated) document.getElementById("hn-related-count")?.remove();
 		queueUpdateDot();
 	}
 
@@ -18879,6 +18880,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			.then(loadOpenCollectedDocument)
 			.then(() => paintCollectionTag(ui, [], new Map()))
 			.catch(console.error);
+		if (!appState && !sidebarTopicView) offerRelatedEvent(ui);
 	}
 
 	const PANEL_ENTER_MS = 180;
@@ -20532,6 +20534,10 @@ ${frontPageChooserHTML()}
 			destroyFloatingButton(button);
 			openSidebarFromButton([], { browseOnly: true }).catch(console.error);
 		};
+
+		findPageRelatedEvent().then((related) => {
+			if (related && button.isConnected && button.id === "hn-submit-button" && !button.dataset.hnewhereRelated) markRelatedButton(button, related);
+		}).catch(console.error);
 
 		return button;
 	}
@@ -28274,7 +28280,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 		if (browseToggle) {
 			browseToggle.onclick = (event) => {
 				const browsing = isBrowsing(ui);
-				if (!browsing && sidebarTopicView && event.target?.closest?.(".wordmark-where")) {
+				if (!browsing && sidebarTopicView && !sidebarTopicView.alert && event.target?.closest?.(".wordmark-where")) {
 					closeSidebarTopic(ui).catch(console.error);
 					return;
 				}
@@ -31233,7 +31239,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		clearArticleAnnotations();
 		clearCommentFilter({ animate: false });
 		activeCommentFilter = selection;
-		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && sidebarTopicView) });
+		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && sidebarTopicView && !sidebarTopicView.alert) });
 		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
@@ -50479,6 +50485,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				interest: position(entry[3], interests.length), reliable: entry[4] === 1,
 				terms: typeof entry[5] === "string" ? entry[5].split(" ").filter(Boolean) : [] });
 		}
+		for (const node of nodes) node.posts = node.posts.map(([key, comments, story]) => [key, comments, kept.get(story) ?? -1]);
 		const storyPages = new Map();
 		const pageStory = new Map();
 		const looseStory = new Map();
@@ -52889,11 +52896,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return [...found.values()];
 	}
 
-	async function openSidebarTopic(ui, topic) {
+	async function openSidebarTopic(ui, topic, { background = false } = {}) {
 		if (!sidebarTopicView || sidebarTopicView.page !== openPageKey()) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
 		const view = sidebarTopicView = { ...topic, page: openPageKey(), trail: [] };
 		ui.shadow.getElementById("panel")?.classList.add("topic-view");
-		if (isBrowsing(ui)) setBrowseMode(ui, false);
+		if (isBrowsing(ui) && !background) setBrowseMode(ui, false);
 		loadTopicPlacement().then((placement) => {
 			if (sidebarTopicView !== view) return;
 			view.trail = topicPlacementTrail(placement, sharedTopicCache?.index?.redirects?.get(view.id) || view.id)
@@ -52906,7 +52913,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			empty.className = "browse-empty no-discussion";
 			empty.textContent = "No discussion of this topic could be loaded.";
 			ui.body.replaceChildren(sidebarTopicHead(ui), empty);
-			setWordmarkLocation(ui, "Discussion", { elsewhere: true });
+			setWordmarkLocation(ui, "Discussion", { elsewhere: !topic.alert });
 			return;
 		}
 		await renderDiscussions(topic.discussions, ui, { cacheKey: "topic:" + topic.id });
@@ -52924,7 +52931,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			await openSidebarTopic(ui, { id, label, kind: "storyline", discussions });
 			return;
 		}
-		await closeSidebarTopic(ui);
+		await closeSidebarTopic(ui, { background: true });
 		const state = ui.browseHome;
 		if (!state) return;
 		state.topicsMode = true;
@@ -52934,10 +52941,87 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		else setBrowseMode(ui, true, { tab: "front" });
 	}
 
+	let pageRelatedEvent = null;
+
+	function findPageRelatedEvent() {
+		const page = openPageKey();
+		if (pageRelatedEvent?.page === page) return pageRelatedEvent.found;
+		const found = (async () => {
+			const placement = await loadTopicPlacement();
+			const title = document.querySelector('meta[property="og:title"]')?.content || document.title || "";
+			const hit = placeTopicPage(placement, { key: sharedTopicURLKey(pageAddress()), title });
+			const node = hit && hit.openingNode !== null ? placement.nodes[hit.openingNode] : null;
+			if (!node?.name || !node.posts.length || openPageKey() !== page) return null;
+			const discussions = placementPostDiscussions(placement, node);
+			if (!discussions.length) return null;
+			return { page, id: node.id, label: node.name, discussions, comments: node.posts.reduce((sum, [, comments]) => sum + comments, 0) };
+		})().catch(() => null);
+		pageRelatedEvent = { page, found };
+		return found;
+	}
+
+	function placementPostDiscussions(placement, node) {
+		const found = new Map();
+		for (const [threadKey, comments, story] of node.posts) {
+			const thread = parseSourceKey(threadKey);
+			const page = placement.storyPages.get(story)?.[0];
+			const discussion = thread && page && knownDiscussionFromFeed({
+				source: thread.source, id: thread.id, url: "https://" + page, title: placement.stories[story]?.label || "", descendants: comments,
+			});
+			if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+		}
+		return [...found.values()];
+	}
+
+	function offerRelatedEvent(ui) {
+		const background = Boolean(ui.relatedInBackground);
+		ui.relatedInBackground = false;
+		findPageRelatedEvent().then((related) => {
+			if (!related || sidebarUI !== ui || sidebarHasDiscussion || sidebarTopicView || related.page !== openPageKey()) return;
+			openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions, alert: related.discussions.length },
+				{ background }).catch(console.error);
+		}).catch(console.error);
+	}
+
+	function markRelatedButton(button, related) {
+		const label = `No discussion of this page yet. ${related.comments.toLocaleString()} comments on the same event elsewhere`;
+		button.dataset.hnewhereRelated = String(related.comments);
+		button.title = label;
+		button.setAttribute("aria-label", label);
+		pinButtonStyle(button, { outline: `2px solid ${activeAccent(detectDarkMode()).accent}`, outlineOffset: "2px" });
+		placeRelatedCount(button);
+		new MutationObserver(() => placeRelatedCount(button)).observe(button, { attributes: true, attributeFilter: ["style", "class"] });
+		window.addEventListener("resize", () => placeRelatedCount(button));
+	}
+
+	function placeRelatedCount(button) {
+		let badge = document.getElementById("hn-related-count");
+		if (!button.isConnected || !button.dataset.hnewhereRelated || !button.getClientRects().length) {
+			badge?.remove();
+			return;
+		}
+		if (!badge) {
+			badge = document.createElement("span");
+			badge.id = "hn-related-count";
+			badge.setAttribute("aria-hidden", "true");
+			pinButtonStyle(badge, {
+				...BUTTON_STYLE_RESET, position: "fixed", zIndex: "2147483647", minWidth: "16px", height: "16px", padding: "0 4px",
+				boxSizing: "border-box", borderRadius: "8px", background: activeAccent(detectDarkMode()).accent, color: "#fff",
+				font: "bold 10px/16px Verdana,sans-serif", textAlign: "center", pointerEvents: "none",
+			});
+		}
+		badge.textContent = compactCount(Number(button.dataset.hnewhereRelated));
+		const box = button.getBoundingClientRect();
+		pinButtonStyle(badge, { left: `${Math.round(box.right - 12)}px`, top: `${Math.round(box.bottom - 12)}px` });
+		if (button.nextElementSibling !== badge) button.after(badge);
+	}
+
 	async function sidebarEventDiscussions(nodeId) {
-		const [placement, index] = await Promise.all([loadTopicPlacement(), loadSharedTopicIndex()]);
+		const placement = await loadTopicPlacement();
 		const node = placement?.nodeAt.get(nodeId);
 		if (node === undefined) return [];
+		if (placement.nodes[node].posts.length) return placementPostDiscussions(placement, placement.nodes[node]);
+		const index = await loadSharedTopicIndex();
 		const within = (parent) => {
 			for (let at = parent; at >= 0; at = placement.nodes[at].parent) if (at === node) return true;
 			return false;
@@ -52956,13 +53040,15 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return [...found.values()];
 	}
 
-	async function closeSidebarTopic(ui) {
+	async function closeSidebarTopic(ui, { background = false } = {}) {
 		if (!sidebarTopicView) return;
 		sidebarTopicView = null;
 		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
 		const stories = discussionViewCache.get(openPageKey()) || [];
+		ui.relatedInBackground = background;
 		if (stories.length) await renderDiscussions(stories, ui);
 		else renderNoDiscussion(ui);
+		ui.relatedInBackground = false;
 		const scroller = ui.shadow.getElementById("comments");
 		if (scroller) scroller.scrollTop = ui.pageDiscussionScroll || 0;
 	}
@@ -52977,6 +53063,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const section = document.createElement("section");
 		section.className = "sidebar-topic";
 		section.setAttribute("aria-labelledby", "sidebar-topic-title");
+		if (view.alert) {
+			const notice = document.createElement("div");
+			notice.className = "settings-notice sidebar-topic-alert";
+			notice.setAttribute("role", "status");
+			notice.textContent = `No one has discussed this article yet. Below is the discussion of the same event from ${view.alert} ${view.alert === 1 ? "discussion" : "discussions"} of other reports.`;
+			section.append(notice);
+		}
 		const title = document.createElement("h3");
 		title.id = "sidebar-topic-title";
 		title.textContent = view.label;
