@@ -1353,3 +1353,48 @@ test("an icon button in the Sidebar shows its name in a tooltip", async (t) => {
 	assert.equal(await iconTip(page).textContent(), "Minimize");
 	assert.deepEqual(app.errors, []);
 });
+
+const syncedLine = /^Last synced (just now|\d+ minutes? ago)$/;
+
+test("the phone title menu shows when the view last synced, as a line you can't choose", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-list-heading-button").click();
+	const menu = page.locator("#app-row-menu");
+	const line = menu.locator(".app-menu-label");
+	await line.waitFor();
+	assert.match(await line.textContent(), syncedLine);
+	assert.equal(await line.getAttribute("role"), null);
+	assert(!(await menu.getByRole("menuitem").allTextContents()).some((text) => text.startsWith("Last synced")));
+	const names = await menu.locator(":scope > *").evaluateAll((nodes) => nodes.map((node) => node.textContent));
+	assert.match(names[0], syncedLine);
+	assert.equal(names[1], "Sync");
+	assert.deepEqual(app.errors, []);
+});
+
+test("the desktop Sync tooltip in Reader says when the view last synced", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-list-sync").hover();
+	await iconTip(page).waitFor();
+	assert.match(await iconTip(page).textContent(), /^Sync\nLast synced (just now|\d+ minutes? ago)$/);
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const sync = page.locator("#browse-home-sync");
+	await sync.waitFor();
+	await sync.hover();
+	await iconTip(page).waitFor();
+	assert.match(await iconTip(page).textContent(), /^Sync\nLast synced (just now|\d+ minutes? ago)$/);
+	assert.deepEqual(app.errors, []);
+});

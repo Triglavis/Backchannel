@@ -11965,6 +11965,20 @@ button {
 		return [...new Set(messages)].join(" ");
 	}
 
+	function frontPageLastSyncedAt(feedStates, view = "all") {
+		const relevant = view.startsWith("topic:")
+			? feedStates.filter((feed) => feed.topic === view.slice(6))
+			: view.startsWith("source:")
+				? feedStates.filter((feed) => feed.source === view.slice(7))
+				: feedStates;
+		return relevant.reduce((latest, feed) => Math.max(latest, feed.lastSuccessAt || 0), 0);
+	}
+
+	function lastSyncedText(button) {
+		const at = Number(button?.dataset.syncedAt) || 0;
+		return at ? `Last synced ${timeAgo(at / 1000)}` : "";
+	}
+
 	function frontPageViewUnavailable(feedStates, view) {
 		const relevant = view.startsWith("topic:") ? feedStates.filter((feed) => feed.topic === view.slice(6)) : feedStates;
 		return relevant.length > 0 && relevant.every((feed) => feed.status !== "ok" && feed.status !== "window");
@@ -19694,6 +19708,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				: [];
 			const filteredEmpty = !shown.length && rows !== candidates && appViewRows(candidates, view, seen || {}, unread).length > 0;
 			const failureText = frontPageFailureText(feedStates, view);
+			const syncButton = ui.shadow.querySelector("#browse-home-sync");
+			if (syncButton) syncButton.dataset.syncedAt = String(frontPageLastSyncedAt(feedStates, view));
 
 			setBlendNote(ui, sources, topics);
 			while (list._hnewherePointer) {
@@ -48431,7 +48447,9 @@ ${readingListShareHTML()}
 		closeAppRowMenu();
 		const { view, bulk, ui: { shadow } } = appState;
 		menu.setAttribute("aria-label", appViewLabel(view));
+		const synced = lastSyncedText(shadow.getElementById("app-list-sync"));
 		const items = appViewIsFrontPage(view) ? [
+			...(synced ? [{ heading: synced }] : []),
 			{ label: "Sync", run: () => shadow.getElementById("app-list-sync").click() },
 			{ rule: true },
 			{ label: "Mark all as read", run: () => markAppViewRead().catch(console.error) },
@@ -48763,7 +48781,9 @@ ${readingListShareHTML()}
 	const ICON_TIP_TARGETS = 'button, [role="button"]';
 
 	function iconTipText(button) {
-		return (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
+		const label = (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
+		const synced = label && button.matches("#app-list-sync, #browse-home-sync") ? lastSyncedText(button) : "";
+		return synced ? `${label}\n${synced}` : label;
 	}
 
 	function wantsIconTip(button) {
@@ -54067,6 +54087,7 @@ ${frontPageChooserHTML()}
 				await applyAppTopicVisits(projection, isCurrent);
 				if (!isCurrent()) return;
 				const failureText = frontPageFailureText(feedStates, view);
+				state.ui.shadow.getElementById("app-list-sync").dataset.syncedAt = String(frontPageLastSyncedAt(feedStates, view));
 				const queuedKeys = new Set(queued.map(queueKey));
 
 				while (list._hnewherePointer) {
