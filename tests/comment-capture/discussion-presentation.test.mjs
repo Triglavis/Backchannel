@@ -563,3 +563,26 @@ test('correcting a stale source count preserves the unread sorting control',{tim
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });
+
+test('Best lets substantive comments lead over low-content ones near the top', {timeout:30000}, async(t)=>{
+  const page='https://ranked.example.com/2026/12/post';
+  const story={id:9200,title:'Ranked post',url:page,comments:4};
+  const kids=[920001,920002,920003,920004];
+  const texts={
+    920001:'Great post!',
+    920002:'The figures in the second chart double-count the March shipments, which is why the year-on-year jump looks twice as large as the filings show.',
+    920003:'+1',
+    920004:'See the original filing for the full numbers: <a href="https://filings.example.org/q3">filings.example.org/q3</a>',
+  };
+  const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    responses:[
+      {match:(u)=>u==='https://hacker-news.firebaseio.com/v0/item/9200.json',json:{id:9200,type:'story',by:'poster',title:story.title,url:page,score:50,time:NOW-3600,descendants:4,kids}},
+      ...kids.map((id,k)=>({match:(u)=>u===`https://hacker-news.firebaseio.com/v0/item/${id}.json`,json:{id,type:'comment',by:'reader'+k,text:texts[id],time:NOW-600*(k+1),parent:9200,kids:[]}})),
+    ]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(page);
+  const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
+  assert(await waitFor(async()=>await roots.count()===4,15000));
+  assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:920002','hn:920004','hn:920001','hn:920003']);
+  assert.deepEqual(app.errors,[]);
+});

@@ -31023,6 +31023,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				}
 				rootKeys = rankedRoots.get(story.key);
 			}
+			if (best) rootKeys = await substantiveRootsFirst(thread, rootKeys);
 			return { discussionKey: story.key, rootKeys, story, thread, seenTime: seenTimes.get(story.key) || 0 };
 		}));
 		const entries = blendRoots(groups, options);
@@ -31037,6 +31038,19 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			ranks.set(bucket, rank + 1);
 			return { ...entry, sourceRank: rank };
 		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank), stories, threads);
+	}
+
+	async function substantiveRootsFirst(thread, keys) {
+		if (!thread?.getComment || keys.length < 2) return keys;
+		const head = keys.slice(0, 10);
+		const low = await Promise.all(head.map(async (key) => {
+			const comment = await thread.getComment(key);
+			if (!comment || comment.deleted) return false;
+			const html = String(comment.bodyHTML || "");
+			return html.replace(/<[^>]*>/g, "").trim().length < 80 && (comment.replyKeys?.length || 0) <= 1 && !/<a\s|https?:\/\//i.test(html);
+		}));
+		if (!low.some(Boolean)) return keys;
+		return [...head.filter((_key, index) => !low[index]), ...head.filter((_key, index) => low[index]), ...keys.slice(10)];
 	}
 
 	async function placeRelatedRoots(entries, stories, threads) {
