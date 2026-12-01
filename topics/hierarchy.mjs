@@ -6,9 +6,16 @@ export const EMBEDDING_BATCH_SIZE = 32;
 export const STORYLINE_JOIN = 0.8;
 export const THEME_JOIN = 0.65;
 export const HIERARCHY_STORIES_PER_RUN = 600;
+export const HIERARCHY_NAMES_PER_RUN = 12;
 export const RELIABLE_MIN_PAGES = 3;
 export const RELIABLE_MIN_DOMAINS = 3;
 const STORY_KINDS = new Set(["story", "coverage"]);
+const NAMING_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const NAMING_LABELS = 12;
+const NAMING_TIMEOUT_MS = 15_000;
+const NAMING_INSTRUCTION = "Name the shared subject of these headlines in two to four words, the way a news section " +
+  "would label it, for example \"Memory shortages\". Reply with the name only. Do not write a headline, a sentence, " +
+  "a date or a publisher's name.";
 const ROW_BATCH = 40;
 const ID_BATCH = 200;
 
@@ -104,6 +111,16 @@ export function nearestInterest(vector, centroids) {
 
 export function isReliable(pages) {
   return pages.length >= RELIABLE_MIN_PAGES && new Set(pages.map(({ domain }) => domain)).size >= RELIABLE_MIN_DOMAINS;
+}
+
+export function usableNodeName(text, memberLabels) {
+  if (typeof text !== "string") return null;
+  const name = text.trim().replace(/\.$/, "").trim();
+  const words = name.split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 5 || name.length > 40) return null;
+  if (/["“”:]/.test(name) || /\b(?:19|20)\d{2}\b/.test(name)) return null;
+  const lower = name.toLowerCase();
+  return memberLabels.some((label) => label.trim().toLowerCase() === lower) ? null : name;
 }
 
 function majorityInterest(interests, center, centroids) {
@@ -341,5 +358,52 @@ export async function updateHierarchy(env, index, now) {
   if (statements.length) await db.batch(statements);
   stats.created = [...nodes.values()].filter(({ created }) => created).length;
   stats.retired = retired.size;
+  stats.named = await nameNodes(env, index);
   return stats;
+}
+
+async function proposeName(ai, labels) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Naming timed out")), NAMING_TIMEOUT_MS); });
+    const result = await Promise.race([ai.run(NAMING_MODEL, {
+      messages: [{ role: "system", content: NAMING_INSTRUCTION }, { role: "user", content: labels.join("\n") }],
+      max_tokens: 16, temperature: 0.2,
+    }), timeout]);
+    return usableNodeName(result?.response, labels);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function nameNodes(env, index, limit = HIERARCHY_NAMES_PER_RUN) {
+  const db = env.TOPICS_DB;
+  const { results } = await db.prepare(`
+    SELECT n.id, json_group_array(p.story_id) AS stories
+    FROM topic_nodes AS n
+    JOIN topic_story_parents AS p ON p.storyline_id = n.id OR p.storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = n.id)
+    WHERE n.name IS NULL
+    GROUP BY n.id
+    ORDER BY COUNT(*) DESC, n.name_attempts, n.id
+    LIMIT ?
+  `).bind(limit).all();
+  if (!results.length) return 0;
+  const order = new Map([...indexStories(index).keys()].map((id, position) => [id, position]));
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  let named = 0;
+  for (const { id, stories } of results) {
+    const members = JSON.parse(stories).filter((story) => labels.has(story))
+      .sort((left, right) => (order.get(left) ?? Infinity) - (order.get(right) ?? Infinity))
+      .slice(0, NAMING_LABELS).map((story) => labels.get(story));
+    const name = members.length ? await proposeName(env.AI, members) : null;
+    if (name) {
+      await db.prepare("UPDATE topic_nodes SET name = ? WHERE id = ? AND name IS NULL").bind(name, id).run();
+      named++;
+    } else {
+      await db.prepare("UPDATE topic_nodes SET name_attempts = name_attempts + 1 WHERE id = ?").bind(id).run();
+    }
+  }
+  return named;
 }

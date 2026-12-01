@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, encodeVector, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, nearestNode,
-  updateHierarchy } from "../../topics/hierarchy.mjs";
+import { centroid, encodeVector, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest,
+  nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import worker from "../../topics/worker.mjs";
 
@@ -293,4 +293,70 @@ test("a hierarchy failure still publishes the index", async (t) => {
   assert.equal(index.topics.length, 1);
   assert.equal((await parents(db)).size, 0);
   assert.ok(warnings.mock.calls.some(({ arguments: [message] }) => message === "Topic hierarchy unavailable"));
+});
+
+function namingAI(answers) {
+  const embeddings = seedAI();
+  const prompts = [];
+  return {
+    prompts,
+    run: async (model, options) => {
+      if (!options.messages) return embeddings.run(model, options);
+      prompts.push(options.messages);
+      const answer = answers.shift();
+      if (answer instanceof Error) throw answer;
+      return { response: answer };
+    },
+  };
+}
+
+async function names(db) {
+  return (await db.prepare("SELECT id, level, name, name_attempts FROM topic_nodes ORDER BY id").all()).results;
+}
+
+test("usable node names are short labels, not headlines", () => {
+  assert.equal(usableNodeName("  Memory shortages. ", ["Samsung cuts GPU supply"]), "Memory shortages");
+  for (const text of ["Samsung cuts GPU supply as memory prices soar: report", "\"Memory\"", "“Memory”", "", "   ",
+    "Spain's 2026 election", "One two three four five six", "A name that runs well past the forty character limit"]) {
+    assert.equal(usableNodeName(text, []), null, text);
+  }
+  assert.equal(usableNodeName("story s1", ["Story S1"]), null);
+});
+
+test("a node is named once and kept", async (t) => {
+  const db = await database(t);
+  await embed(db, [S1, S2]);
+  const first = namingAI(["Memory shortages"]);
+  await updateHierarchy({ TOPICS_DB: db, AI: first }, publish([S2, S1]), NOW);
+  assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
+  assert.match(first.prompts[0][0].content, /^Name the shared subject of these headlines in two to four words/);
+  assert.match(first.prompts[0][1].content, /Story S1/);
+  const second = namingAI(["Chip supply"]);
+  await updateHierarchy({ TOPICS_DB: db, AI: second }, publish([S2, S1]), NOW + 1);
+  assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
+  assert.equal(second.prompts.length, 0);
+});
+
+test("a junk or failed name leaves the node unnamed", async (t) => {
+  const db = await database(t);
+  await embed(db, [S1, S2]);
+  const ai = namingAI(["Samsung cuts GPU supply as memory prices soar: report", "\"Memory\"", "", new Error("Model unavailable")]);
+  for (let run = 0; run < 4; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([S2, S1]), NOW + run);
+  assert.deepEqual((await names(db)).map(({ name, name_attempts }) => [name, name_attempts]), [[null, 4]]);
+  assert.equal(ai.prompts.length, 4);
+});
+
+test("naming is capped per run", async (t) => {
+  const db = await database(t);
+  const stories = Array.from({ length: 20 }, (_v, k) => [
+    story("N" + k + "a", 0, { extra: { 0: 0, [2 + 2 * k]: 1 } }),
+    story("N" + k + "b", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 0.3 } }),
+  ]).flat();
+  await embed(db, stories);
+  const ai = namingAI(Array.from({ length: 40 }, (_v, k) => "Subject " + "abcdefghijklmnopqrstuvwxyz"[k % 26]));
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
+  assert.equal((await names(db)).filter(({ level }) => level === "storyline").length, 20);
+  assert.equal(HIERARCHY_NAMES_PER_RUN, 12);
+  assert.equal(ai.prompts.length, 12);
+  assert.equal((await names(db)).filter(({ name }) => name).length, 12);
 });
