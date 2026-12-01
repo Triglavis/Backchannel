@@ -1,8 +1,34 @@
+import { fingerprint } from "./feeds.mjs";
+import { INTEREST_SEEDS_REVISION, INTERESTS } from "./interests.mjs";
+
+export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
+export const EMBEDDING_BATCH_SIZE = 32;
 export const STORYLINE_JOIN = 0.8;
 export const THEME_JOIN = 0.65;
 export const HIERARCHY_STORIES_PER_RUN = 600;
 export const RELIABLE_MIN_PAGES = 3;
 export const RELIABLE_MIN_DOMAINS = 3;
+const STORY_KINDS = new Set(["story", "coverage"]);
+const ROW_BATCH = 40;
+const ID_BATCH = 200;
+
+function batches(items, size) {
+  const result = [];
+  for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));
+  return result;
+}
+
+export function encodeVector(vector) {
+  const bytes = new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength);
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  return btoa(binary);
+}
+
+export function unpackVector(encoded) {
+  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+  return new Float32Array(bytes.buffer);
+}
 
 export function centroid(vectors) {
   if (!vectors.length) throw new Error("No vectors to average");
@@ -78,4 +104,242 @@ export function nearestInterest(vector, centroids) {
 
 export function isReliable(pages) {
   return pages.length >= RELIABLE_MIN_PAGES && new Set(pages.map(({ domain }) => domain)).size >= RELIABLE_MIN_DOMAINS;
+}
+
+function majorityInterest(interests, center, centroids) {
+  const counts = new Map();
+  for (const interest of interests) counts.set(interest, (counts.get(interest) || 0) + 1);
+  const most = Math.max(...counts.values());
+  const tied = new Map([...centroids].filter(([id]) => counts.get(id) === most));
+  return tied.size === 1 ? [...tied.keys()][0] : nearestInterest(center, tied);
+}
+
+async function interestCentroids(env) {
+  const db = env.TOPICS_DB;
+  const { results } = await db.prepare("SELECT interest, centroid FROM interest_centroids WHERE model = ? AND revision = ?")
+    .bind(EMBEDDING_MODEL, INTEREST_SEEDS_REVISION).all();
+  const stored = new Map(results.map(({ interest, centroid: encoded }) => [interest, unpackVector(encoded)]));
+  for (const { id, seeds } of INTERESTS) {
+    if (stored.has(id)) continue;
+    const vectors = [];
+    for (const batch of batches(seeds, EMBEDDING_BATCH_SIZE)) {
+      const { data } = await env.AI.run(EMBEDDING_MODEL, { text: batch });
+      if (!Array.isArray(data) || data.length !== batch.length) throw new Error("Unexpected embedding batch size");
+      vectors.push(...data.map((values) => Float32Array.from(values)));
+    }
+    stored.set(id, centroid(vectors));
+    await db.prepare("INSERT OR REPLACE INTO interest_centroids (interest, model, revision, centroid) VALUES (?, ?, ?, ?)")
+      .bind(id, EMBEDDING_MODEL, INTEREST_SEEDS_REVISION, encodeVector(stored.get(id))).run();
+  }
+  return new Map(INTERESTS.map(({ id }) => [id, stored.get(id)]));
+}
+
+function indexStories(index) {
+  const wanted = new Set(index.topics.filter(({ kind }) => STORY_KINDS.has(kind)).map(({ id }) => id));
+  const stories = new Map();
+  for (const { key, topicIds = [] } of index.pages) {
+    for (const id of topicIds) {
+      if (!wanted.has(id)) continue;
+      if (!stories.has(id)) stories.set(id, []);
+      stories.get(id).push(key);
+    }
+  }
+  return stories;
+}
+
+async function loadCentroids(db, rows, ids) {
+  const missing = new Map(ids.filter((id) => !rows.get(id).centroid).map((id) => [rows.get(id).stored, id]));
+  for (const batch of batches([...missing.keys()], ID_BATCH)) {
+    const { results } = await db.prepare("SELECT story_id, centroid FROM topic_story_parents WHERE story_id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(batch)).all();
+    for (const { story_id, centroid: encoded } of results) rows.get(missing.get(story_id)).centroid = unpackVector(encoded);
+  }
+}
+
+async function storyVectors(db, chosen, ids) {
+  const vectors = new Map();
+  const pages = [...new Set(chosen.flatMap(([, keys]) => keys.map((key) => ids.get(key))))];
+  for (const batch of batches(pages, ID_BATCH)) {
+    const { results } = await db.prepare("SELECT page_id, vector FROM embeddings WHERE model = ? AND page_id IN (SELECT value FROM json_each(?)) " +
+      "ORDER BY page_id, revision").bind(EMBEDDING_MODEL, JSON.stringify(batch)).all();
+    for (const { page_id, vector } of results) {
+      if (!vectors.has(page_id)) vectors.set(page_id, []);
+      vectors.get(page_id).push(unpackVector(vector));
+    }
+  }
+  return new Map(chosen.map(([id, keys]) => [id, centroid(keys.flatMap((key) => vectors.get(ids.get(key)) || []))]));
+}
+
+function groupBy(entries, key) {
+  const groups = new Map();
+  for (const [id, value] of entries) {
+    const group = key(value);
+    if (!group) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(id);
+  }
+  return groups;
+}
+
+export async function updateHierarchy(env, index, now) {
+  const db = env.TOPICS_DB;
+  const stats = { assigned: 0, created: 0, retired: 0, backlog: 0 };
+  if (!index) return stats;
+  const interests = await interestCentroids(env);
+  const stories = indexStories(index);
+  const redirects = index.redirects || {};
+  const rows = new Map((await db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all()).results
+    .map((row) => [row.story_id, { stored: row.story_id, storyline: row.storyline_id, interest: row.interest, centroid: null }]));
+  const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, centroid FROM topic_nodes").all()).results
+    .map((node) => [node.id, { id: node.id, level: node.level, parent: node.parent_id, interest: node.interest, centroid: unpackVector(node.centroid) }]));
+  const removed = new Set();
+  const renamed = [];
+  const changed = new Set();
+  const touched = new Set();
+
+  for (const [id, row] of [...rows]) {
+    const target = Object.hasOwn(redirects, id) && stories.has(redirects[id]) ? redirects[id] : null;
+    if (!target && stories.has(id)) continue;
+    rows.delete(id);
+    if (target && !rows.has(target)) {
+      rows.set(target, row);
+      renamed.push({ from: id, to: target });
+      continue;
+    }
+    removed.add(id);
+    if (row.storyline) touched.add(row.storyline);
+  }
+
+  const candidates = [...stories].filter(([id]) => !rows.has(id));
+  const keys = [...new Set(candidates.flatMap(([, pageKeys]) => pageKeys))];
+  const ids = new Map(await Promise.all(keys.map(async (key) => [key, await fingerprint(key)])));
+  const embedded = new Set();
+  for (const batch of batches([...new Set(ids.values())], ID_BATCH)) {
+    const { results } = await db.prepare("SELECT DISTINCT page_id FROM embeddings WHERE model = ? AND page_id IN (SELECT value FROM json_each(?))")
+      .bind(EMBEDDING_MODEL, JSON.stringify(batch)).all();
+    for (const { page_id } of results) embedded.add(page_id);
+  }
+  const eligible = candidates
+    .map(([id, pageKeys]) => [id, pageKeys.filter((key) => embedded.has(ids.get(key)))])
+    .filter(([, pageKeys]) => pageKeys.length);
+  const chosen = eligible.slice(0, HIERARCHY_STORIES_PER_RUN);
+  stats.assigned = chosen.length;
+  stats.backlog = eligible.length - chosen.length;
+
+  const storylines = [...nodes.values()].filter(({ level }) => level === "storyline");
+  const rest = [];
+  for (const [id, center] of await storyVectors(db, chosen, ids)) {
+    const row = { stored: null, storyline: nearestNode(center, storylines, STORYLINE_JOIN), interest: nearestInterest(center, interests), centroid: center };
+    rows.set(id, row);
+    changed.add(id);
+    if (row.storyline) touched.add(row.storyline);
+    else rest.push({ id, vector: center });
+  }
+  if (rest.length) {
+    const alone = [...rows].filter(([id, row]) => !row.storyline && !changed.has(id)).map(([id]) => id);
+    await loadCentroids(db, rows, alone);
+    const pool = [...rest, ...alone.map((id) => ({ id, vector: rows.get(id).centroid }))
+      .filter(({ vector }) => rest.some((story) => cosine(story.vector, vector) >= STORYLINE_JOIN))];
+    for (const cluster of linkClusters(pool, STORYLINE_JOIN)) {
+      if (cluster.length < 2) continue;
+      const id = "storyline:" + crypto.randomUUID();
+      nodes.set(id, { id, level: "storyline", parent: null, created: true });
+      for (const member of cluster) {
+        rows.get(member).storyline = id;
+        changed.add(member);
+      }
+      touched.add(id);
+    }
+  }
+
+  const retired = new Set();
+  const touchedThemes = new Set();
+  const members = groupBy(rows, (row) => row.storyline);
+  await loadCentroids(db, rows, [...touched].flatMap((id) => members.get(id) || []));
+  for (const id of touched) {
+    const node = nodes.get(id);
+    if (!node) continue;
+    if (node.parent) touchedThemes.add(node.parent);
+    const list = members.get(id) || [];
+    if (!list.length) {
+      nodes.delete(id);
+      retired.add(id);
+      continue;
+    }
+    node.centroid = centroid(list.map((story) => rows.get(story).centroid));
+    node.interest = majorityInterest(list.map((story) => rows.get(story).interest), node.centroid, interests);
+    node.changed = true;
+  }
+
+  const themes = [...nodes.values()].filter(({ level }) => level === "theme");
+  const orphans = [];
+  for (const node of nodes.values()) {
+    if (node.level !== "storyline" || node.parent) continue;
+    const parent = nearestNode(node.centroid, themes, THEME_JOIN);
+    if (!parent) {
+      orphans.push({ id: node.id, vector: node.centroid });
+      continue;
+    }
+    node.parent = parent;
+    node.changed = true;
+    touchedThemes.add(parent);
+  }
+  for (const cluster of linkClusters(orphans, THEME_JOIN)) {
+    if (cluster.length < 2) continue;
+    const id = "theme:" + crypto.randomUUID();
+    nodes.set(id, { id, level: "theme", parent: null, created: true });
+    for (const member of cluster) {
+      nodes.get(member).parent = id;
+      nodes.get(member).changed = true;
+    }
+    touchedThemes.add(id);
+  }
+  const children = groupBy([...nodes].filter(([, node]) => node.level === "storyline"), (node) => node.parent);
+  for (const id of touchedThemes) {
+    const theme = nodes.get(id);
+    if (!theme) continue;
+    const list = children.get(id) || [];
+    if (!list.length) {
+      nodes.delete(id);
+      retired.add(id);
+      continue;
+    }
+    theme.centroid = centroid(list.map((child) => nodes.get(child).centroid));
+    theme.interest = majorityInterest(list.map((child) => nodes.get(child).interest), theme.centroid, interests);
+    theme.changed = true;
+  }
+
+  const statements = [];
+  if (removed.size) {
+    statements.push(db.prepare("DELETE FROM topic_story_parents WHERE story_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...removed])));
+  }
+  for (const batch of batches(renamed, ID_BATCH)) {
+    statements.push(db.prepare("UPDATE topic_story_parents SET story_id = (SELECT value->>'to' FROM json_each(?1) WHERE value->>'from' = " +
+      "topic_story_parents.story_id) WHERE story_id IN (SELECT value->>'from' FROM json_each(?1))").bind(JSON.stringify(batch)));
+  }
+  const storyWrites = [...changed].map((id) => {
+    const row = rows.get(id);
+    return { story: id, storyline: row.storyline, interest: row.interest, centroid: encodeVector(row.centroid) };
+  });
+  for (const batch of batches(storyWrites, ROW_BATCH)) {
+    statements.push(db.prepare("INSERT INTO topic_story_parents (story_id, storyline_id, interest, centroid, updated_at) " +
+      "SELECT value->>'story', value->>'storyline', value->>'interest', value->>'centroid', ? FROM json_each(?) WHERE true " +
+      "ON CONFLICT(story_id) DO UPDATE SET storyline_id = excluded.storyline_id, interest = excluded.interest, " +
+      "centroid = excluded.centroid, updated_at = excluded.updated_at").bind(now, JSON.stringify(batch)));
+  }
+  if (retired.size) {
+    statements.push(db.prepare("DELETE FROM topic_nodes WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
+  }
+  const nodeWrites = [...nodes.values()].filter(({ changed: dirty }) => dirty).map(({ id, level, parent, interest, centroid: center }) =>
+    ({ id, level, parent, interest, centroid: encodeVector(center) }));
+  for (const batch of batches(nodeWrites, ROW_BATCH)) {
+    statements.push(db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, centroid, created_at, updated_at) " +
+      "SELECT value->>'id', value->>'level', value->>'parent', value->>'interest', value->>'centroid', ?1, ?1 FROM json_each(?2) WHERE true " +
+      "ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id, interest = excluded.interest, centroid = excluded.centroid, " +
+      "updated_at = excluded.updated_at").bind(now, JSON.stringify(batch)));
+  }
+  if (statements.length) await db.batch(statements);
+  stats.created = [...nodes.values()].filter(({ created }) => created).length;
+  stats.retired = retired.size;
+  return stats;
 }

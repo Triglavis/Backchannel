@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
-import { centroid, isReliable, linkClusters, nearestInterest, nearestNode } from "../../topics/hierarchy.mjs";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { centroid, encodeVector, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, nearestNode,
+  updateHierarchy } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
+import worker from "../../topics/worker.mjs";
+
+const MODEL = "@cf/baai/bge-small-en-v1.5";
+const NOW = Date.parse("2026-12-01T00:17:00.000Z");
+const REFRESH_TOKEN = "hierarchy-refresh-token";
+const migrations = new URL("../../topics/migrations/", import.meta.url);
 
 function unit(degrees) {
   const radians = degrees * Math.PI / 180;
@@ -40,4 +49,248 @@ test("interests match the userscript's topics in order", async () => {
   const ids = [...script.match(/const TOPICS = \[([\s\S]*?)\];/)[1].matchAll(/id: "([a-z]+)"/g)].map((m) => m[1]);
   assert.deepEqual(INTERESTS.map(({ id }) => id), ids);
   assert.ok(INTERESTS.every(({ seeds }) => seeds.length === 40 && new Set(seeds).size === 40));
+});
+
+async function database(t) {
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    script: "export default { fetch: () => new Response() };",
+    d1Databases: { TOPICS_DB: "hierarchy-test" },
+  }));
+  t.after(() => runtime.dispose());
+  const db = await runtime.getD1Database("TOPICS_DB");
+  for (const file of (await readdir(migrations)).sort()) {
+    await db.exec((await readFile(new URL(file, migrations), "utf8")).replaceAll("\n", " "));
+  }
+  return db;
+}
+
+function vector(degrees, extra = {}) {
+  const values = new Float32Array(384);
+  values[0] = Math.cos(degrees * Math.PI / 180);
+  values[1] = Math.sin(degrees * Math.PI / 180);
+  for (const [dimension, value] of Object.entries(extra)) values[dimension] = value;
+  return centroid([values]);
+}
+
+function seedAI({ fail = false } = {}) {
+  const calls = [];
+  return {
+    calls,
+    run: async (_model, { text }) => {
+      calls.push(text);
+      if (fail) throw new Error("Embedding service unavailable");
+      return { data: text.map((input) => {
+        const values = Array(384).fill(0);
+        values[300 + Math.max(0, INTERESTS.findIndex(({ seeds }) => seeds.includes(input)))] = 1;
+        return values;
+      }) };
+    },
+  };
+}
+
+const pageId = (key) => createHash("sha256").update(key, "utf8").digest().subarray(0, 16).toString("hex");
+
+function story(id, angle, { pages = 1, extra, domain } = {}) {
+  return {
+    id: "story:" + id, label: "Story " + id,
+    pages: Array.from({ length: pages }, (_v, n) => ({
+      key: (domain || id.toLowerCase() + n) + ".example/" + id + "/" + n, vector: vector(angle, extra),
+    })),
+  };
+}
+
+async function embed(db, stories) {
+  const rows = stories.flatMap(({ label, pages }) => pages.map(({ key, vector: values }) => ({
+    id: pageId(key), url: "https://" + key, title: label, domain: key.split("/")[0], vector: encodeVector(values),
+  })));
+  for (let start = 0; start < rows.length; start += 40) {
+    const batch = JSON.stringify(rows.slice(start, start + 40));
+    await db.batch([
+      db.prepare("INSERT OR IGNORE INTO pages (id, url, title, domain, description) " +
+        "SELECT value->>'id', value->>'url', value->>'title', value->>'domain', '' FROM json_each(?)").bind(batch),
+      db.prepare("INSERT OR IGNORE INTO embeddings (page_id, model, revision, vector) " +
+        "SELECT value->>'id', ?, 'r1', value->>'vector' FROM json_each(?)").bind(MODEL, batch),
+    ]);
+  }
+}
+
+function publish(stories, redirects) {
+  return {
+    version: 1, generatedAt: new Date(NOW).toISOString(),
+    topics: stories.map(({ id, label }) => ({ id, label, kind: "story" })),
+    pages: stories.flatMap(({ id, pages }) => pages.map(({ key }) => ({ key, topicIds: [id] }))),
+    ...(redirects ? { redirects } : {}),
+  };
+}
+
+async function parents(db) {
+  const { results } = await db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents ORDER BY story_id").all();
+  return new Map(results.map((row) => [row.story_id, row]));
+}
+
+async function nodes(db) {
+  return (await db.prepare("SELECT id, level, parent_id, interest FROM topic_nodes ORDER BY id").all()).results;
+}
+
+const S1 = story("S1", 0);
+const S2 = story("S2", 18);
+const S3 = story("S3", 9);
+const S4 = story("S4", 84, { extra: { 305: 1 } });
+const S5 = story("S5", 40);
+const S6 = story("S6", 58);
+
+test("stories about one subject share a storyline", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  await embed(db, [S1, S2, S3]);
+  await updateHierarchy(env, publish([S2, S1]), NOW);
+  const first = await parents(db);
+  const storyline = first.get(S1.id).storyline_id;
+  assert.ok(storyline?.startsWith("storyline:"));
+  assert.equal(first.get(S2.id).storyline_id, storyline);
+
+  await updateHierarchy(env, publish([S3, S2, S1]), NOW + 1);
+  const second = await parents(db);
+  assert.deepEqual([S1, S2, S3].map(({ id }) => second.get(id).storyline_id), [storyline, storyline, storyline]);
+  assert.deepEqual((await nodes(db)).filter(({ level }) => level === "storyline").map(({ id }) => id), [storyline]);
+});
+
+test("a story that arrived alone joins a later story about the same subject", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  await embed(db, [S1, S2]);
+  await updateHierarchy(env, publish([S1]), NOW);
+  assert.equal((await parents(db)).get(S1.id).storyline_id, null);
+  await updateHierarchy(env, publish([S2, S1]), NOW + 1);
+  const rows = await parents(db);
+  assert.ok(rows.get(S1.id).storyline_id);
+  assert.equal(rows.get(S2.id).storyline_id, rows.get(S1.id).storyline_id);
+});
+
+test("an unrelated story stays alone", async (t) => {
+  const db = await database(t);
+  await embed(db, [S1, S2, S4]);
+  await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([S4, S2, S1]), NOW);
+  const rows = await parents(db);
+  const row = rows.get(S4.id);
+  assert.equal(row.storyline_id, null);
+  assert.equal(row.interest, "sports");
+  assert.ok(INTERESTS.some(({ id }) => id === rows.get(S1.id).interest));
+});
+
+test("related storylines share a theme", async (t) => {
+  const db = await database(t);
+  await embed(db, [S1, S2, S5, S6]);
+  await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([S6, S5, S2, S1]), NOW);
+  const rows = await parents(db);
+  assert.notEqual(rows.get(S1.id).storyline_id, rows.get(S5.id).storyline_id);
+  const all = await nodes(db);
+  const storylines = all.filter(({ level }) => level === "storyline");
+  const themes = all.filter(({ level }) => level === "theme");
+  assert.equal(storylines.length, 2);
+  assert.equal(themes.length, 1);
+  assert.ok(storylines.every(({ parent_id }) => parent_id === themes[0].id));
+});
+
+test("a redirected story keeps its storyline", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  await embed(db, [S1, S2]);
+  await updateHierarchy(env, publish([S2, S1]), NOW);
+  const storyline = (await parents(db)).get(S1.id).storyline_id;
+  const renamed = { ...S1, id: "story:S1-merged" };
+  await updateHierarchy(env, publish([S2, renamed], { [S1.id]: renamed.id }), NOW + 1);
+  const rows = await parents(db);
+  assert.deepEqual([...rows.keys()], [renamed.id, S2.id]);
+  assert.equal(rows.get(renamed.id).storyline_id, storyline);
+});
+
+test("a storyline with no stories in the index is retired", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  await embed(db, [S1, S2, S4, S5, S6]);
+  await updateHierarchy(env, publish([S6, S5, S2, S1]), NOW);
+  assert.equal((await nodes(db)).length, 3);
+  const result = await updateHierarchy(env, publish([S4]), NOW + 1);
+  assert.deepEqual(await nodes(db), []);
+  assert.deepEqual([...(await parents(db)).keys()], [S4.id]);
+  assert.equal(result.retired, 3);
+});
+
+test("the backlog is bounded", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  const stories = Array.from({ length: 700 }, (_v, i) => story("B" + i, 0, { extra: { 0: 0, 1: 0, [2 + (i % 280)]: 1 } }));
+  await embed(db, stories);
+  const first = await updateHierarchy(env, publish(stories), NOW);
+  assert.equal(HIERARCHY_STORIES_PER_RUN, 600);
+  assert.equal((await parents(db)).size, 600);
+  assert.equal(first.backlog, 100);
+  assert.ok((await parents(db)).has(stories[0].id));
+  const second = await updateHierarchy(env, publish(stories), NOW + 1);
+  assert.equal((await parents(db)).size, 700);
+  assert.equal(second.backlog, 0);
+});
+
+test("interest centroids are embedded once per seed revision", async (t) => {
+  const db = await database(t);
+  const ai = seedAI();
+  await embed(db, [S1]);
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([S1]), NOW);
+  const embedded = ai.calls.flat().length;
+  assert.equal(embedded, INTERESTS.length * 40);
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([S1]), NOW + 1);
+  assert.equal(ai.calls.flat().length, embedded);
+});
+
+function refreshService(t, ai) {
+  return database(t).then((db) => {
+    const env = { TOPICS_DB: db, REFRESH_TOKEN, AI: ai };
+    const request = (path = "/api/topics", init) => worker.fetch(new Request("https://topics.test" + path, init), env);
+    const refresh = () => request("/internal/refresh", { method: "POST", headers: { Authorization: "Bearer " + REFRESH_TOKEN } });
+    return { db, request, refresh };
+  });
+}
+
+function mockOneStory(t) {
+  const created = new Date(NOW).toISOString();
+  t.mock.method(Date, "now", () => NOW);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const host = new URL(url).hostname;
+    if (host === "hn.algolia.com") return Response.json({ hits: [{ objectID: "1", title: "Harbor council restores the seawall",
+      url: "https://paper.example/seawall", created_at: created, num_comments: 4 }] });
+    if (host === "lobste.rs") return Response.json([]);
+    if (host === "lemmy.world") return Response.json({ posts: [] });
+    if (host === "public.api.bsky.app") return Response.json({ feed: [] });
+    return new Response(null, { status: 503 });
+  });
+}
+
+function pageAI({ failSeeds = false } = {}) {
+  const seeds = new Set(INTERESTS.flatMap(({ seeds: list }) => list));
+  return { run: async (_model, { text }) => {
+    if (failSeeds && text.some((input) => seeds.has(input))) throw new Error("Embedding service unavailable");
+    return { data: text.map(() => [1, ...Array(383).fill(0)]) };
+  } };
+}
+
+test("a refresh places its published stories", async (t) => {
+  mockOneStory(t);
+  const { db, refresh, request } = await refreshService(t, pageAI());
+  assert.equal((await refresh()).status, 200);
+  const index = await (await request()).json();
+  assert.deepEqual([...(await parents(db)).keys()], index.topics.map(({ id }) => id));
+});
+
+test("a hierarchy failure still publishes the index", async (t) => {
+  mockOneStory(t);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const { db, refresh, request } = await refreshService(t, pageAI({ failSeeds: true }));
+  const result = await (await refresh()).json();
+  const index = await (await request()).json();
+  assert.equal(index.generatedAt, result.generatedAt);
+  assert.equal(index.topics.length, 1);
+  assert.equal((await parents(db)).size, 0);
+  assert.ok(warnings.mock.calls.some(({ arguments: [message] }) => message === "Topic hierarchy unavailable"));
 });

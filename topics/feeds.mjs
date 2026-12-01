@@ -115,6 +115,13 @@ function webURL(value) {
   return null;
 }
 
+const utf8 = new TextEncoder();
+
+export async function fingerprint(value) {
+  const bytes = await crypto.subtle.digest("SHA-256", utf8.encode(value));
+  return Array.from(new Uint8Array(bytes).subarray(0, 16), (part) => part.toString(16).padStart(2, "0")).join("");
+}
+
 export function canonicalURL(value) {
   const url = webURL(value);
   if (!url) return null;

@@ -1,4 +1,4 @@
-import { canonicalURL, fetchFeeds, topicPageEvidence, usableTopicTitle } from "./feeds.mjs";
+import { canonicalURL, fetchFeeds, fingerprint, topicPageEvidence, usableTopicTitle } from "./feeds.mjs";
 import { groupPages } from "./grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys, RETENTION_MS } from "./index.mjs";
 import { addTopicArtwork } from "./artwork.mjs";
@@ -7,8 +7,8 @@ import { ARTICLE_PIPELINE_VERSION, MAX_ARTICLE_SOURCES, articleDiscussionKey, ar
 import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
+import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
 
-const MODEL = "@cf/baai/bge-small-en-v1.5";
 const DAYS = 7;
 const WINDOW_LIMIT = 240;
 const GENERAL_WINDOW_LIMIT = WINDOW_LIMIT / 2;
@@ -29,7 +29,6 @@ const ARTICLE_HEADERS = {
   "Content-Type": "application/json; charset=utf-8", "X-Content-Type-Options": "nosniff",
 };
 const MAX_NEW_EMBEDDINGS = 200;
-const EMBEDDING_BATCH_SIZE = 32;
 const DIMENSIONS = 384;
 const LEASE_MS = 300_000;
 const SOURCES_UNAVAILABLE = "sources-unavailable";
@@ -52,11 +51,6 @@ function batches(items, size) {
   const result = [];
   for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));
   return result;
-}
-
-async function fingerprint(value) {
-  const bytes = await crypto.subtle.digest("SHA-256", utf8.encode(value));
-  return Array.from(new Uint8Array(bytes).subarray(0, 16), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
 function iso(value) {
@@ -159,12 +153,7 @@ function packVector(values) {
   const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
   if (!Number.isFinite(magnitude) || magnitude === 0) throw new Error("Invalid embedding values");
   const vector = Float32Array.from(values, (value) => value / magnitude);
-  return { vector, packed: btoa(String.fromCharCode(...new Uint8Array(vector.buffer))) };
-}
-
-function unpackVector(encoded) {
-  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
-  return new Float32Array(bytes.buffer);
+  return { vector, packed: encodeVector(vector) };
 }
 
 async function embedPages(env, pages) {
@@ -313,6 +302,12 @@ async function refresh(env) {
       console.warn("Topic artwork unavailable", error.message);
     }
     await publishIndexes(env, snapshot, owner, observations, pages);
+    let hierarchy = null;
+    try {
+      hierarchy = await updateHierarchy(env, await readPublishedTopics(db), now);
+    } catch (error) {
+      console.warn("Topic hierarchy unavailable", error.message);
+    }
     try {
       await db.batch([
         db.prepare("DELETE FROM topic_articles WHERE expires_at <= ?").bind(now),
@@ -322,7 +317,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
