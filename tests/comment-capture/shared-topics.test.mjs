@@ -1306,16 +1306,27 @@ for (const surface of ["phone", "Sidebar"]) {
 			const list = page.locator(phone ? "#app-list-body" : "#browse-list");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const filters = page.locator(phone ? "#app-list-tags" : "#browse-home-filters");
-			const attr = phone ? "data-app-view" : "data-browse-view";
+			const filters = page.locator(phone ? "#app-row-menu" : "#browse-home-filters");
+			const attr = "data-browse-view";
+			const menuItem = (name) => page.locator("#app-row-menu").getByRole("menuitemradio", { name, exact: true });
+			const pick = async (name, view) => {
+				if (!phone) return filters.locator(`[${attr}="${view}"]`).click();
+				await page.locator("#app-rail-interests").click();
+				await menuItem(name).click();
+			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			const top = filters.getByRole("button", { name: "Headlines", exact: true });
-			await top.waitFor();
-			assert.equal(await filters.locator(`[${attr}]`).first().getAttribute(attr), "top-stories");
 			if (phone) {
+				await page.locator("#app-rail-interests").click();
+				await menuItem("Headlines").waitFor();
+				const names = await page.locator("#app-row-menu").getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")));
+				assert.equal(names[0], "Headlines");
 				assert.equal(await rail(page, "top-stories").isVisible(), false);
+				await page.keyboard.press("Escape");
 			} else {
+				const top = filters.getByRole("button", { name: "Headlines", exact: true });
+				await top.waitFor();
+				assert.equal(await filters.locator(`[${attr}]`).first().getAttribute(attr), "top-stories");
 				const frontPages = filters.getByRole("group", { name: "Front Pages", exact: true });
 				assert.equal(await frontPages.getByRole("button", { name: "Headlines", exact: true }).count(), 1);
 				assert.equal(await frontPages.getByRole("button", { name: "Hacker News", exact: true }).count(), 1);
@@ -1323,13 +1334,19 @@ for (const surface of ["phone", "Sidebar"]) {
 				assert(positions.every((top) => Math.abs(top - positions[0]) < 1), "all filters share the same row");
 				assert.equal(await filters.getByRole("heading", { name: "Front Pages", exact: true }).count(), 0);
 			}
-			await filters.locator(`[${attr}="topic:technology"]`).click();
+			await pick("Technology", "topic:technology");
 			await generalLink.waitFor({ state: "hidden" });
 			await interestLink.waitFor();
-			await top.click();
+			await pick("Headlines", "top-stories");
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
-			assert.equal(await top.getAttribute("aria-pressed"), "true");
+			if (phone) {
+				await page.locator("#app-rail-interests").click();
+				assert.equal(await menuItem("Headlines").getAttribute("aria-checked"), "true");
+				await page.keyboard.press("Escape");
+			} else {
+				assert.equal(await filters.getByRole("button", { name: "Headlines", exact: true }).getAttribute("aria-pressed"), "true");
+			}
 			assert.equal(app.store.get("HNewhere:settings").frontPageMode, "topics");
 			assert.equal(app.store.get("HNewhere:settings").frontPageIncludeTopLinks, true);
 			assert.deepEqual(app.errors, []);
@@ -2575,11 +2592,14 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		await showAllFrontPages(page);
-		const filters = page.locator("#app-list-tags");
-		await filters.locator('[data-app-view="source:lemmy"]').tap();
+		const pick = async (name) => {
+			await page.locator("#app-rail-interests").tap();
+			await page.locator("#app-row-menu").getByRole("menuitemradio", { name }).tap();
+		};
+		await pick("Lemmy");
 		const list = page.locator("#app-list-body");
 		await list.locator(".browse-empty").waitFor();
-		await filters.locator('[data-app-view="source:hn"]').tap();
+		await pick(/Hacker.News/);
 		await list.getByRole("link", { name: guide.title }).waitFor();
 		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
 		await list.getByRole("link", { name: guide.title, exact: true }).tap();

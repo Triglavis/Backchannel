@@ -26,7 +26,13 @@ test('dragging sources across topics persists order without opening a different 
     await app.page.mouse.up();
     assert.deepEqual(await order(app),['source:lemmy','topic:technology','source:hn']);
     assert.equal(await app.page.locator('#app-rail-sources .rail-button').first().getAttribute('data-app-view'),'top-stories');
-    assert.deepEqual(await app.page.locator('#app-list-tags [data-app-view]').evaluateAll(nodes=>nodes.map(n=>n.dataset.appView)),['top-stories',...await order(app)],'mobile filter chips keep Headlines first and share the reordered rail order');
+    const railLabels=await app.page.locator('#app-rail-sources .rail-button').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('aria-label')));
+    const viewport=app.page.viewportSize();
+    await app.page.setViewportSize({width:390,height:844});
+    await app.page.locator('#app-rail-interests').click();
+    assert.deepEqual(await app.page.locator('#app-row-menu').getByRole('menuitemradio').evaluateAll(items=>items.map(item=>item.getAttribute('aria-label'))),railLabels,'the phone Interests menu keeps Headlines first and shares the reordered rail order');
+    await app.page.keyboard.press('Escape');
+    await app.page.setViewportSize(viewport);
     assert(await waitFor(()=>app.store.get('HNewhere:app_rail_order')?.[0]==='source:lemmy',3000),'order is saved');
     assert.equal(await app.page.locator('#app-rail [data-app-view="all"]').getAttribute('aria-pressed'),'true','dropping does not navigate');
     assert.deepEqual(await app.page.locator('#app-rail > .rail-button').evaluateAll(nodes=>nodes.map(n=>n.id||n.dataset.appView)),fixed,'fixed navigation stays in place');

@@ -656,8 +656,11 @@ for (const phone of [false, true]) {
 		t.after(() => app.browser.close());
 		const { page } = app;
 		await page.goto(base);
-		const filter = page.locator((phone ? "#app-list-tags" : "#app-rail") + ' [data-app-view="topic:technology"]');
-		await filter.click();
+		const filter = page.locator(phone ? "#app-rail-interests" : '#app-rail [data-app-view="topic:technology"]');
+		if (phone) {
+			await filter.click();
+			await page.locator("#app-row-menu").getByRole("menuitemradio", { name: "Technology" }).click();
+		} else await filter.click();
 		const target = page.locator('[data-shared-topic="' + moreTopics[12].id + '"]');
 		await target.scrollIntoViewIfNeeded();
 		const offset = () => target.evaluate((node, phone) => phone ? window.scrollY : node.closest("#app-list-body").scrollTop, phone);
@@ -1258,3 +1261,52 @@ test("a stored placement file from before event discussions is downloaded again"
 	assert.deepEqual(app.errors, []);
 });
 
+
+test("the phone rail offers Interests after Collection and no pills row", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	const interests = page.locator("#app-rail-interests");
+	await interests.waitFor();
+	assert.equal(await interests.getAttribute("aria-label"), "Interests");
+	const order = await page.locator("#app-rail").evaluate((rail) => [...rail.querySelectorAll("#app-rail-search, [data-app-view], #app-rail-interests, #settings-toggle")]
+		.filter((node) => node.getClientRects().length).sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)
+		.map((node) => node.dataset.appView || node.id));
+	assert.deepEqual(order.slice(-2), ["app-rail-interests", "settings-toggle"], order.join(" "));
+	assert(order.indexOf("all") < order.indexOf("app-rail-interests"));
+	assert.equal(await page.locator("#app-list-tags").isVisible(), false);
+	assert.deepEqual(app.errors, []);
+});
+
+test("choosing from the phone Interests menu switches the view and marks Interests current", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator("#app-rail-interests").click();
+	const menu = page.locator("#app-row-menu");
+	await menu.getByRole("menuitemradio", { name: "Technology" }).waitFor();
+	assert.deepEqual(await menu.getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label").replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
+	await menu.getByRole("menuitemradio", { name: "Technology" }).click();
+	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
+	await menu.waitFor({ state: "hidden" });
+	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
+	await page.locator("#app-rail-interests").click();
+	assert.equal(await menu.getByRole("menuitemradio", { name: "Technology" }).getAttribute("aria-checked"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("desktop Reader keeps its rail filters and shows no Interests item", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await page.locator('#app-rail [data-app-view="topic:technology"]').waitFor();
+	assert.equal(await page.locator("#app-rail-interests").isVisible(), false);
+	assert.deepEqual(app.errors, []);
+});

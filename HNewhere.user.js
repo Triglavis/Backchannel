@@ -40829,6 +40829,30 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	--rail-knock:var(--rail-bg);
 }
 
+#app-rail #app-rail-interests {
+	display:none;
+}
+
+#app-row-menu[data-interests] {
+	max-height:min(60dvh, 420px) !important;
+}
+
+.app-menu-icon {
+	--rail-glyph:currentColor;
+	--rail-knock:var(--surface, #fff);
+	display:inline-flex;
+	align-items:center;
+	justify-content:center;
+	width:16px;
+	margin-right:7px;
+	vertical-align:-3px;
+}
+
+.app-menu-icon svg {
+	width:15px;
+	height:15px;
+}
+
 #app-rail .rail-button.rail-empty {
 	display:none;
 }
@@ -43243,6 +43267,10 @@ header .item-action-link {
 		background:var(--hover-tint);
 	}
 
+	#app-rail #app-rail-interests:not([hidden]) {
+		display:flex;
+	}
+
 	#app-rail #app-rail-search {
 		display:none;
 	}
@@ -43802,6 +43830,8 @@ header .item-action-link {
 
 	const APP_ICON = (paths) =>
 		`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${paths}</svg>`;
+
+	const APP_INTERESTS_ICON = APP_ICON('<path fill="currentColor" d="M8.4 1.3a3.4 3.4 0 0 1 3.1 2 2.9 2.9 0 0 1 2.9 4 2.7 2.7 0 0 1-1.8 4.6H5.4A2.7 2.7 0 0 1 3.6 7a3 3 0 0 1 2-4.6 3.4 3.4 0 0 1 2.8-1.1z"/><circle cx="3.6" cy="13.4" r="1.15" fill="currentColor"/><circle cx="1.8" cy="15" r=".7" fill="currentColor"/>');
 
 	const APP_HEADLINES = {
 		view: "top-stories",
@@ -46416,6 +46446,7 @@ ${readerMenuHTML()}
 <div class="rail-rule" aria-hidden="true"></div>
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
 ${APP_VIEWS.map((view) => appRailButtonHTML(view.id, view.label, view.icon, { disabled: true })).join("\n")}
+<button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
 <div id="app-rail-rule" class="rail-rule" aria-hidden="true"></div>
 <div id="app-rail-sources"></div>
 <div class="rail-spacer"></div>
@@ -46635,6 +46666,10 @@ ${readingListShareHTML()}
 		const allLinksTab = shadow.getElementById("app-all-links-tab");
 		const topicsTab = shadow.getElementById("app-topics-tab");
 		allLinksTab.onclick = () => setAppTopicsMode(false);
+		shadow.getElementById("app-rail-interests").onclick = (event) => {
+			event.stopPropagation();
+			openAppInterestsMenu(event.currentTarget);
+		};
 		topicsTab.onclick = () => setAppTopicsMode(true);
 		shadow.getElementById("app-list-view").addEventListener("keydown", (event) => {
 			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -47929,12 +47964,9 @@ ${readingListShareHTML()}
 		if (state.hasHeadlines) filters.unshift(APP_HEADLINES);
 		holder._cancelReorder?.();
 
-		state.ui.shadow.querySelector("#app-list-tags").innerHTML = filters
-			.map(
-				(filter) =>
-					`<button type="button" class="front-page-topic" data-app-view="${escapeHTML(filter.view)}" aria-pressed="false">${filter.mark}<span>${escapeHTML(filter.label)}</span></button>`,
-			)
-			.join("");
+		state.ui.shadow.querySelector("#app-list-tags").replaceChildren();
+		state.railMenuFilters = filters;
+		state.ui.shadow.getElementById("app-rail-interests").hidden = !filters.length;
 
 		holder.innerHTML = filters.map((filter) => appRailButtonHTML(filter.view, filter.label, filter.railMark ?? filter.mark, { reorderable: filter !== APP_HEADLINES })).join("");
 
@@ -48436,7 +48468,7 @@ ${readingListShareHTML()}
 
 	function showAppMenu(menu, button, items, { start = false, above = null, point = null } = {}) {
 		menu.replaceChildren(
-			...items.map(({ id, label, run, href, rule = false, checked, heading, disabled = false }) => {
+			...items.map(({ id, label, run, href, rule = false, checked, heading, disabled = false, icon = "" }) => {
 				if (rule) {
 					const divider = document.createElement("div");
 
@@ -48470,6 +48502,7 @@ ${readingListShareHTML()}
 					item.setAttribute("aria-label", label);
 				}
 				item.textContent = label;
+				if (icon) item.insertAdjacentHTML("afterbegin", `<span class="app-menu-icon" aria-hidden="true">${icon}</span>`);
 				item.onclick = (event) => {
 					event.stopPropagation();
 					closeAppRowMenu();
@@ -48546,6 +48579,8 @@ ${readingListShareHTML()}
 		shadow?.querySelector('.app-collection-filter[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('#app-list-body .browse-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+		shadow?.getElementById("app-rail-interests")?.setAttribute("aria-expanded", "false");
+		if (menu) delete menu.dataset.interests;
 	}
 
 	function appViewLabel(view) {
@@ -48579,13 +48614,19 @@ ${readingListShareHTML()}
 		for (const button of state.ui.shadow.querySelectorAll("#app-rail [data-app-view]")) {
 			const current =
 				!searching &&
-				(button.dataset.appView === state.view || (filtered && appIsPhone() && button.dataset.appView === "all"));
+				button.dataset.appView === state.view;
 
 			button.classList.toggle("is-current", current);
 			button.setAttribute("aria-pressed", String(current));
 		}
 
 		tags.hidden = !tags.children.length || !appViewIsFrontPage(state.view);
+		const interests = state.ui.shadow.getElementById("app-rail-interests");
+		if (interests) {
+			const current = !searching && filtered;
+			interests.classList.toggle("is-current", current);
+			interests.setAttribute("aria-pressed", String(current));
+		}
 
 		for (const chip of tags.children) {
 			chip.setAttribute("aria-pressed", String(chip.dataset.appView === state.view));
@@ -52662,6 +52703,24 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		nav.append(appTopicArticleNode("span", "app-topic-crumb-sep", "/"));
 		for (const separator of nav.querySelectorAll(".app-topic-crumb-sep")) separator.setAttribute("aria-hidden", "true");
 		return nav;
+	}
+
+	function openAppInterestsMenu(button) {
+		const state = appState;
+		const menu = state.ui.shadow.getElementById("app-row-menu");
+		const open = !menu.hidden && button.getAttribute("aria-expanded") === "true";
+		closeAppRowMenu();
+		hideAppTip();
+		if (open) return;
+		menu.setAttribute("aria-label", "Interests");
+		menu.dataset.interests = "1";
+		button.setAttribute("aria-expanded", "true");
+		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
+		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
+		showAppMenu(menu, button, filters.map((filter) => ({
+			label: filter.label, icon: filter.railMark ?? filter.mark, checked: state.view === filter.view,
+			run: () => chooseAppView(filter.view),
+		})), { start: true });
 	}
 
 	function openAppTopicCrumb({ kind, id, label }) {
