@@ -21,6 +21,9 @@ const NAMING_INSTRUCTION = "Name the shared subject of these headlines in two to
   "a date or a publisher's name.";
 const NAMING_REFUSAL = /^(?:i|i'm|i’m|sure|as an|sorry|here|certainly|okay|ok|unfortunately)\b/i;
 const NAMING_FILLER = new Set(["none", "n/a", "na", "null", "unknown", "untitled", "unnamed", "no name"]);
+const HEADLINE_JUNK = /^(?:original post on|me_irl\b)/i;
+const HEADLINE_HANDLE = /\(@[\w.]+\)\s*$/;
+const HEADLINE_PUBLISHER = /\s+\|\s+[^|]+$/;
 const ROW_BATCH = 40;
 const ID_BATCH = 200;
 
@@ -132,6 +135,21 @@ export function usableNodeName(text, memberLabels) {
   return memberLabels.some((label) => label.trim().toLowerCase() === lower) ? null : name;
 }
 
+export function usableHeadline(label) {
+  if (typeof label !== "string") return false;
+  const text = label.trim();
+  const words = text.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word));
+  return words.length >= 4 && !HEADLINE_JUNK.test(text) && !HEADLINE_HANDLE.test(text);
+}
+
+export function eventName(labels) {
+  const label = labels.find(usableHeadline);
+  if (!label) return null;
+  const text = label.trim();
+  const bare = text.replace(HEADLINE_PUBLISHER, "");
+  return bare !== text && usableHeadline(bare) ? bare : text;
+}
+
 function majorityInterest(interests, center, centroids) {
   const counts = new Map();
   for (const interest of interests) counts.set(interest, (counts.get(interest) || 0) + 1);
@@ -216,8 +234,9 @@ export async function updateHierarchy(env, index, now, naming = {}) {
   const redirects = index.redirects || {};
   const rows = new Map((await db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all()).results
     .map((row) => [row.story_id, { stored: row.story_id, storyline: row.storyline_id, interest: row.interest, centroid: null }]));
-  const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, centroid FROM topic_nodes").all()).results
-    .map((node) => [node.id, { id: node.id, level: node.level, parent: node.parent_id, interest: node.interest, centroid: unpackVector(node.centroid) }]));
+  const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, name, centroid FROM topic_nodes").all()).results
+    .map((node) => [node.id, { id: node.id, level: node.level, parent: node.parent_id, interest: node.interest, name: node.name,
+      centroid: unpackVector(node.centroid) }]));
   const removed = new Set();
   const renamed = [];
   const changed = new Set();
@@ -369,6 +388,17 @@ export async function updateHierarchy(env, index, now, naming = {}) {
     theme.changed = true;
   }
 
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  const renames = [];
+  for (const node of nodes.values()) {
+    if (node.level !== "storyline") continue;
+    const ranked = (members.get(node.id) || [])
+      .map((story) => ({ story, score: cosine(rows.get(story).centroid, node.centroid) }))
+      .sort((left, right) => right.score - left.score || (left.story < right.story ? -1 : 1));
+    const name = eventName(ranked.map(({ story }) => labels.get(story)).filter((label) => typeof label === "string"));
+    if (name !== (node.name ?? null)) renames.push({ id: node.id, name });
+  }
+
   const statements = [];
   if (removed.size) {
     statements.push(db.prepare("DELETE FROM topic_story_parents WHERE story_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...removed])));
@@ -397,6 +427,10 @@ export async function updateHierarchy(env, index, now, naming = {}) {
       "SELECT value->>'id', value->>'level', value->>'parent', value->>'interest', value->>'centroid', ?1, ?1 FROM json_each(?2) WHERE true " +
       "ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id, interest = excluded.interest, centroid = excluded.centroid, " +
       "updated_at = excluded.updated_at").bind(now, JSON.stringify(batch)));
+  }
+  for (const batch of batches(renames, ROW_BATCH)) {
+    statements.push(db.prepare("UPDATE topic_nodes SET name = (SELECT value->>'name' FROM json_each(?1) WHERE value->>'id' = topic_nodes.id) " +
+      "WHERE id IN (SELECT value->>'id' FROM json_each(?1))").bind(JSON.stringify(batch)));
   }
   if (statements.length) await db.batch(statements);
   stats.created = [...nodes.values()].filter(({ created }) => created).length;
@@ -428,7 +462,7 @@ export async function nameNodes(env, index, { limit = HIERARCHY_NAMES_PER_RUN, b
     SELECT n.id, json_group_array(p.story_id) AS stories
     FROM topic_nodes AS n
     JOIN topic_story_parents AS p ON p.storyline_id = n.id OR p.storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = n.id)
-    WHERE n.name IS NULL AND n.name_attempts < ?
+    WHERE n.level = 'theme' AND n.name IS NULL AND n.name_attempts < ?
     GROUP BY n.id
     ORDER BY n.name_attempts, COUNT(*) DESC, n.id
     LIMIT ?

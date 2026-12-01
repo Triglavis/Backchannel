@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, completeJoin, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS, HIERARCHY_STORIES_PER_RUN,
-  isReliable, linkClusters,
-  nearestInterest, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
+import { centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
+  HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
@@ -378,9 +377,62 @@ function namingAI(answers, { delay = 0 } = {}) {
   };
 }
 
-async function names(db) {
-  return (await db.prepare("SELECT id, level, name, name_attempts FROM topic_nodes ORDER BY id").all()).results;
+async function names(db, level) {
+  const { results } = await db.prepare("SELECT id, level, name, name_attempts FROM topic_nodes ORDER BY id").all();
+  return level ? results.filter((row) => row.level === level) : results;
 }
+
+test("usable headlines carry a subject", () => {
+  for (const label of ["Original post on mastodon.social", "Me_irl", "Rule", "666", "Jack Hopkins (@thejackhopkins)", "Medicaid 101 | KFF", ""]) {
+    assert.equal(usableHeadline(label), false, label);
+  }
+  assert.equal(usableHeadline("Seahawks Sticking with Quarterback Sam Darnold"), true);
+});
+
+test("an event name is the first usable headline without its publisher", () => {
+  assert.equal(eventName(["Jack Hopkins (@thejackhopkins)", "SpaceX gets green light to deploy 1 million satellites"]),
+    "SpaceX gets green light to deploy 1 million satellites");
+  assert.equal(eventName(["Huang reinstatement came at Trump’s behest | Semafor"]), "Huang reinstatement came at Trump’s behest");
+  assert.equal(eventName(["Trump calls out | Fox host on air"]), "Trump calls out | Fox host on air");
+  assert.equal(eventName(["Me_irl", "Rule"]), null);
+  assert.equal(eventName([]), null);
+});
+
+test("an event is named by the headline nearest its center, with no model call", async (t) => {
+  const db = await database(t);
+  const stories = [
+    story("E1", 0, { label: "Seahawks keep Sam Darnold at quarterback" }),
+    story("E2", 18, { label: "Macdonald backs Darnold after the loss" }),
+    story("E3", 9, { label: "Seahawks sticking with quarterback Sam Darnold" }),
+  ];
+  await embed(db, stories);
+  const ai = namingAI([]);
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
+  assert.deepEqual((await names(db, "storyline")).map(({ name }) => name), ["Seahawks sticking with quarterback Sam Darnold"]);
+  assert.equal(ai.prompts.length, 0);
+});
+
+test("an event's name follows its center", async (t) => {
+  const db = await database(t);
+  const first = [0, 10, 20].map((angle, n) => story("F" + n, angle, { label: "Center headline number " + n }));
+  const later = [30, 35].map((angle, n) => story("G" + n, angle, { label: "Later headline number " + n }));
+  await embed(db, [...first, ...later]);
+  const env = { TOPICS_DB: db, AI: namingAI([]) };
+  await updateHierarchy(env, publish(first), NOW);
+  assert.deepEqual((await names(db, "storyline")).map(({ name }) => name), ["Center headline number 1"]);
+  await updateHierarchy(env, publish([...later, ...first]), NOW + 1);
+  assert.deepEqual((await names(db, "storyline")).map(({ name }) => name), ["Center headline number 2"]);
+});
+
+test("an event with no usable headline stays unnamed and is never sent to the model", async (t) => {
+  const db = await database(t);
+  const stories = [story("M1", 0, { label: "Me_irl" }), story("M2", 5, { label: "666" })];
+  await embed(db, stories);
+  const ai = namingAI(["Memes"]);
+  for (let run = 0; run < 2; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + run);
+  assert.deepEqual((await names(db, "storyline")).map(({ name, name_attempts }) => [name, name_attempts]), [[null, 0]]);
+  assert.equal(ai.prompts.length, 0);
+});
 
 test("usable node names are short labels, not headlines", () => {
   const labels = ["Memory makers cut GPU supply", "Spain votes in a snap election"];
@@ -394,86 +446,90 @@ test("usable node names are short labels, not headlines", () => {
   assert.equal(usableNodeName("memory makers cut gpu supply", labels), null);
 });
 
-test("a node is named once and kept", async (t) => {
+test("a theme is named once and kept", async (t) => {
   const db = await database(t);
-  await embed(db, [S1, S2]);
+  await embed(db, THEME_PAIR);
   const first = namingAI(["Memory shortages"]);
-  await updateHierarchy({ TOPICS_DB: db, AI: first }, publish([S2, S1]), NOW);
-  assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
+  await updateHierarchy({ TOPICS_DB: db, AI: first }, publish(THEME_PAIR), NOW);
+  assert.deepEqual((await names(db, "theme")).map(({ name }) => name), ["Memory shortages"]);
+  assert.equal(first.prompts.length, 1);
   assert.match(first.prompts[0][0].content, /^Name the shared subject of these headlines in two to four words/);
-  assert.match(first.prompts[0][1].content, /Memory story S1/);
+  assert.match(first.prompts[0][1].content, /Memory story T1a/);
   const second = namingAI(["Chip supply"]);
-  await updateHierarchy({ TOPICS_DB: db, AI: second }, publish([S2, S1]), NOW + 1);
-  assert.deepEqual((await names(db)).map(({ name }) => name), ["Memory shortages"]);
+  await updateHierarchy({ TOPICS_DB: db, AI: second }, publish(THEME_PAIR), NOW + 1);
+  assert.deepEqual((await names(db, "theme")).map(({ name }) => name), ["Memory shortages"]);
   assert.equal(second.prompts.length, 0);
 });
 
-test("a junk or failed name leaves the node unnamed", async (t) => {
+test("a junk or failed name leaves the theme unnamed", async (t) => {
   const db = await database(t);
-  await embed(db, [S1, S2]);
+  await embed(db, THEME_PAIR);
   const ai = namingAI(["Samsung cuts GPU supply as memory prices soar: report", "\"Memory\"", "", new Error("Model unavailable")]);
-  for (let run = 0; run < 4; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([S2, S1]), NOW + run);
-  assert.deepEqual((await names(db)).map(({ name, name_attempts }) => [name, name_attempts]), [[null, 4]]);
+  for (let run = 0; run < 4; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(THEME_PAIR), NOW + run);
+  assert.deepEqual((await names(db, "theme")).map(({ name, name_attempts }) => [name, name_attempts]), [[null, 4]]);
   assert.equal(ai.prompts.length, 4);
 });
 
-function pairedStories(count) {
+function themePairs(count) {
   return Array.from({ length: count }, (_v, k) => [
     story("N" + k + "a", 0, { extra: { 0: 0, [2 + 2 * k]: 1 } }),
-    story("N" + k + "b", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 0.3 } }),
+    story("N" + k + "b", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 0.1 } }),
+    story("N" + k + "c", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 1 } }),
+    story("N" + k + "d", 0, { extra: { 0: 0, [2 + 2 * k]: 1, [3 + 2 * k]: 1.2 } }),
   ]).flat();
 }
 
-test("a node that keeps failing yields to untried nodes and stops after its attempts", async (t) => {
+test("a theme that keeps failing yields to untried themes and stops after its attempts", async (t) => {
   const db = await database(t);
-  const stories = pairedStories(14);
+  const stories = themePairs(14);
   await embed(db, stories);
   const ai = namingAI(Array(200).fill("I can't help with that."));
   const run = (offset) => updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + offset, { limit: 12 });
   await run(0);
   assert.equal(ai.prompts.length, 12);
   await run(1);
-  assert.ok((await names(db)).every(({ name_attempts }) => name_attempts >= 1));
+  assert.equal((await names(db, "theme")).length, 14);
+  assert.ok((await names(db, "theme")).every(({ name_attempts }) => name_attempts >= 1));
   for (let offset = 2; offset < 8; offset++) await run(offset);
   const before = ai.prompts.length;
   await run(9);
   assert.equal(ai.prompts.length, before);
   assert.equal(before, 14 * HIERARCHY_NAME_ATTEMPTS);
-  assert.ok((await names(db)).every(({ name, name_attempts }) => name === null && name_attempts === HIERARCHY_NAME_ATTEMPTS));
+  assert.ok((await names(db, "theme")).every(({ name, name_attempts }) => name === null && name_attempts === HIERARCHY_NAME_ATTEMPTS));
 });
 
 test("naming names the whole queue up to its limit", async (t) => {
-  const stories = pairedStories(20);
+  const stories = themePairs(20);
   const answers = () => Array.from({ length: 40 }, (_v, k) => "Memory works " + "abcdefghijklmnopqrstuvwxyz"[k % 26]);
   assert.equal(HIERARCHY_NAMES_PER_RUN, 60);
   const db = await database(t);
   await embed(db, stories);
   const ai = namingAI(answers());
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
-  assert.equal((await names(db)).filter(({ level }) => level === "storyline").length, 20);
+  assert.equal((await names(db, "theme")).length, 20);
   assert.equal(ai.prompts.length, 20);
-  assert.equal((await names(db)).filter(({ name }) => name).length, 20);
+  assert.equal((await names(db, "theme")).filter(({ name }) => name).length, 20);
   const limited = await database(t);
   await embed(limited, stories);
   const capped = namingAI(answers());
   await updateHierarchy({ TOPICS_DB: limited, AI: capped }, publish(stories), NOW, { limit: 5 });
   assert.equal(capped.prompts.length, 5);
-  assert.equal((await names(limited)).filter(({ name }) => name).length, 5);
+  assert.equal((await names(limited, "theme")).filter(({ name }) => name).length, 5);
 });
 
 test("naming starts no name after its time runs out and leaves the rest untried", async (t) => {
   assert.equal(HIERARCHY_NAMING_BUDGET_MS, 120_000);
   const db = await database(t);
-  const stories = pairedStories(4);
+  const stories = themePairs(4);
   await embed(db, stories);
   const ai = namingAI(Array(8).fill("Memory works"), { delay: 150 });
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW, { budgetMs: 100 });
   assert.equal(ai.prompts.length, 1);
-  const rows = await names(db);
+  const rows = await names(db, "theme");
   assert.equal(rows.filter(({ name }) => name).length, 1);
   assert.ok(rows.filter(({ name }) => !name).every(({ name_attempts }) => name_attempts === 0));
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 1);
-  assert.equal((await names(db)).filter(({ name }) => name).length, 4);
+  assert.equal((await names(db, "theme")).filter(({ name }) => name).length, 4);
 });
 
 function placementFixture(count = 4) {
