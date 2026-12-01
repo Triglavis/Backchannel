@@ -12547,14 +12547,16 @@ button {
 		const words = (text) => (String(text || "").match(/[\p{L}\p{N}]+/gu) || []).length;
 		const visible = (node) => {
 			const box = node.getBoundingClientRect();
-			if (!box.width || !box.height) return false;
+			if (!box.width || !box.height || box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight * 3) return false;
 			const style = getComputedStyle(node);
-			return style.visibility !== "hidden" && style.display !== "none";
+			return style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0;
 		};
 		if (doc.querySelector("article") || /article/i.test(doc.querySelector('meta[property="og:type"]')?.content || "") ||
-			[...doc.querySelectorAll('script[type="application/ld+json"]')].some((script) => /"@type"\s*:\s*"(?:News|Blog)?Article"/.test(script.textContent))) return false;
+			[...doc.querySelectorAll('script[type="application/ld+json"]')].some((script) =>
+				/"@type"\s*:\s*(?:\[[^\]]*)?"(?:News|Blog|Tech|Scholarly|Report)?(?:Article|Posting)"/.test(script.textContent))) return false;
 		let prose = 0;
-		for (const paragraph of doc.querySelectorAll("p")) {
+		for (const paragraph of [...doc.querySelectorAll("p")].slice(0, 400)) {
+			if ((paragraph.textContent || "").length < 60) continue;
 			const count = words(paragraph.innerText ?? paragraph.textContent);
 			if (count >= 20) prose += count;
 			if (prose >= 150) return false;
@@ -16433,7 +16435,8 @@ html[data-backchannel-installed] .chin {
 		button._dragController?.cleanup?.();
 		button._cleanup?.();
 		button.remove();
-		if (button.dataset.hnewhereRelated) document.getElementById("hn-related-count")?.remove();
+		const badge = document.getElementById("hn-related-count");
+		if (badge && (badge._hnewhereFor === button || !badge._hnewhereFor?.isConnected)) badge.remove();
 		queueUpdateDot();
 	}
 
@@ -31044,10 +31047,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		if (!thread?.getComment || keys.length < 2) return keys;
 		const head = keys.slice(0, 10);
 		const low = await Promise.all(head.map(async (key) => {
-			const comment = await thread.getComment(key);
+			const comment = await Promise.resolve(thread.getComment(key)).catch(() => null);
 			if (!comment || comment.deleted) return false;
 			const html = String(comment.bodyHTML || "");
-			return html.replace(/<[^>]*>/g, "").trim().length < 80 && (comment.replyKeys?.length || 0) <= 1 && !/<a\s|https?:\/\//i.test(html);
+			return html.replace(/<[^>]*>/g, "").trim().length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
 		}));
 		if (!low.some(Boolean)) return keys;
 		return [...head.filter((_key, index) => !low[index]), ...head.filter((_key, index) => low[index]), ...keys.slice(10)];
@@ -61517,10 +61520,6 @@ ${frontPageChooserHTML()}
 
 		await documentReady();
 
-		if (looksLikeSignInOrApp()) {
-			return;
-		}
-
 		const [blocked, settings, siteState, storedLast] = await Promise.all([
 			isSiteBlocked(),
 			loadSettings(),
@@ -61549,6 +61548,11 @@ ${frontPageChooserHTML()}
 		await ensurePdfReader(settings);
 		await loadPdfTitle(pdfViewerApp());
 		watchNoteSelection(settings);
+
+		const clickedThrough = Boolean(storedLast && sameURL(storedLast.url, pageAddress()) && Date.now() - storedLast.timestamp < 300000);
+		if (!clickedThrough && !arrivedFromSourceId && window.name !== "backchannel-article" && looksLikeSignInOrApp()) {
+			return;
+		}
 
 		const votesReady = loadRememberedVotes();
 

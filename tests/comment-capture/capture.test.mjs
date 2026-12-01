@@ -947,8 +947,8 @@ test("Sidebar shows quote annotations while a large discussion is still renderin
   }
 });
 
-async function lookupsFor(html, url) {
-  const app = await launchApp({ topHosts: [new URL(url).hostname], sharedStore: true, pages: { [url]: { html } }, settings: { sources: { hn: true }, updateCheck: false } });
+async function lookupsFor(html, url, values = {}) {
+  const app = await launchApp({ topHosts: [new URL(url).hostname], sharedStore: true, values, pages: { [url]: { html } }, settings: { sources: { hn: true }, updateCheck: false } });
   try {
     await app.page.goto(url);
     await app.page.waitForTimeout(2500);
@@ -978,5 +978,13 @@ test('an article with a sign-in box in its header still looks itself up', { time
   const prose = 'The harbor bridge reopened on Monday after inspectors finished a night of checks on every bearing of the eastern span, and the city said traffic would return to normal by the evening rush once the last lane markings were repainted. ';
   const result = await lookupsFor(`<!doctype html><title>Bridge reopens</title><header><form>Subscriber login <input type="email"> <input type="password"> <button>Log in</button></form></header><article><h1>Harbor bridge reopens</h1><p>${prose.repeat(3)}</p><p>${prose.repeat(2)}</p></article>`, 'https://dailyharbor.example.com/2026/12/bridge-reopens');
   assert(result.lookups > 0, 'the article is looked up');
+  assert.deepEqual(result.errors, []);
+});
+
+test('a web app reached from a discussion is still looked up', { timeout: 30000 }, async () => {
+  const url = 'https://sketchpad.example.com/';
+  const result = await lookupsFor(`<!doctype html><title>Sketchpad</title><div role="application" aria-label="Drawing board"><canvas width="1200" height="800" style="width:100vw;height:90vh"></canvas></div>`, url,
+    { 'HNewhere:last': { url, source: 'hn', ids: ['9001'], timestamp: Date.now(), openPanel: false } });
+  assert(result.lookups > 0, 'a page the user clicked through to from a discussion is looked up');
   assert.deepEqual(result.errors, []);
 });
