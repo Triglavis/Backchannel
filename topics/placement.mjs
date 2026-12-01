@@ -2,6 +2,7 @@ import { titleTerms } from "./grouping.mjs";
 import { indexStories, isReliable } from "./hierarchy.mjs";
 import { INTERESTS } from "./interests.mjs";
 
+export const PLACEMENT_LEVELS = new Set(["storyline"]);
 export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
 export const PLACEMENT_MIN_SHARED = 2;
@@ -20,11 +21,19 @@ function storyTerms(label, keys, titles) {
   return [...counts].sort((left, right) => right[1] - left[1]).slice(0, PLACEMENT_TERMS_PER_STORY).map(([term]) => term).join(" ");
 }
 
-export function buildPlacement({ index, nodes = [], parents = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
+export function buildPlacement({ index, nodes = [], parents = [], attachments = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
   const interests = INTERESTS.map(({ id }) => id);
   if (!index) return JSON.stringify({ version: 1, generatedAt: null, interests, nodes: [], stories: [], pages: [] });
-  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const byId = new Map(nodes.filter(({ level }) => PLACEMENT_LEVELS.has(level)).map((node) => [node.id, node]));
   const rows = new Map(parents.map((row) => [row.story_id, row]));
+  const attached = new Map();
+  for (const { story_id, storyline_id, judged_at } of attachments) {
+    if (!byId.get(storyline_id)?.name) continue;
+    const current = attached.get(story_id);
+    if (!current || judged_at > current.judged_at || (judged_at === current.judged_at && storyline_id < current.storyline_id)) {
+      attached.set(story_id, { storyline_id, judged_at });
+    }
+  }
   const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
   const named = (id) => {
     let node = byId.get(id);
@@ -38,11 +47,12 @@ export function buildPlacement({ index, nodes = [], parents = [], titles = new M
     const interest = interests.indexOf(row?.interest);
     if (interest < 0) continue;
     const pages = keys.map((key) => ({ domain: domainOf(key) }));
-    for (let node = byId.get(row.storyline_id), depth = 0; node && depth < 4; node = byId.get(node.parent_id), depth++) {
+    const line = row.storyline_id || attached.get(id)?.storyline_id || null;
+    for (let node = byId.get(line), depth = 0; node && depth < 4; node = byId.get(node.parent_id), depth++) {
       if (!descendants.has(node.id)) descendants.set(node.id, []);
       descendants.get(node.id).push(...pages);
     }
-    stories.push({ id, label: labels.get(id), keys, interest, parent: named(row.storyline_id), reliable: isReliable(pages),
+    stories.push({ id, label: labels.get(id), keys, interest, parent: named(line), reliable: isReliable(pages),
       terms: storyTerms(labels.get(id), keys, titles) });
   }
   const reliable = new Map([...descendants].map(([id, pages]) => [id, isReliable(pages)]));
@@ -128,6 +138,6 @@ export function placePage(placement, { key, title } = {}) {
     if (path.length && node >= path.at(-1)) break;
     path.push(node);
   }
-  const reliable = path.filter((node) => placement.nodes[node][5] === 1);
-  return { story, path, openingNode: reliable.length ? reliable.at(-1) : null, storyReliable: placement.stories[story][4] === 1 };
+  const opening = path.find((node) => placement.nodes[node][1] === "storyline" && placement.nodes[node][5] === 1);
+  return { story, path, openingNode: opening ?? null, storyReliable: placement.stories[story][4] === 1 };
 }

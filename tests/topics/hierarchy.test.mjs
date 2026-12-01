@@ -8,7 +8,7 @@ import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARC
 import { ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
   judgeVerdict } from "../../topics/attach.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
-import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
+import { buildPlacement, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -724,27 +724,69 @@ function placementFixture(count = 4) {
   return { index: publish(stories), nodes, parents, titles, generatedAt: NOW };
 }
 
-test("placement lists named paths", () => {
+test("placement lists named events and leaves themes out", () => {
+  assert.deepEqual([...PLACEMENT_LEVELS], ["storyline"]);
   const placement = JSON.parse(buildPlacement(placementFixture()));
   assert.equal(placement.version, 1);
   assert.equal(placement.generatedAt, new Date(NOW).toISOString());
   assert.deepEqual(placement.interests, INTERESTS.map(({ id }) => id));
-  assert.deepEqual(placement.nodes.map(([id, level, name]) => [id, level, name]),
-    [["theme:T", "theme", "AI datacenters"], ["storyline:L", "storyline", "Memory shortages"]]);
-  const [theme, storyline] = placement.nodes;
-  assert.equal(theme[3], -1);
-  assert.equal(storyline[3], 0);
+  assert.deepEqual(placement.nodes.map(([id, level, name]) => [id, level, name]), [["storyline:L", "storyline", "Memory shortages"]]);
+  const [storyline] = placement.nodes;
+  assert.equal(storyline[3], -1);
   assert.equal(storyline[4], INTERESTS.findIndex(({ id }) => id === "technology"));
   assert.equal(storyline[5], 1);
   const first = placement.stories[0];
   assert.equal(first[0], "story:P0");
-  assert.equal(first[2], 1);
+  assert.equal(first[2], 0);
   assert.equal(first[4], 0);
   assert.match(first[5], /\bsamsung\b/);
   assert.ok(first[5].split(" ").length <= 12);
-  assert.equal(placement.stories[3][2], 0);
+  assert.equal(placement.stories[3][2], -1);
   assert.deepEqual(placement.pages[0], ["outlet0.example/2026/12/gpu-0", 0]);
   for (const [index, entry] of placement.nodes.entries()) assert.ok(entry[3] < index);
+});
+
+function attachedFixture(attachments) {
+  const stories = [["A0", "one.example/a"], ["A1", "one.example/b"], ["A2", "two.example/c"], ["A3", "three.example/d"]]
+    .map(([id, key]) => ({ id: "story:" + id, label: "Memory makers raise prices " + id, pages: [{ key }] }));
+  const nodes = [
+    { id: "storyline:L", level: "storyline", parent_id: null, interest: "technology", name: "Memory makers raise prices again" },
+    { id: "storyline:M", level: "storyline", parent_id: null, interest: "technology", name: "Chip export rules tighten again" },
+  ];
+  const parents = [
+    { story_id: "story:A0", storyline_id: "storyline:L", interest: "technology" },
+    { story_id: "story:A1", storyline_id: "storyline:L", interest: "technology" },
+    { story_id: "story:A2", storyline_id: null, interest: "technology" },
+    { story_id: "story:A3", storyline_id: null, interest: "technology" },
+  ];
+  const placement = JSON.parse(buildPlacement({ index: publish(stories), nodes, parents, attachments, generatedAt: NOW }));
+  const at = (id) => placement.nodes.findIndex(([node]) => node === id);
+  const parentOf = (id) => placement.stories.find(([story]) => story === id)[2];
+  return { placement, at, parentOf };
+}
+
+test("an attached story is placed under its event and makes it reliable", () => {
+  const unattached = attachedFixture([]);
+  assert.equal(unattached.placement.nodes[unattached.at("storyline:L")][5], 0);
+  const { placement, at, parentOf } = attachedFixture([
+    { story_id: "story:A2", storyline_id: "storyline:L", judged_at: 1 },
+    { story_id: "story:A3", storyline_id: "storyline:L", judged_at: 1 },
+  ]);
+  assert.equal(parentOf("story:A2"), at("storyline:L"));
+  assert.equal(placement.nodes[at("storyline:L")][5], 1);
+  const gone = attachedFixture([{ story_id: "story:A2", storyline_id: "storyline:gone", judged_at: 1 }]);
+  assert.equal(gone.parentOf("story:A2"), -1);
+});
+
+test("membership wins over an attachment, and the latest yes wins", () => {
+  const { at, parentOf } = attachedFixture([
+    { story_id: "story:A0", storyline_id: "storyline:M", judged_at: 5 },
+    { story_id: "story:A3", storyline_id: "storyline:L", judged_at: 1 },
+    { story_id: "story:A3", storyline_id: "storyline:M", judged_at: 2 },
+  ]);
+  assert.ok(at("storyline:M") >= 0);
+  assert.equal(parentOf("story:A0"), at("storyline:L"));
+  assert.equal(parentOf("story:A3"), at("storyline:M"));
 });
 
 test("placement over the cap drops oldest stories whole", () => {
@@ -818,12 +860,14 @@ test("a title with no useful terms is not placed", () => {
   assert.equal(placePage({ ...PLACED, stories: [], pages: [] }, { title: "Samsung GPU supply" }), null);
 });
 
-test("the opening level is the highest reliable ancestor", () => {
+test("the opening level is the event, never the theme", () => {
   const placed = placePage(PLACED, { key: "a.example/micron" });
   assert.deepEqual(placed.path, [1, 0]);
   assert.equal(placed.openingNode, 1);
   assert.equal(placed.storyReliable, true);
-  const reliableTheme = { ...PLACED, nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 1], PLACED.nodes[1]] };
-  assert.equal(placePage(reliableTheme, { key: "a.example/micron" }).openingNode, 0);
+  const reliableTheme = { ...PLACED, nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 1], ["storyline:L", "storyline", "Memory shortages", 0, 3, 0]] };
+  assert.equal(placePage(reliableTheme, { key: "a.example/micron" }).openingNode, null);
+  const bothReliable = { ...PLACED, nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 1], PLACED.nodes[1]] };
+  assert.equal(placePage(bothReliable, { key: "a.example/micron" }).openingNode, 1);
   assert.deepEqual(placePage(PLACED, { key: "paper.example/tokyo" }), { story: 1, path: [], openingNode: null, storyReliable: false });
 });
