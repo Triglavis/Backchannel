@@ -946,3 +946,37 @@ test("Sidebar shows quote annotations while a large discussion is still renderin
     await app.browser.close();
   }
 });
+
+async function lookupsFor(html, url) {
+  const app = await launchApp({ topHosts: [new URL(url).hostname], sharedStore: true, pages: { [url]: { html } }, settings: { sources: { hn: true }, updateCheck: false } });
+  try {
+    await app.page.goto(url);
+    await app.page.waitForTimeout(2500);
+    return {
+      lookups: app.requests.filter(({ url: requested }) => /hn\.algolia\.com/.test(requested)).length,
+      button: await app.page.locator("#hn-submit-button, #hn-checking-button, #hn-collapse-button").count(),
+      errors: app.errors,
+    };
+  } finally { await app.browser.close(); }
+}
+
+test('a sign-in page the URL rules miss sends no lookup', { timeout: 30000 }, async () => {
+  const result = await lookupsFor(`<!doctype html><title>Welcome back</title><main><h1>Sign in to Quietly</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label><button>Continue</button></form><p>New here? Create an account.</p></main>`, 'https://quietly.example.com/home');
+  assert.equal(result.lookups, 0);
+  assert.equal(result.button, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test('a web app the URL rules miss sends no lookup', { timeout: 30000 }, async () => {
+  const result = await lookupsFor(`<!doctype html><title>Sketchpad</title><div role="application" aria-label="Drawing board"><canvas width="1200" height="800" style="width:100vw;height:90vh"></canvas></div><nav>File Edit View</nav>`, 'https://sketchpad.example.com/');
+  assert.equal(result.lookups, 0);
+  assert.equal(result.button, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test('an article with a sign-in box in its header still looks itself up', { timeout: 30000 }, async () => {
+  const prose = 'The harbor bridge reopened on Monday after inspectors finished a night of checks on every bearing of the eastern span, and the city said traffic would return to normal by the evening rush once the last lane markings were repainted. ';
+  const result = await lookupsFor(`<!doctype html><title>Bridge reopens</title><header><form>Subscriber login <input type="email"> <input type="password"> <button>Log in</button></form></header><article><h1>Harbor bridge reopens</h1><p>${prose.repeat(3)}</p><p>${prose.repeat(2)}</p></article>`, 'https://dailyharbor.example.com/2026/12/bridge-reopens');
+  assert(result.lookups > 0, 'the article is looked up');
+  assert.deepEqual(result.errors, []);
+});

@@ -12543,6 +12543,32 @@ button {
 		);
 	}
 
+	function looksLikeSignInOrApp(doc = document) {
+		const words = (text) => (String(text || "").match(/[\p{L}\p{N}]+/gu) || []).length;
+		const visible = (node) => {
+			const box = node.getBoundingClientRect();
+			if (!box.width || !box.height) return false;
+			const style = getComputedStyle(node);
+			return style.visibility !== "hidden" && style.display !== "none";
+		};
+		if (doc.querySelector("article") || /article/i.test(doc.querySelector('meta[property="og:type"]')?.content || "") ||
+			[...doc.querySelectorAll('script[type="application/ld+json"]')].some((script) => /"@type"\s*:\s*"(?:News|Blog)?Article"/.test(script.textContent))) return false;
+		let prose = 0;
+		for (const paragraph of doc.querySelectorAll("p")) {
+			const count = words(paragraph.innerText ?? paragraph.textContent);
+			if (count >= 20) prose += count;
+			if (prose >= 150) return false;
+		}
+		if ([...doc.querySelectorAll('input[type="password"]')].some(visible)) return true;
+		if (prose >= 80) return false;
+		if (doc.querySelector('[role="application"], [contenteditable="true"], [contenteditable=""]')) return true;
+		const screen = innerWidth * innerHeight;
+		return [...doc.querySelectorAll("canvas")].some((canvas) => {
+			const box = canvas.getBoundingClientRect();
+			return box.width * box.height > screen * 0.3;
+		});
+	}
+
 	function isHiddenSite(url = location.href) {
 		let parsed;
 
@@ -61476,6 +61502,10 @@ ${frontPageChooserHTML()}
 		}
 
 		await documentReady();
+
+		if (looksLikeSignInOrApp()) {
+			return;
+		}
 
 		const [blocked, settings, siteState, storedLast] = await Promise.all([
 			isSiteBlocked(),
