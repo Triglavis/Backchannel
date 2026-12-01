@@ -7,8 +7,9 @@ export const EMBEDDING_BATCH_SIZE = 32;
 export const STORYLINE_JOIN = 0.8;
 export const THEME_JOIN = 0.65;
 export const HIERARCHY_STORIES_PER_RUN = 600;
-export const HIERARCHY_NAMES_PER_RUN = 12;
+export const HIERARCHY_NAMES_PER_RUN = 60;
 export const HIERARCHY_NAME_ATTEMPTS = 5;
+export const HIERARCHY_NAMING_BUDGET_MS = 120_000;
 export const RELIABLE_MIN_PAGES = 3;
 export const RELIABLE_MIN_DOMAINS = 3;
 const STORY_KINDS = new Set(["story", "coverage"]);
@@ -205,7 +206,7 @@ function groupBy(entries, key) {
   return groups;
 }
 
-export async function updateHierarchy(env, index, now) {
+export async function updateHierarchy(env, index, now, naming = {}) {
   const db = env.TOPICS_DB;
   const stats = { assigned: 0, created: 0, retired: 0, backlog: 0 };
   if (!index) return stats;
@@ -365,7 +366,7 @@ export async function updateHierarchy(env, index, now) {
   if (statements.length) await db.batch(statements);
   stats.created = [...nodes.values()].filter(({ created }) => created).length;
   stats.retired = retired.size;
-  stats.named = await nameNodes(env, index);
+  stats.named = await nameNodes(env, index, naming);
   return stats;
 }
 
@@ -385,7 +386,8 @@ async function proposeName(ai, labels) {
   }
 }
 
-export async function nameNodes(env, index, limit = HIERARCHY_NAMES_PER_RUN) {
+export async function nameNodes(env, index, { limit = HIERARCHY_NAMES_PER_RUN, budgetMs = HIERARCHY_NAMING_BUDGET_MS } = {}) {
+  const deadline = Date.now() + budgetMs;
   const db = env.TOPICS_DB;
   const { results } = await db.prepare(`
     SELECT n.id, json_group_array(p.story_id) AS stories
@@ -401,6 +403,7 @@ export async function nameNodes(env, index, limit = HIERARCHY_NAMES_PER_RUN) {
   const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
   let named = 0;
   for (const { id, stories } of results) {
+    if (Date.now() >= deadline) break;
     const members = JSON.parse(stories).filter((story) => labels.has(story))
       .sort((left, right) => (order.get(left) ?? Infinity) - (order.get(right) ?? Infinity))
       .slice(0, NAMING_LABELS).map((story) => labels.get(story));

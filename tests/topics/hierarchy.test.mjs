@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters,
+import { centroid, encodeVector, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS, HIERARCHY_STORIES_PER_RUN,
+  isReliable, linkClusters,
   nearestInterest, nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
@@ -296,7 +297,7 @@ test("a hierarchy failure still publishes the index", async (t) => {
   assert.ok(warnings.mock.calls.some(({ arguments: [message] }) => message === "Topic hierarchy unavailable"));
 });
 
-function namingAI(answers) {
+function namingAI(answers, { delay = 0 } = {}) {
   const embeddings = seedAI();
   const prompts = [];
   return {
@@ -304,6 +305,7 @@ function namingAI(answers) {
     run: async (model, options) => {
       if (!options.messages) return embeddings.run(model, options);
       prompts.push(options.messages);
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       const answer = answers.shift();
       if (answer instanceof Error) throw answer;
       return { response: answer };
@@ -362,28 +364,51 @@ test("a node that keeps failing yields to untried nodes and stops after its atte
   const stories = pairedStories(14);
   await embed(db, stories);
   const ai = namingAI(Array(200).fill("I can't help with that."));
-  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
+  const run = (offset) => updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + offset, { limit: 12 });
+  await run(0);
   assert.equal(ai.prompts.length, 12);
-  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 1);
+  await run(1);
   assert.ok((await names(db)).every(({ name_attempts }) => name_attempts >= 1));
-  for (let run = 2; run < 8; run++) await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + run);
+  for (let offset = 2; offset < 8; offset++) await run(offset);
   const before = ai.prompts.length;
-  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 9);
+  await run(9);
   assert.equal(ai.prompts.length, before);
   assert.equal(before, 14 * HIERARCHY_NAME_ATTEMPTS);
   assert.ok((await names(db)).every(({ name, name_attempts }) => name === null && name_attempts === HIERARCHY_NAME_ATTEMPTS));
 });
 
-test("naming is capped per run", async (t) => {
-  const db = await database(t);
+test("naming names the whole queue up to its limit", async (t) => {
   const stories = pairedStories(20);
+  const answers = () => Array.from({ length: 40 }, (_v, k) => "Memory works " + "abcdefghijklmnopqrstuvwxyz"[k % 26]);
+  assert.equal(HIERARCHY_NAMES_PER_RUN, 60);
+  const db = await database(t);
   await embed(db, stories);
-  const ai = namingAI(Array.from({ length: 40 }, (_v, k) => "Memory works " + "abcdefghijklmnopqrstuvwxyz"[k % 26]));
+  const ai = namingAI(answers());
   await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW);
   assert.equal((await names(db)).filter(({ level }) => level === "storyline").length, 20);
-  assert.equal(HIERARCHY_NAMES_PER_RUN, 12);
-  assert.equal(ai.prompts.length, 12);
-  assert.equal((await names(db)).filter(({ name }) => name).length, 12);
+  assert.equal(ai.prompts.length, 20);
+  assert.equal((await names(db)).filter(({ name }) => name).length, 20);
+  const limited = await database(t);
+  await embed(limited, stories);
+  const capped = namingAI(answers());
+  await updateHierarchy({ TOPICS_DB: limited, AI: capped }, publish(stories), NOW, { limit: 5 });
+  assert.equal(capped.prompts.length, 5);
+  assert.equal((await names(limited)).filter(({ name }) => name).length, 5);
+});
+
+test("naming starts no name after its time runs out and leaves the rest untried", async (t) => {
+  assert.equal(HIERARCHY_NAMING_BUDGET_MS, 120_000);
+  const db = await database(t);
+  const stories = pairedStories(4);
+  await embed(db, stories);
+  const ai = namingAI(Array(8).fill("Memory works"), { delay: 150 });
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW, { budgetMs: 100 });
+  assert.equal(ai.prompts.length, 1);
+  const rows = await names(db);
+  assert.equal(rows.filter(({ name }) => name).length, 1);
+  assert.ok(rows.filter(({ name }) => !name).every(({ name_attempts }) => name_attempts === 0));
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish(stories), NOW + 1);
+  assert.equal((await names(db)).filter(({ name }) => name).length, 4);
 });
 
 function placementFixture(count = 4) {
