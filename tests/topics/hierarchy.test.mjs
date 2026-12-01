@@ -6,7 +6,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { centroid, encodeVector, HIERARCHY_NAMES_PER_RUN, HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest,
   nearestNode, updateHierarchy, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
-import { buildPlacement, PLACEMENT_MAX_BYTES } from "../../topics/placement.mjs";
+import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -437,4 +437,46 @@ test("the placement endpoint revalidates", async (t) => {
   const head = await request("/api/topics/placement", { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
+});
+
+const PLACED = {
+  version: 1, generatedAt: new Date(NOW).toISOString(), interests: INTERESTS.map(({ id }) => id),
+  nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 0], ["storyline:L", "storyline", "Memory shortages", 0, 3, 1]],
+  stories: [
+    ["story:new", "Samsung cuts consumer GPU supply", 1, 3, 0, "samsung consumer gpu supply memory"],
+    ["story:weather", "Tokyo weather turns cold", -1, 0, 0, "tokyo weather cold"],
+    ["story:old", "Micron raises memory prices", 1, 3, 1, "micron memory prices raises"],
+  ],
+  pages: [["outlet.example/2026/12/gpu-supply", 0], ["paper.example/tokyo", 1], ["a.example/micron", 2], ["b.example/micron", 2]],
+};
+
+test("a posted page is placed by its key", () => {
+  assert.deepEqual(placePage(PLACED, { key: "outlet.example/2026/12/gpu-supply", title: "Unrelated words entirely" }),
+    { story: 0, path: [1, 0], openingNode: 1, storyReliable: false });
+});
+
+test("an unposted page is placed by two shared terms", () => {
+  assert.equal(PLACEMENT_MIN_SHARED, 2);
+  assert.equal(placePage(PLACED, { key: "elsewhere.example/x", title: "Samsung trims GPU shipments" }).story, 0);
+  assert.equal(placePage(PLACED, { title: "Memory prices climb again" }).story, 2);
+});
+
+test("one shared term is not enough", () => {
+  assert.equal(placePage(PLACED, { key: "elsewhere.example/y", title: "Samsung opens a new store" }), null);
+});
+
+test("a title with no useful terms is not placed", () => {
+  for (const title of ["The", "2026", "東京の天気"]) assert.equal(placePage(PLACED, { title }), null, title);
+  assert.equal(placePage(PLACED, {}), null);
+  assert.equal(placePage({ ...PLACED, stories: [], pages: [] }, { title: "Samsung GPU supply" }), null);
+});
+
+test("the opening level is the highest reliable ancestor", () => {
+  const placed = placePage(PLACED, { key: "a.example/micron" });
+  assert.deepEqual(placed.path, [1, 0]);
+  assert.equal(placed.openingNode, 1);
+  assert.equal(placed.storyReliable, true);
+  const reliableTheme = { ...PLACED, nodes: [["theme:T", "theme", "AI datacenters", -1, 3, 1], PLACED.nodes[1]] };
+  assert.equal(placePage(reliableTheme, { key: "a.example/micron" }).openingNode, 0);
+  assert.deepEqual(placePage(PLACED, { key: "paper.example/tokyo" }), { story: 1, path: [], openingNode: null, storyReliable: false });
 });

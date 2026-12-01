@@ -4,6 +4,7 @@ import { INTERESTS } from "./interests.mjs";
 
 export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
+export const PLACEMENT_MIN_SHARED = 2;
 const utf8 = new TextEncoder();
 
 function domainOf(key) {
@@ -88,4 +89,45 @@ export function buildPlacement({ index, nodes = [], parents = [], titles = new M
     else high = middle - 1;
   }
   return build(low);
+}
+
+const lookups = new WeakMap();
+
+function lookup(placement) {
+  if (!lookups.has(placement)) {
+    const keys = new Map();
+    const pages = new Array(placement.stories.length).fill(0);
+    for (const [key, story] of placement.pages) {
+      if (!keys.has(key)) keys.set(key, story);
+      pages[story]++;
+    }
+    lookups.set(placement, { keys, pages, terms: placement.stories.map((story) => story[5].split(" ").filter(Boolean)) });
+  }
+  return lookups.get(placement);
+}
+
+export function placePage(placement, { key, title } = {}) {
+  if (!placement?.stories?.length) return null;
+  const { keys, pages, terms } = lookup(placement);
+  let story = typeof key === "string" && keys.has(key) ? keys.get(key) : -1;
+  if (story < 0 && typeof title === "string") {
+    const wanted = new Set(titleTerms(title));
+    let best = null;
+    if (wanted.size >= PLACEMENT_MIN_SHARED) {
+      terms.forEach((list, index) => {
+        const shared = list.filter((term) => wanted.has(term)).length;
+        if (shared < PLACEMENT_MIN_SHARED) return;
+        if (!best || shared > best.shared || (shared === best.shared && pages[index] > best.pages)) best = { index, shared, pages: pages[index] };
+      });
+    }
+    story = best ? best.index : -1;
+  }
+  if (story < 0 || !placement.stories[story]) return null;
+  const path = [];
+  for (let node = placement.stories[story][2]; node >= 0 && node < placement.nodes.length; node = placement.nodes[node][3]) {
+    if (path.length && node >= path.at(-1)) break;
+    path.push(node);
+  }
+  const reliable = path.filter((node) => placement.nodes[node][5] === 1);
+  return { story, path, openingNode: reliable.length ? reliable.at(-1) : null, storyReliable: placement.stories[story][4] === 1 };
 }
