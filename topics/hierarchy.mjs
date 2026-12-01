@@ -6,6 +6,7 @@ export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
 export const EMBEDDING_BATCH_SIZE = 32;
 export const STORYLINE_JOIN = 0.8;
 export const THEME_JOIN = 0.65;
+export const THEME_CARRY_OVERLAP = 0.5;
 export const HIERARCHY_STORIES_PER_RUN = 600;
 export const HIERARCHY_NAMES_PER_RUN = 60;
 export const HIERARCHY_NAME_ATTEMPTS = 5;
@@ -103,6 +104,27 @@ export function completeJoin(vector, groups, threshold) {
     }
   }
   return best;
+}
+
+export function carryThemeIds(previous, clusters) {
+  const pairs = [];
+  clusters.forEach((cluster, index) => {
+    const members = new Set(cluster);
+    for (const [id, list] of previous) {
+      const shared = list.filter((member) => members.has(member)).length;
+      const overlap = shared / (cluster.length + list.length - shared);
+      if (shared && overlap >= THEME_CARRY_OVERLAP) pairs.push({ id, index, overlap });
+    }
+  });
+  pairs.sort((a, b) => b.overlap - a.overlap || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) || a.index - b.index);
+  const carried = clusters.map(() => null);
+  const taken = new Set();
+  for (const { id, index } of pairs) {
+    if (taken.has(id) || carried[index]) continue;
+    taken.add(id);
+    carried[index] = id;
+  }
+  return carried;
 }
 
 export function nearestInterest(vector, centroids) {
@@ -309,12 +331,10 @@ export async function updateHierarchy(env, index, now, naming = {}) {
   }
 
   const retired = new Set();
-  const touchedThemes = new Set();
   const members = groupBy(rows, (row) => row.storyline);
   for (const id of touched) {
     const node = nodes.get(id);
     if (!node) continue;
-    if (node.parent) touchedThemes.add(node.parent);
     const list = members.get(id) || [];
     if (list.length < 2) {
       for (const story of list) {
@@ -330,62 +350,32 @@ export async function updateHierarchy(env, index, now, naming = {}) {
     node.changed = true;
   }
 
-  const themeMembers = new Map();
-  for (const node of nodes.values()) {
-    if (node.level !== "storyline" || !node.parent) continue;
-    if (!themeMembers.has(node.parent)) themeMembers.set(node.parent, new Map());
-    themeMembers.get(node.parent).set(node.id, node.centroid);
-  }
-  for (const id of [...touched].sort()) {
-    const node = nodes.get(id);
-    if (!node?.parent) continue;
-    const siblings = themeMembers.get(node.parent);
-    if ([...siblings].every(([other, center]) => other === id || cosine(node.centroid, center) >= THEME_JOIN)) continue;
-    siblings.delete(id);
-    touchedThemes.add(node.parent);
-    node.parent = null;
-    node.changed = true;
-  }
-  const orphans = [];
-  for (const node of [...nodes.values()].sort((left, right) => (left.id < right.id ? -1 : 1))) {
-    if (node.level !== "storyline" || node.parent) continue;
-    const parent = completeJoin(node.centroid, [...themeMembers].map(([theme, list]) => [theme, list.values()]), THEME_JOIN);
-    if (!parent) {
-      orphans.push({ id: node.id, vector: node.centroid });
-      continue;
-    }
-    themeMembers.get(parent).set(node.id, node.centroid);
+  const storylines = [...nodes.values()].filter(({ level }) => level === "storyline").sort((left, right) => (left.id < right.id ? -1 : 1));
+  const previous = groupBy(storylines.map((node) => [node.id, node]), (node) => node.parent);
+  const clusters = linkClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), THEME_JOIN)
+    .filter((cluster) => cluster.length > 1);
+  const carried = carryThemeIds(previous, clusters);
+  const themeOf = new Map();
+  clusters.forEach((cluster, index) => {
+    const id = carried[index] || "theme:" + crypto.randomUUID();
+    if (!carried[index]) nodes.set(id, { id, level: "theme", parent: null, created: true });
+    const theme = nodes.get(id);
+    theme.centroid = centroid(cluster.map((member) => nodes.get(member).centroid));
+    theme.interest = majorityInterest(cluster.map((member) => nodes.get(member).interest), theme.centroid, interests);
+    theme.changed = true;
+    for (const member of cluster) themeOf.set(member, id);
+  });
+  for (const node of storylines) {
+    const parent = themeOf.get(node.id) || null;
+    if (parent === node.parent) continue;
     node.parent = parent;
     node.changed = true;
-    touchedThemes.add(parent);
   }
-  for (const cluster of linkClusters(orphans, THEME_JOIN)) {
-    if (cluster.length < 2) continue;
-    const id = "theme:" + crypto.randomUUID();
-    nodes.set(id, { id, level: "theme", parent: null, created: true });
-    for (const member of cluster) {
-      nodes.get(member).parent = id;
-      nodes.get(member).changed = true;
-    }
-    touchedThemes.add(id);
-  }
-  const children = groupBy([...nodes].filter(([, node]) => node.level === "storyline"), (node) => node.parent);
-  for (const id of touchedThemes) {
-    const theme = nodes.get(id);
-    if (!theme) continue;
-    const list = children.get(id) || [];
-    if (list.length < 2) {
-      for (const child of list) {
-        nodes.get(child).parent = null;
-        nodes.get(child).changed = true;
-      }
-      nodes.delete(id);
-      retired.add(id);
-      continue;
-    }
-    theme.centroid = centroid(list.map((child) => nodes.get(child).centroid));
-    theme.interest = majorityInterest(list.map((child) => nodes.get(child).interest), theme.centroid, interests);
-    theme.changed = true;
+  const kept = new Set(carried.filter(Boolean));
+  for (const node of [...nodes.values()]) {
+    if (node.level !== "theme" || node.created || kept.has(node.id)) continue;
+    nodes.delete(node.id);
+    retired.add(node.id);
   }
 
   const labels = new Map(index.topics.map(({ id, label }) => [id, label]));

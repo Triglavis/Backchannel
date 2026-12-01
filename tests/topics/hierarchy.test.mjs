@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
+import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
   HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { buildPlacement, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
@@ -245,6 +245,50 @@ test("a storyline that drifts away from its theme leaves it", async (t) => {
   const all = await nodes(db);
   assert.deepEqual(all.filter(({ level }) => level === "theme"), []);
   assert.ok(all.every(({ parent_id }) => parent_id === null));
+});
+
+test("theme ids carry to the cluster that overlaps most", () => {
+  const previous = new Map([["theme:a", ["L1", "L2"]], ["theme:b", ["L3", "L4", "L5", "L6"]]]);
+  assert.deepEqual(carryThemeIds(previous, [["L1", "L2", "L7"], ["L3", "L4", "L5"], ["L6", "L8"]]), ["theme:a", "theme:b", null]);
+  assert.deepEqual(carryThemeIds(previous, [["L1", "L9", "L10"]]), [null]);
+  assert.deepEqual(carryThemeIds(new Map(), [["L1", "L2"]]), [null]);
+});
+
+const pairAt = (id, angle, extra) => [story(id + "1", angle, { extra }), story(id + "2", angle, { extra })];
+
+async function themeOf(db, stories) {
+  const line = (await parents(db)).get(stories[0].id).storyline_id;
+  return (await nodes(db)).find(({ id }) => id === line).parent_id;
+}
+
+test("themes are rebuilt from all events each refresh", async (t) => {
+  const db = await database(t);
+  const env = { TOPICS_DB: db, AI: seedAI() };
+  const [A, B, C, D] = [pairAt("RA", 0), pairAt("RB", 45), pairAt("RC", 45, { 2: 0.839 }), pairAt("RD", 45, { 2: 0.252, 3: 0.8 })];
+  await embed(db, [...A, ...B, ...C, ...D]);
+  await updateHierarchy(env, publish([...A, ...B]), NOW);
+  const [first] = (await nodes(db)).filter(({ level }) => level === "theme");
+  assert.ok(first);
+  await updateHierarchy(env, publish([...A, ...B, ...C, ...D]), NOW + 1);
+  const shared = await themeOf(db, B);
+  assert.ok(shared);
+  assert.equal(await themeOf(db, C), shared);
+  assert.equal(await themeOf(db, D), shared);
+  assert.equal(await themeOf(db, A), null);
+  assert.ok(!(await nodes(db)).some(({ id }) => id === first.id));
+});
+
+test("a theme that gains an event keeps its id and name", async (t) => {
+  const db = await database(t);
+  const [A, B, C] = [pairAt("KA", 0), pairAt("KB", 40), pairAt("KC", 20, { 2: 0.839 })];
+  await embed(db, [...A, ...B, ...C]);
+  const ai = namingAI(["Memory works"]);
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([...A, ...B]), NOW);
+  const [theme] = await names(db, "theme");
+  assert.equal(theme.name, "Memory works");
+  await updateHierarchy({ TOPICS_DB: db, AI: ai }, publish([...A, ...B, ...C]), NOW + 1);
+  for (const stories of [A, B, C]) assert.equal(await themeOf(db, stories), theme.id);
+  assert.deepEqual((await names(db, "theme")).map(({ id, name }) => [id, name]), [[theme.id, "Memory works"]]);
 });
 
 test("a storyline left with one story is retired and the story stands alone", async (t) => {
