@@ -1934,3 +1934,37 @@ test("a Sidebar card for a topic spanning two events takes the tab to that topic
 	await page.waitForURL("https://backchnnl.app/?topic=" + encodeURIComponent(saga.id));
 	assert.deepEqual(app.errors, []);
 });
+
+test("a story inside a multi-story event opens the event's Topic Article instead of its own", async (t) => {
+	const app = await openReader({ responses: [
+		{ match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() },
+		placementRoute({
+			nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, 1]],
+			stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 0, 3, 1, "telescope dome"]],
+			pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+		}),
+	] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	assert(await waitFor(() => placementTraffic(app).length > 0, 5000));
+	await page.waitForTimeout(300);
+	await page.goto(base + "?topic=" + encodeURIComponent(topics[0].id));
+	await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	assert.equal(new URL(page.url()).searchParams.get("topic"), harborWeek.id);
+	assert.deepEqual(traffic(app).map(({ url }) => new URL(url).searchParams.get("id")), [harborWeek.id], "the story's own article is never requested");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a story alone in its event keeps its own Topic Article", async (t) => {
+	const app = await openReader({ responses: [placementRoute()] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	assert(await waitFor(() => placementTraffic(app).length > 0, 5000));
+	await page.waitForTimeout(300);
+	await page.goto(base + "?topic=" + encodeURIComponent(topics[0].id));
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	assert.equal(new URL(page.url()).searchParams.get("topic"), topics[0].id);
+	assert.deepEqual(app.errors, []);
+});

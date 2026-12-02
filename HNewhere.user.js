@@ -53840,7 +53840,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				preview: existing?.preview || original.preview,
 				sharedAt: existing?.sharedAt || original.sharedAt, discussions: [...discussions.values()].slice(0, 64) });
 		}
-		const combined = appTopicSourceArticle(group.label, group.id, [...sources.values()]);
+		const label = (reading.publicId && reading.publicId !== group.id && remote?.topic?.label) || group.label;
+		const combined = appTopicSourceArticle(label, group.id, [...sources.values()]);
 		combined.artwork = combined.sources.length ? parseSharedTopicImage(index?.topics.get(reading.publicId)?.image || group.image) : null;
 		if (!remote) return combined;
 		const refs = new Set(combined.sources.map((source) => source.id));
@@ -54013,7 +54014,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			.filter(Boolean).map(topicArticleLinkKey));
 		reading.local = appTopicSourceArticle(group.label, group.id, appTopicReadingSources(rows, looks));
 		const index = sharedTopicCache?.index;
-		const id = reading.standalone ? group.id : publicTopicForReading(group, index) || (index?.topics.has(reading.addressId) ? reading.addressId : null);
+		const chosen = reading.standalone ? group.id : publicTopicForReading(group, index) || (index?.topics.has(reading.addressId) ? reading.addressId : null);
+		const id = chosen && await placedArticleId(chosen);
+		if (appState.topicArticle !== reading || revision !== reading.revision) return;
 		const changedTopic = id !== reading.publicId;
 		if (changedTopic || (id && reading.edition !== index?.generatedAt)) {
 			reading.abort?.abort();
@@ -54028,6 +54031,32 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 		if (id && reading.retryAt && reading.retryAt <= Date.now()) return fetchAppTopicArticle(reading);
 		showAppTopicArticle(reading);
+	}
+
+	async function placedArticleId(id) {
+		if (!/^(?:story|coverage):/.test(id)) return id;
+		let placement = topicPlacementCache?.placement;
+		if (!placement) {
+			const saved = await storedTopicPlacement().catch(() => null);
+			placement = saved?.revision === TOPIC_PLACEMENT_REVISION ? saved.placement : null;
+		}
+		const story = placement?.storyAt.get(id);
+		if (story === undefined) return id;
+		const path = [];
+		for (let node = placement.stories[story].parent; node >= 0 && path.length < 4; node = placement.nodes[node].parent) path.push(node);
+		const node = path.find((position) => placement.nodes[position].level === "theme") ?? path[0];
+		if (node === undefined) return id;
+		let spanned = 0;
+		for (const entry of placement.stories) {
+			for (let parent = entry.parent, depth = 0; parent >= 0 && depth < 4; parent = placement.nodes[parent].parent, depth++) {
+				if (parent === node) {
+					spanned++;
+					break;
+				}
+			}
+			if (spanned >= 2) return placement.nodes[node].id;
+		}
+		return id;
 	}
 
 	function closeAppTopicArticle() {
