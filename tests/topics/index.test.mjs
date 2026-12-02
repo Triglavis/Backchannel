@@ -667,6 +667,44 @@ test("publisher sharing links keep one story address across headline changes and
   assert.equal(next.redirects["story:gift"], "story:original");
 });
 
+test("share links from Substack, YouTube and other publishers keep one story", () => {
+  const shorts = "youtube.com/shorts/8WYjx2S_qUU";
+  const letter = "open.substack.com/pub/popularinformation/p/the-collapse-of-the-trump-crypto";
+  const journal = "www.wsj.com/politics/policy/senate-leader-vote-schumer-van-hollen-4f2a";
+  const magazine = "www.theatlantic.com/ideas/archive/2026/12/blue-wave-promise-democrats/684512";
+  const family = "This is why starting a family feels impossible #economy";
+  const empire = "The collapse of the Trump crypto empire";
+  const records = [
+    [shorts + "?si=vwkRUuxUsVUNykT0", "story:short-a", family],
+    [shorts + "?si=O-bciUpZwRn6b3nh", "story:short-b", family],
+    ["www.youtube.com/watch?v=AAA111&list=PL1&index=3", "story:watch-a", "A city council meeting, explained"],
+    ["www.youtube.com/watch?pp=x&si=y&v=AAA111", "story:watch-b", "A city council meeting, explained"],
+    ["www.youtube.com/watch?si=z&v=BBB222", "story:watch-other", "A city council meeting, explained"],
+    [letter + "?r=cwwl", "story:letter-a", empire],
+    [letter + "?r=1upllc", "story:letter-b", empire],
+    [journal + "?st=abc123", "story:journal-a", "Schumer survives Van Hollen challenge"],
+    [journal + "?st=def456", "story:journal-b", "Schumer survives Van Hollen challenge"],
+    [magazine + "?gift=one", "story:magazine-a", "Don’t waste the promise of the blue wave"],
+    [magazine + "?gift=two", "story:magazine-b", "Don’t waste the promise of the blue wave"],
+    ["forum.example/thread?r=1", "story:forum-a", empire],
+    ["forum.example/thread?r=2", "story:forum-b", empire],
+  ];
+  const topics = records.map(([, id, label]) => ({ id, kind: "story", label }));
+  const pages = records.map(([key, id], position) => ({ key, topicIds: [id], posts: [["hn:" + position, position]] }));
+  const previous = { body: JSON.stringify({ topics, pages }), page_timestamps: JSON.stringify(pages.map(() => START)) };
+  const published = JSON.parse(buildTopicsIndex({ generatedAt: new Date(START + DAY).toISOString(), topics: [], pages: [] }, previous).body);
+  const owner = new Map(published.pages.map(({ key, topicIds }) => [key, topicIds[0]]));
+  const same = (a, b) => owner.get(records[a][0]) === owner.get(records[b][0]);
+  assert(same(0, 1), "YouTube share ids are the same short");
+  assert(same(2, 3), "playlist and share parameters are the same video");
+  assert(!same(3, 4), "a different video id is a different video");
+  assert(same(5, 6), "Substack referral links are the same post");
+  assert(same(7, 8), "WSJ share tokens are the same article");
+  assert(same(9, 10), "Atlantic gift links are the same article");
+  assert(!same(11, 12), "an r parameter elsewhere can name a different page");
+  assert.equal(published.topics.length, records.length - 5);
+});
+
 test("a reviewed one-link topic keeps its address and title when it gains a second perspective", () => {
   for (const kind of ["story", "coverage"]) {
     const prior = { id: `${kind}:first`, kind, label: "A telescope finds a new cloud" };
