@@ -981,7 +981,7 @@ test("a page with no discussion offers its event's discussion from the (BC) butt
 	const { page } = app;
 	const button = page.locator("#hn-submit-button[data-hnewhere-related]");
 	await button.waitFor();
-	assert.equal(await button.evaluate((node) => getComputedStyle(node).opacity), "0.5");
+	assert.equal(await button.evaluate((node) => getComputedStyle(node).opacity), "1");
 	assert.match(await button.getAttribute("aria-label"), /3 comments on the same event/);
 	await button.click();
 	const notice = page.locator("#comments-content .sidebar-topic .settings-notice");
@@ -1195,7 +1195,7 @@ function longThreadResponses(id, count) {
 	];
 }
 
-test("a resize after the (BC) button is replaced keeps it at half opacity", async (t) => {
+test("a resize after the (BC) button is replaced keeps its regular look", async (t) => {
 	const app = await openQuietPage();
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1205,7 +1205,7 @@ test("a resize after the (BC) button is replaced keeps it at half opacity", asyn
 	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
 	await page.setViewportSize({ width: 1180, height: 760 });
 	await page.waitForTimeout(400);
-	assert.equal(await page.locator("#hn-submit-button[data-hnewhere-related]").evaluate((node) => getComputedStyle(node).opacity), "0.5");
+	assert.equal(await page.locator("#hn-submit-button[data-hnewhere-related]").evaluate((node) => getComputedStyle(node).opacity), "1");
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1624,19 +1624,19 @@ test("Extended discussion keeps its own small link style inside the header tools
 	assert.deepEqual(app.errors, []);
 });
 
-test("the (BC) button on a page with a related event shows at half opacity without a ring or badge", async (t) => {
+test("the (BC) button on a page with a related event keeps its regular look without a ring or badge", async (t) => {
 	const app = await openQuietPage();
 	t.after(() => app.browser.close());
 	const { page } = app;
 	const button = page.locator("#hn-submit-button[data-hnewhere-related]");
 	await button.waitFor();
 	const style = await button.evaluate((node) => ({ opacity: getComputedStyle(node).opacity, outline: getComputedStyle(node).outlineStyle }));
-	assert.deepEqual(style, { opacity: "0.5", outline: "none" });
+	assert.deepEqual(style, { opacity: "1", outline: "none" });
 	assert.equal(await page.locator("#hn-related-count").count(), 0);
 	assert.deepEqual(app.errors, []);
 });
 
-const relatedNotice = "No discussions were found on any of the enabled sources for this link. Showing discussion from other links covering the same topic.";
+const relatedNotice = "No discussions found for this page. Showing discussions from other links covering the same topic.";
 
 async function openRelatedView(options) {
 	const app = await openQuietPage(options);

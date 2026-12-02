@@ -13865,8 +13865,7 @@ html[data-backchannel-installed] .chin {
 			color: "white",
 		});
 
-		if (button.dataset.hnewhereRelated) pinButtonStyle(button, { opacity: "0.5" });
-		else button.style.opacity = "1";
+		button.style.opacity = "1";
 
 		applyButtonAppearance(button);
 
@@ -46588,7 +46587,7 @@ ${readingListShareHTML()}
 <div class="toast-viewport">${TOAST_HTML}</div>
 <div id="app-reading">
 <section id="app-article" aria-label="Article">
-<div class="app-pane-head"><button id="app-toggle-list" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Front\u00a0Pages" title="${escapeHTML(appShortcutTip("front-pages"))}">${APP_LIST_TOGGLE_ICON}</button><span class="app-pane-middle"><span id="app-article-actions" class="app-article-actions" hidden></span><button id="app-view-toggle" class="app-head-icon app-article-disc app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutTip("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
+<div class="app-pane-head"><button id="app-toggle-list" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Front\u00a0Pages" title="${escapeHTML(appShortcutName("front-pages"))}">${APP_LIST_TOGGLE_ICON}</button><span class="app-pane-middle"><span id="app-article-actions" class="app-article-actions" hidden></span><button id="app-view-toggle" class="app-head-icon app-article-disc app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutName("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
 <div id="app-article-scroll">
 <div id="app-article-body" class="app-article-body" data-mode="empty"><div class="app-article-note">Pick an article to read it here, with what people said about it beside it.</div></div>
 <nav id="app-article-coverage" class="app-article-nav" aria-labelledby="app-article-coverage-title" hidden><h2 id="app-article-coverage-title">Related coverage</h2><ul></ul></nav>
@@ -48825,7 +48824,7 @@ ${readingListShareHTML()}
 				!button.closest('#app-rail, .app-tip, [role="menu"], [role="listbox"]') &&
 				!button.matches('[role^="menuitem"], [role="tab"], .source-help, .settings-tooltip-anchor, [aria-expanded="true"]') &&
 				iconTipText(button) &&
-				(button.innerText || "").trim().length <= 2,
+				((button.innerText || "").trim().length <= 2 || parseFloat(getComputedStyle(button).fontSize) === 0),
 		);
 	}
 
@@ -49648,6 +49647,10 @@ ${readingListShareHTML()}
 		return [binding.mod && "Ctrl", binding.alt && "Alt", shifted && "Shift", key].filter(Boolean).join("+");
 	}
 
+	function appShortcutName(id) {
+		return APP_SHORTCUTS.find((action) => action.id === id).label;
+	}
+
 	function appShortcutTip(id) {
 		const label = APP_SHORTCUTS.find((action) => action.id === id).label;
 		const first = appShortcuts.enabled ? appShortcuts.bindings[id][0] : null;
@@ -49663,9 +49666,9 @@ ${readingListShareHTML()}
 		}
 
 		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutTip("search");
-		shadow.querySelector("#app-toggle-list").title = appShortcutTip("front-pages");
-		shadow.querySelector("#app-toggle-discussion").title = appShortcutTip("discussion");
-		shadow.querySelector("#app-bar-discussion").title = appShortcutTip("discussion");
+		shadow.querySelector("#app-toggle-list").title = appShortcutName("front-pages");
+		shadow.querySelector("#app-toggle-discussion").title = appShortcutName("discussion");
+		shadow.querySelector("#app-bar-discussion").title = appShortcutName("discussion");
 	}
 
 	const APP_RECORD_IGNORES = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock", "Hyper", "Super", "Symbol", "SymbolLock", "Dead", "Unidentified", "Process"]);
@@ -53364,7 +53367,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		button.dataset.hnewhereRelated = String(related.comments);
 		button.title = label;
 		button.setAttribute("aria-label", label);
-		pinButtonStyle(button, { opacity: "0.5" });
 	}
 
 	async function sidebarEventDiscussions(nodeId) {
@@ -53423,7 +53425,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const notice = document.createElement("div");
 			notice.className = "settings-notice sidebar-topic-alert";
 			notice.setAttribute("role", "status");
-			notice.textContent = "No discussions were found on any of the enabled sources for this link. Showing discussion from other links covering the same topic.";
+			notice.textContent = "No discussions found for this page. Showing discussions from other links covering the same topic.";
 			section.append(notice);
 		}
 		const title = document.createElement("h3");

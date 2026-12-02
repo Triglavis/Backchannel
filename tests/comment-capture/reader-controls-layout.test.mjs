@@ -355,3 +355,22 @@ test('every ARIA id reference in Reader names an element that exists', {timeout:
     assert.deepEqual(await broken(), [], 'an open article');
   } finally {await app.browser.close()}
 });
+
+test('the chin\'s Save control and pane toggles show plain tooltips', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const tip = app.page.locator('.app-tip.icon-tip');
+    for (const [selector, name] of [['#app-article-actions [data-item-action="save"]', 'Save'], ['#app-toggle-list', 'Front Pages'], ['#app-toggle-discussion', 'Discussion']]) {
+      const control = app.page.locator(selector);
+      await control.hover();
+      await tip.waitFor();
+      assert.equal((await tip.textContent()).replace(/\u00a0/g, ' '), name, selector);
+      await app.page.mouse.move(800, 940);
+      await tip.waitFor({state: 'hidden'});
+    }
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
