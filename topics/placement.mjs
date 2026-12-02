@@ -2,7 +2,7 @@ import { titleTerms } from "./grouping.mjs";
 import { indexStories, isReliable } from "./hierarchy.mjs";
 import { INTERESTS } from "./interests.mjs";
 
-export const PLACEMENT_LEVELS = new Set(["storyline"]);
+export const PLACEMENT_LEVELS = new Set(["storyline", "theme"]);
 export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
 export const PLACEMENT_EVENT_POSTS = 12;

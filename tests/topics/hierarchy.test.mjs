@@ -789,24 +789,25 @@ function placementFixture(count = 4) {
   return { index: publish(stories), nodes, parents, titles, generatedAt: NOW };
 }
 
-test("placement lists named events and leaves themes out", () => {
-  assert.deepEqual([...PLACEMENT_LEVELS], ["storyline"]);
+test("placement lists named topics above their events", () => {
+  assert.deepEqual([...PLACEMENT_LEVELS], ["storyline", "theme"]);
   const placement = JSON.parse(buildPlacement(placementFixture()));
   assert.equal(placement.version, 1);
   assert.equal(placement.generatedAt, new Date(NOW).toISOString());
   assert.deepEqual(placement.interests, INTERESTS.map(({ id }) => id));
-  assert.deepEqual(placement.nodes.map(([id, level, name]) => [id, level, name]), [["storyline:L", "storyline", "Memory shortages"]]);
-  const [storyline] = placement.nodes;
-  assert.equal(storyline[3], -1);
+  assert.deepEqual(placement.nodes.map(([id, level, name]) => [id, level, name]), [["theme:T", "theme", "AI datacenters"], ["storyline:L", "storyline", "Memory shortages"]]);
+  const [topic, storyline] = placement.nodes;
+  assert.equal(topic[3], -1);
+  assert.equal(storyline[3], 0);
   assert.equal(storyline[4], INTERESTS.findIndex(({ id }) => id === "technology"));
   assert.equal(storyline[5], 1);
   const first = placement.stories[0];
   assert.equal(first[0], "story:P0");
-  assert.equal(first[2], 0);
+  assert.equal(first[2], 1);
   assert.equal(first[4], 0);
   assert.match(first[5], /\bsamsung\b/);
   assert.ok(first[5].split(" ").length <= 12);
-  assert.equal(placement.stories[3][2], -1);
+  assert.equal(placement.stories[3][2], 0, "a story in an unnamed event sits under its named topic");
   assert.deepEqual(placement.pages[0], ["outlet0.example/2026/12/gpu-0", 0]);
   for (const [index, entry] of placement.nodes.entries()) assert.ok(entry[3] < index);
 });
@@ -991,7 +992,7 @@ test("an event carries its stories' discussions, largest first and at most twelv
   fixture.index.pages[2].posts = Array.from({ length: 14 }, (_v, n) => ["lemmy:" + n, n]);
   fixture.index.pages[3].posts = [["hn:9", 500]];
   const placement = JSON.parse(buildPlacement(fixture));
-  const [storyline] = placement.nodes;
+  const storyline = placement.nodes.find(([id]) => id === "storyline:L");
   assert.deepEqual(storyline[6].slice(0, 4).map(([key, comments]) => [key, comments]), [["hn:2", 90], ["hn:1", 41], ["lemmy:13", 13], ["lemmy:12", 12]]);
   assert.equal(storyline[6].length, PLACEMENT_EVENT_POSTS);
   assert.equal(storyline[6].some(([key]) => key === "hn:9"), false);
@@ -1006,7 +1007,7 @@ test("an attached story's discussions count toward its event", () => {
   fixture.attachments = [{ story_id: "story:P3", storyline_id: "storyline:L", judged_at: NOW }];
   fixture.index.pages[3].posts = [["hn:9", 500]];
   const placement = JSON.parse(buildPlacement(fixture));
-  const [storyline] = placement.nodes;
+  const storyline = placement.nodes.find(([id]) => id === "storyline:L");
   assert.deepEqual(storyline[6][0].slice(0, 2), ["hn:9", 500]);
   assert.equal(placement.stories[storyline[6][0][2]][0], "story:P3");
 });
@@ -1059,11 +1060,12 @@ test("placement files an event and its stories under the model's section and ign
   fixture.parents = fixture.parents.map((row) => ({ ...row, interest: "sports" }));
   const section = (id) => INTERESTS.findIndex((interest) => interest.id === id);
   const placement = JSON.parse(buildPlacement({ ...fixture, filings: [{ node_id: "storyline:L", name: "Memory shortages", interest: "business" }] }));
-  assert.equal(placement.nodes.find(([id]) => id === "storyline:L")[4], section("business"));
-  const inEvent = placement.stories.filter(([, , parent]) => parent === 0);
+  const event = placement.nodes.findIndex(([id]) => id === "storyline:L");
+  assert.equal(placement.nodes[event][4], section("business"));
+  const inEvent = placement.stories.filter(([, , parent]) => parent === event);
   assert.ok(inEvent.length > 0);
   assert.ok(inEvent.every(([, , , interest]) => interest === section("business")));
-  assert.ok(placement.stories.filter(([, , parent]) => parent === -1).every(([, , , interest]) => interest === section("sports")));
+  assert.ok(placement.stories.filter(([, , parent]) => parent !== event).every(([, , , interest]) => interest === section("sports")));
   const stale = JSON.parse(buildPlacement({ ...fixture, filings: [{ node_id: "storyline:L", name: "Renamed since", interest: "business" }] }));
-  assert.equal(stale.nodes[0][4], section("sports"));
+  assert.equal(stale.nodes.find(([id]) => id === "storyline:L")[4], section("sports"));
 });
