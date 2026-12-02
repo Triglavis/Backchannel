@@ -31374,10 +31374,16 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}
 	}
 
+	function keepDiscussionLoading(ui) {
+		const waiting = ui.body.querySelector(":scope > .discussion-loading") || discussionLoading();
+		for (const child of [...ui.body.childNodes]) if (child !== waiting) child.remove();
+		if (!waiting.isConnected) ui.body.append(waiting);
+		return waiting;
+	}
+
 	function prepareDiscussionStream(stories, ui, settings) {
 		const menuState = captureDiscussionMenu(ui);
-		const waiting = discussionLoading();
-		ui.body.replaceChildren(waiting);
+		const waiting = keepDiscussionLoading(ui);
 		mountSidebarTopicHead(ui);
 		renderedFor = openPageKey();
 		renderedDiscussions = stories;
@@ -31432,15 +31438,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
-		ui.body.innerHTML = "";
+		const waiting = keepDiscussionLoading(ui);
 		mountSidebarTopicHead(ui);
 
 		if (kept && !bar) {
-			ui.body.appendChild(kept._hnewhereDock.home());
+			ui.body.insertBefore(kept._hnewhereDock.home(), waiting);
 		}
-
-		const waiting = discussionLoading();
-		ui.body.appendChild(waiting);
 
 		setSidebarRestingSubtitle(ui, "");
 

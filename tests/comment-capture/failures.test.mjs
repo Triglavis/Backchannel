@@ -635,3 +635,34 @@ test("queued discussions get their own timeout instead of expiring before the re
     await app.browser.close();
   }
 });
+
+test("a Sidebar discussion load keeps one loader running instead of restarting it", async () => {
+	const app = await launchApp({
+		topHosts: [new URL(STORIES[0].url).hostname], sharedStore: true,
+		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true, lemmy: true } },
+		responses: [{ match: (url) => /lemmy|\/api\/v3\//.test(url), delay: 1500, json: { posts: [] } }],
+	});
+	try {
+		const { page } = app;
+		await page.addInitScript(() => {
+			window.loaderInsertions = 0;
+			const watch = () => {
+				const host = document.querySelector("[data-hnewhere-sidebar]");
+				if (!host?.shadowRoot) return setTimeout(watch, 10);
+				new MutationObserver((records) => {
+					for (const record of records) for (const node of record.addedNodes) {
+						const loader = node.nodeType === 1 && (node.matches(".discussion-loading") ? node : node.querySelector(".discussion-loading"));
+						if (loader && !loader.parentElement?.classList.contains("top-level-comments")) window.loaderInsertions++;
+					}
+				}).observe(host.shadowRoot, { childList: true, subtree: true });
+			};
+			watch();
+		});
+		await page.goto(STORIES[0].url);
+		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 15000 });
+		assert.equal(await page.evaluate(() => window.loaderInsertions), 1);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
