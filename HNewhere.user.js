@@ -13865,7 +13865,8 @@ html[data-backchannel-installed] .chin {
 			color: "white",
 		});
 
-		button.style.opacity = "1";
+		if (button.dataset.hnewhereRelated) pinButtonStyle(button, { opacity: "0.5" });
+		else button.style.opacity = "1";
 
 		applyButtonAppearance(button);
 
@@ -16445,8 +16446,6 @@ html[data-backchannel-installed] .chin {
 		button._dragController?.cleanup?.();
 		button._cleanup?.();
 		button.remove();
-		const badge = document.getElementById("hn-related-count");
-		if (badge && (badge._hnewhereFor === button || !badge._hnewhereFor?.isConnected)) badge.remove();
 		queueUpdateDot();
 	}
 
@@ -16507,7 +16506,7 @@ html[data-backchannel-installed] .chin {
 			refreshSidebarSubtitle(ui);
 
 			const picking = Boolean(ui.body?.querySelector(".source-picker"));
-			const stranded = on && !sidebarHasDiscussion && !picking;
+			const stranded = on && !sidebarHasDiscussion && !picking && !currentSidebarTopic();
 
 			toggle.disabled = panel.classList.contains("queue-only") || stranded;
 			toggle.title = stranded
@@ -16519,7 +16518,7 @@ html[data-backchannel-installed] .chin {
 					: browseLabel();
 
 			if (!on) {
-				setWordmarkLocation(ui, sidebarHasDiscussion ? "Discussion" : "");
+				setWordmarkLocation(ui, sidebarHasDiscussion || currentSidebarTopic() ? "Discussion" : "", { elsewhere: Boolean(currentSidebarTopic() && !sidebarTopicView.alert) });
 			}
 
 			if (on) {
@@ -19824,7 +19823,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		const isCurrent = () => !state || (state.sequence === sequence && isBrowsing(ui));
 
-		if (sidebarHasDiscussion) {
+		if (sidebarHasDiscussion || currentSidebarTopic()) {
 			setWordmarkLocation(ui, "Discussion", { elsewhere: true });
 		} else {
 			setWordmarkLocation(ui, "");
@@ -40572,15 +40571,22 @@ ${TOPIC_CARD_CSS}
 .browse-home #app-list-view { border-bottom:0; }
 .sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
 .sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
-.sidebar-topic .app-topic-trail { display:flex; flex-wrap:wrap; align-items:center; gap:0 2px; color:var(--meta); font-size:12px; font-weight:400; }
-.sidebar-topic .app-topic-crumb { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
+.sidebar-topic .app-topic-trail { display:flex; flex-wrap:nowrap; align-items:center; gap:0 2px; min-width:0; overflow:hidden; white-space:nowrap; color:var(--meta); font-size:12px; font-weight:400; }
+.sidebar-topic .app-topic-trail:empty { display:none; }
+.sidebar-topic .app-topic-crumb { flex:0 1000 auto; min-width:1.5em; overflow:hidden; padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
+.sidebar-topic .app-topic-crumb:first-child { flex-shrink:1; }
+.sidebar-topic .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100; }
+.sidebar-topic .app-topic-crumb-sep { flex:none; }
+.sidebar-topic > .sidebar-topic-alert { margin:-6px 0 6px; }
+.sidebar-topic h3 a { color:inherit; text-decoration:none; }
+.sidebar-topic h3 a:is(:hover, :focus-visible) { text-decoration:underline; }
 .sidebar-topic button.app-topic-crumb:is(:hover, :focus-visible) { color:var(--accent); text-decoration:underline; }
 .sidebar-topic span.app-topic-crumb { cursor:default; }
 .sidebar-topic .app-topic-crumb-sep { padding:0 1px; }
 #panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
 #panel.topic-view .sidebar-extended-link { display:none; }
-.sidebar-extended-link { margin:0 auto 0 4px; padding:2px 0; border:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
-.sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
+#sidebar-discussion-tools .sidebar-extended-link { display:inline-block; width:auto; height:auto; margin:0 auto 0 4px; padding:2px 0; border:0; border-radius:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
+#sidebar-discussion-tools .sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
 .comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
 `;
 
@@ -41725,8 +41731,12 @@ ${BOOKMARK_DIALOG_CSS}
 	font:normal .77em/1.45 var(--topic-sans);
 }
 .app-topic-article .bc-reader-byline { margin:.55em 0 0; }
-.app-topic-trail { display:flex; flex-wrap:wrap; align-items:center; gap:0 2px; margin:0 0 .45em; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); }
+.app-topic-trail { display:flex; flex-wrap:nowrap; align-items:center; gap:0 2px; min-width:0; margin:0 0 .45em; overflow:hidden; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); white-space:nowrap; }
 .app-topic-crumb, .app-topic-crumb-more { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
+.app-topic-trail > .app-topic-crumb { flex:0 1000 auto; min-width:1.5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-topic-trail > .app-topic-crumb:first-child { flex-shrink:1; }
+.app-topic-trail > .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100; }
+.app-topic-trail > :is(.app-topic-crumb-sep, .app-topic-crumb-more) { flex:none; }
 button:is(.app-topic-crumb, .app-topic-crumb-more):is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
 span.app-topic-crumb { cursor:default; }
 .app-topic-crumb-sep { padding:0 1px; }
@@ -53354,41 +53364,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		button.dataset.hnewhereRelated = String(related.comments);
 		button.title = label;
 		button.setAttribute("aria-label", label);
-		pinButtonStyle(button, { outline: `2px solid ${activeAccent(detectDarkMode()).accent}`, outlineOffset: "2px" });
-		placeRelatedCount(button);
-		const observer = new MutationObserver(() => placeRelatedCount(button));
-		const onResize = () => placeRelatedCount(button);
-		observer.observe(button, { attributes: true, attributeFilter: ["style", "class"] });
-		window.addEventListener("resize", onResize);
-		const cleanup = button._cleanup;
-		button._cleanup = () => {
-			observer.disconnect();
-			window.removeEventListener("resize", onResize);
-			cleanup?.();
-		};
-	}
-
-	function placeRelatedCount(button) {
-		let badge = document.getElementById("hn-related-count");
-		if (!button.isConnected || !button.dataset.hnewhereRelated || !button.getClientRects().length) {
-			if (!badge?._hnewhereFor || badge._hnewhereFor === button || !badge._hnewhereFor.isConnected) badge?.remove();
-			return;
-		}
-		if (!badge) {
-			badge = document.createElement("span");
-			badge.id = "hn-related-count";
-			badge.setAttribute("aria-hidden", "true");
-			pinButtonStyle(badge, {
-				...BUTTON_STYLE_RESET, position: "fixed", zIndex: "2147483647", minWidth: "16px", height: "16px", padding: "0 4px",
-				boxSizing: "border-box", borderRadius: "8px", background: activeAccent(detectDarkMode()).accent, color: "#fff",
-				font: "bold 10px/16px Verdana,sans-serif", textAlign: "center", pointerEvents: "none",
-			});
-		}
-		badge._hnewhereFor = button;
-		badge.textContent = compactCount(Number(button.dataset.hnewhereRelated));
-		const box = button.getBoundingClientRect();
-		pinButtonStyle(badge, { left: `${Math.round(box.right - 12)}px`, top: `${Math.round(box.bottom - 12)}px` });
-		if (button.nextElementSibling !== badge) button.after(badge);
+		pinButtonStyle(button, { opacity: "0.5" });
 	}
 
 	async function sidebarEventDiscussions(nodeId) {
@@ -53447,12 +53423,21 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const notice = document.createElement("div");
 			notice.className = "settings-notice sidebar-topic-alert";
 			notice.setAttribute("role", "status");
-			notice.textContent = `No one has discussed this article yet. Below is the discussion of the same event from ${view.alert} ${view.alert === 1 ? "discussion" : "discussions"} of other reports.`;
+			notice.textContent = "No discussions were found on any of the enabled sources for this link. Showing discussion from other links covering the same topic.";
 			section.append(notice);
 		}
 		const title = document.createElement("h3");
 		title.id = "sidebar-topic-title";
-		title.textContent = view.label;
+		if (isSharedTopicId(view.id)) {
+			const link = document.createElement("a");
+			link.href = START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: view.id });
+			link.target = "_blank";
+			link.rel = "noopener noreferrer";
+			link.textContent = view.label;
+			title.append(link);
+		} else {
+			title.textContent = view.label;
+		}
 		section.append(sidebarTopicTrail(view.trail, {
 			followed: new Set(ui.browseHome?.topicIds || []), onCrumb: (entry) => openSidebarTopicCrumb(ui, entry).catch(console.error),
 		}), title);
@@ -53470,7 +53455,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			sep.textContent = "/";
 			return sep;
 		};
-		for (const entry of [{ kind: "all", id: "all", label: "All\u00a0Front\u00a0Pages" }, ...trail]) {
+		for (const entry of trail) {
 			const plain = entry.kind === "interest" && !followed.has(entry.id);
 			const crumb = document.createElement(plain ? "span" : "button");
 			crumb.className = "app-topic-crumb";
@@ -57448,7 +57433,7 @@ ${frontPageChooserHTML()}
 					const copy = document.cloneNode(true);
 					copy.title = stopTitle.sourceTitle();
 
-					for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#hn-related-count,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
+					for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
 						own.remove();
 					}
 

@@ -851,8 +851,8 @@ test("a Sidebar topic card opens the topic's comments under its title and trail"
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("browsing")), false);
 	const trail = sidebarTopic(page).getByRole("navigation", { name: "Topic trail" });
-	await trail.locator(".app-topic-crumb").nth(2).waitFor();
-	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["All\u00a0Front\u00a0Pages", "Technology", harborWeek.name]);
+	await trail.locator(".app-topic-crumb").nth(1).waitFor();
+	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["Technology", harborWeek.name]);
 	assert.equal(await trail.locator(":scope > :last-child").getAttribute("class"), "app-topic-crumb-sep");
 	assert.equal(await page.locator("#browse-toggle .wordmark-where").textContent(), "Discussion");
 	assert.deepEqual(app.errors, []);
@@ -877,7 +877,7 @@ test("Discussion returns from a Sidebar topic to the page's own comments", async
 	assert.deepEqual(app.errors, []);
 });
 
-test("a Sidebar topic whose threads won't load keeps its trail and says so", async (t) => {
+test("a Sidebar topic whose threads won't load says so under its title", async (t) => {
 	const app = await openSidebarHome({ byTopic: true });
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -886,7 +886,7 @@ test("a Sidebar topic whose threads won't load keeps its trail and says so", asy
 	await page.waitForTimeout(1500);
 	assert.equal(await page.locator("#comments-content .comment").count(), 0);
 	assert.match(await page.locator("#comments-content").innerText(), /couldn.t|unavailable|no discussion/i);
-	assert.equal(await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).count(), 1);
+	assert.equal(await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).count(), 0);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -895,24 +895,8 @@ const sidebarCrumb = (page, name) => sidebarTopic(page).getByRole("navigation", 
 async function openSidebarTopicCard(page, index = 0) {
 	await sidebarCard(page, index).click();
 	await sidebarTopic(page).getByRole("heading", { name: topics[index].label, exact: true }).waitFor();
-	await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).locator(".app-topic-crumb").nth(2).waitFor();
+	await sidebarTopic(page).getByRole("navigation", { name: "Topic trail" }).locator(".app-topic-crumb").nth(1).waitFor();
 }
-
-test("the All Front Pages crumb returns to the Sidebar's topic list", async (t) => {
-	const app = await openSidebarHome({ byTopic: true });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await openSidebarTopicCard(page);
-	await sidebarCrumb(page, "All Front Pages").click();
-	await sidebarList(page).locator(".app-topic-row").first().waitFor();
-	assert.equal(await page.locator("#panel").evaluate((panel) => panel.classList.contains("browsing")), true);
-	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
-	assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "true");
-	await page.locator("#browse-toggle .wordmark-where").click();
-	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
-	assert.equal(await sidebarTopic(page).count(), 0);
-	assert.deepEqual(app.errors, []);
-});
 
 test("a followed interest crumb selects its Front Pages view in the Sidebar", async (t) => {
 	const app = await openSidebarHome();
@@ -936,8 +920,8 @@ test("an event crumb opens the event's discussion in the Sidebar", async (t) => 
 	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89102][0] }).waitFor();
 	const trail = sidebarTopic(page).getByRole("navigation", { name: "Topic trail" });
-	await trail.locator(".app-topic-crumb").nth(1).waitFor();
-	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["All Front Pages", "Technology"]);
+	await trail.locator(".app-topic-crumb").first().waitFor();
+	assert.deepEqual(await trail.locator(".app-topic-crumb").allTextContents(), ["Technology"]);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -971,8 +955,11 @@ test("the Sidebar keeps the placement file in script storage and revalidates it"
 const quietArticle = "https://quiet.example.com/2026/12/harbor-bridge";
 const quietTitle = "Harbor bridge reopens after the overnight inspections";
 
-async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:89102", 1, 0]], title = quietTitle, script = "", values = {} } = {}) {
-	const fixture = {
+async function openQuietPage({ reliable = 1, posts = [["hn:89101", 2, 0], ["hn:89102", 1, 0]], title = quietTitle, script = "", values = {}, theme = null } = {}) {
+	const fixture = theme ? {
+		nodes: [["theme:harbor-works", "theme", theme, -1, 3, 1, []], [harborWeek.id, "storyline", harborWeek.name, 0, 3, reliable, posts]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge reopens overnight inspections"]],
+	} : {
 		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
 		stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge reopens overnight inspections"]],
 	};
@@ -994,12 +981,12 @@ test("a page with no discussion offers its event's discussion from the (BC) butt
 	const { page } = app;
 	const button = page.locator("#hn-submit-button[data-hnewhere-related]");
 	await button.waitFor();
-	assert.equal(await page.locator("#hn-related-count").textContent(), "3");
+	assert.equal(await button.evaluate((node) => getComputedStyle(node).opacity), "0.5");
 	assert.match(await button.getAttribute("aria-label"), /3 comments on the same event/);
 	await button.click();
 	const notice = page.locator("#comments-content .sidebar-topic .settings-notice");
 	await notice.waitFor();
-	assert.equal(await notice.textContent(), "No one has discussed this article yet. Below is the discussion of the same event from 2 discussions of other reports.");
+	assert.equal(await notice.textContent(), relatedNotice);
 	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(await page.locator("#hn-related-count").count(), 0);
@@ -1191,7 +1178,7 @@ test("a switched-off source never supplies related discussions", async (t) => {
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
-	assert.equal(await page.locator("#hn-related-count").textContent(), "3");
+	assert.match(await page.locator("#hn-submit-button").getAttribute("aria-label"), /\b3 comments on the same event/);
 	await page.locator("#hn-submit-button").click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(app.requests.some(({ url }) => /offsource/.test(url)), false);
@@ -1208,7 +1195,7 @@ function longThreadResponses(id, count) {
 	];
 }
 
-test("a resize after the (BC) button is replaced keeps the new related badge", async (t) => {
+test("a resize after the (BC) button is replaced keeps it at half opacity", async (t) => {
 	const app = await openQuietPage();
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1216,10 +1203,9 @@ test("a resize after the (BC) button is replaced keeps the new related badge", a
 	await page.locator("#comments-content .sidebar-topic").waitFor();
 	await page.locator("#minimize").click();
 	await page.locator("#hn-submit-button[data-hnewhere-related]").waitFor();
-	await page.locator("#hn-related-count").waitFor();
 	await page.setViewportSize({ width: 1180, height: 760 });
 	await page.waitForTimeout(400);
-	assert.equal(await page.locator("#hn-related-count").count(), 1);
+	assert.equal(await page.locator("#hn-submit-button[data-hnewhere-related]").evaluate((node) => getComputedStyle(node).opacity), "0.5");
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1618,5 +1604,121 @@ test("By topic cards and Interests cards show topic titles without a leading #",
 	const headlines = await interestRows(page).locator(".app-interest-headline").allTextContents();
 	assert(headlines.length > 0);
 	assert(headlines.every((headline) => !headline.startsWith("#")), headlines.join(" | "));
+	assert.deepEqual(app.errors, []);
+});
+
+test("Extended discussion keeps its own small link style inside the header tools", async (t) => {
+	const app = await openExtendedPage();
+	t.after(() => app.browser.close());
+	const link = app.page.locator(".sidebar-extended-link");
+	await link.waitFor();
+	const style = await link.evaluate((node) => {
+		const computed = getComputedStyle(node);
+		const box = node.getBoundingClientRect();
+		return { size: computed.fontSize, radius: computed.borderTopLeftRadius, height: box.height, scroll: node.scrollWidth, client: node.clientWidth };
+	});
+	assert.equal(style.size, "12px", JSON.stringify(style));
+	assert.equal(style.radius, "0px", JSON.stringify(style));
+	assert(style.height < 24, JSON.stringify(style));
+	assert(style.scroll <= style.client + 1, JSON.stringify(style));
+	assert.deepEqual(app.errors, []);
+});
+
+test("the (BC) button on a page with a related event shows at half opacity without a ring or badge", async (t) => {
+	const app = await openQuietPage();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const button = page.locator("#hn-submit-button[data-hnewhere-related]");
+	await button.waitFor();
+	const style = await button.evaluate((node) => ({ opacity: getComputedStyle(node).opacity, outline: getComputedStyle(node).outlineStyle }));
+	assert.deepEqual(style, { opacity: "0.5", outline: "none" });
+	assert.equal(await page.locator("#hn-related-count").count(), 0);
+	assert.deepEqual(app.errors, []);
+});
+
+const relatedNotice = "No discussions were found on any of the enabled sources for this link. Showing discussion from other links covering the same topic.";
+
+async function openRelatedView(options) {
+	const app = await openQuietPage(options);
+	await app.page.locator("#hn-submit-button[data-hnewhere-related]").click();
+	await app.page.locator("#comments-content .sidebar-topic .settings-notice").waitFor();
+	return app;
+}
+
+test("the related notice says no enabled source had a discussion, with half its margins", async (t) => {
+	const app = await openRelatedView();
+	t.after(() => app.browser.close());
+	const notice = app.page.locator("#comments-content .sidebar-topic .settings-notice");
+	assert.equal(await notice.textContent(), relatedNotice);
+	const gaps = await notice.evaluate((node) => {
+		const section = node.parentElement.getBoundingClientRect();
+		const box = node.getBoundingClientRect();
+		const next = node.nextElementSibling.getBoundingClientRect();
+		return { above: Math.round(box.top - section.top), below: Math.round(next.top - box.bottom) };
+	});
+	assert.deepEqual(gaps, { above: 6, below: 10 });
+	assert.deepEqual(app.errors, []);
+});
+
+test("Discussion stays reachable after opening the Backchannel tab from a related view", async (t) => {
+	const app = await openRelatedView();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#browse-toggle .wordmark-root").click();
+	await page.locator("#panel.browsing").waitFor();
+	await page.locator("#browse-toggle .wordmark-where").click({ timeout: 3000 });
+	await page.locator("#panel:not(.browsing)").waitFor();
+	assert.equal(await page.locator("#comments-content .sidebar-topic .settings-notice").textContent(), relatedNotice);
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar trail starts at the interest and stays on one line", async (t) => {
+	const theme = "Harbor district infrastructure works, closures, inspections and the long argument over who pays for them";
+	const app = await openRelatedView({ theme });
+	t.after(() => app.browser.close());
+	const trail = app.page.locator("#comments-content .sidebar-topic .app-topic-trail");
+	assert.deepEqual(await trail.locator(":scope > *").allTextContents(), ["Technology", "/", theme, "/"]);
+	const fit = await trail.evaluate((nav) => {
+		const crumbs = [...nav.querySelectorAll(".app-topic-crumb")];
+		const lineHeight = crumbs[0].getBoundingClientRect().height;
+		return { height: nav.getBoundingClientRect().height, lineHeight, overflow: nav.scrollWidth - nav.clientWidth,
+			first: crumbs[0].scrollWidth - crumbs[0].clientWidth, middle: crumbs[1].scrollWidth - crumbs[1].clientWidth };
+	});
+	assert(fit.height <= fit.lineHeight + 1, JSON.stringify(fit));
+	assert(fit.overflow <= 1, JSON.stringify(fit));
+	assert(fit.middle > 0, JSON.stringify(fit));
+	assert.equal(fit.first, 0, JSON.stringify(fit));
+	assert.deepEqual(app.errors, []);
+});
+
+test("the related event's title opens its Topic Article in Reader", async (t) => {
+	const app = await openRelatedView();
+	t.after(() => app.browser.close());
+	const link = app.page.locator("#sidebar-topic-title a");
+	assert.equal(await link.textContent(), harborWeek.name);
+	assert.equal(await link.getAttribute("href"), "https://backchnnl.app/?topic=" + encodeURIComponent(harborWeek.id));
+	assert.equal(await link.getAttribute("target"), "_blank");
+	assert.deepEqual(app.errors, []);
+});
+
+test("a Topic Article's trail stays on one line in Reader", async (t) => {
+	const theme = { id: "theme:harbor-long", name: "Harbor district infrastructure works, closures, inspections and the long argument over who pays" };
+	const longEvent = "Harbor bridge week: every inspection, every lane closure and the full reopening timeline for commuters";
+	const app = await openStoryWithTrail({
+		nodes: [[theme.id, "theme", theme.name, -1, 3, 1], [harborWeek.id, "storyline", longEvent, 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge reopens overnight inspections"]],
+	}, undefined, { phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await topicTrail(page).waitFor();
+	const fit = await topicTrail(page).evaluate((nav) => {
+		const crumbs = [...nav.querySelectorAll(":scope > .app-topic-crumb")];
+		return { height: nav.getBoundingClientRect().height, line: crumbs[0].getBoundingClientRect().height, overflow: nav.scrollWidth - nav.clientWidth,
+			first: crumbs[0].scrollWidth - crumbs[0].clientWidth, last: crumbs.at(-1).scrollWidth - crumbs.at(-1).clientWidth };
+	});
+	assert(fit.height <= fit.line + 1, JSON.stringify(fit));
+	assert(fit.overflow <= 1, JSON.stringify(fit));
+	assert.equal(fit.first, 0, JSON.stringify(fit));
+	assert(fit.last > 0, JSON.stringify(fit));
 	assert.deepEqual(app.errors, []);
 });
