@@ -51,6 +51,7 @@ function graderAI(answer, { delay = 0 } = {}) {
     asked,
     run: async (model, options) => {
       if (!options.messages) return { data: options.text.map(() => [1, ...Array(383).fill(0)]) };
+      if (options.messages[0].content !== COMMENT_INSTRUCTION) return { response: null };
       asked.push({ model, ...options });
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       const reply = typeof answer === "function" ? answer(options.messages[1].content) : Array.isArray(answer) ? answer.shift() : answer;
