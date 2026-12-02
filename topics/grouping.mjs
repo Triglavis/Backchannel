@@ -51,6 +51,7 @@ const STATUS_UNCONFIRMED = /\b(?:allegedly|reportedly|possibl[ey]|suspected|beli
 const STATUS_NOISE = new Set("status designation classification official officially formally consider deem classifi declar designat recognize recognise certifi".split(" "));
 const EDITORIAL_FOLLOWUP = /[.!?:]\s+(?:(?:here['’]s|here (?:is|are))\s+(?:how|what|why|who)\b|what (?:now|next|it means|that means|happens next)\b)/i;
 const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const DEATH = /\b(?:dies|died|dead|death of|passes away|passed away)\b/i;
 
 const OFFICE_TERMS = new Set("board chair chairman chairwoman chief company director executive firm officer president".split(" "));
 
@@ -615,6 +616,8 @@ function eventScore(left, right) {
     !(left.instructional && right.instructional && shared >= 4 && shared / Math.max(left.eventTerms.size, right.eventTerms.size) >= 0.7)) return 0;
   if (sameHeadline) return 2;
   if (left.domain === right.domain && (!left.articleKey || left.articleKey !== right.articleKey)) return 0;
+  if (DEATH.test(left.title) && DEATH.test(right.title) &&
+    (deathSubject(left.title) && deathSubject(left.title) === deathSubject(right.title) || sharedCount(left.names, right.names) >= 2)) return 0.95;
   if (left.stage && right.stage && left.stage !== right.stage) return 0;
   if (left.stage && right.selloff || right.stage && left.selloff) return 0;
   if (left.selloff && right.selloff) {
@@ -646,6 +649,11 @@ function eventScore(left, right) {
   if (overlap >= 0.24 && (left.details.some((term) => right.eventTerms.has(term)) ||
     right.details.some((term) => left.eventTerms.has(term))) && similarity(left, right) >= 0.88) return overlap + 0.25;
   return 0;
+}
+
+function deathSubject(title) {
+  const lead = /^\s*(\p{Lu}[\p{L}'’.-]+)\s+(\p{Lu}[\p{L}'’.-]+)/u.exec(String(title || ""));
+  return lead ? (lead[1] + " " + lead[2]).toLowerCase().replace(/['’]s$/u, "") : "";
 }
 
 function storyClusters(items) {
