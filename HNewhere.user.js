@@ -46698,7 +46698,7 @@ ${readerMenuHTML()}
 <button id="app-search" class="app-stack-button" type="button" aria-label="Search the list" aria-expanded="false" aria-controls="app-search-page" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
 <div id="app-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="app-search-input" class="app-search-input" type="search" placeholder="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search Backchannel"><button id="app-search-close" class="app-search-close" type="button">Cancel</button></div><div id="app-search-results" class="app-search-results"></div></div>
 <nav id="app-rail" aria-label="Views">
-<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutTip("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
+<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutName("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
 <div class="rail-rule" aria-hidden="true"></div>
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
 ${APP_VIEWS.map((view) => appRailButtonHTML(view.id, view.label, view.icon, { disabled: true })).join("\n")}
@@ -49853,13 +49853,6 @@ ${readingListShareHTML()}
 		return APP_SHORTCUTS.find((action) => action.id === id).label;
 	}
 
-	function appShortcutTip(id) {
-		const label = APP_SHORTCUTS.find((action) => action.id === id).label;
-		const first = appShortcuts.enabled ? appShortcuts.bindings[id][0] : null;
-
-		return first ? `${label}  ${appShortcutLabel(first)}` : label;
-	}
-
 	function paintAppShortcutTips() {
 		const shadow = appState?.ui.shadow;
 
@@ -49867,7 +49860,7 @@ ${readingListShareHTML()}
 			return;
 		}
 
-		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutTip("search");
+		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutName("search");
 		shadow.querySelector("#app-toggle-list").title = appShortcutName("front-pages");
 		shadow.querySelector("#app-toggle-discussion").title = appShortcutName("discussion");
 		shadow.querySelector("#app-bar-discussion").title = appShortcutName("discussion");

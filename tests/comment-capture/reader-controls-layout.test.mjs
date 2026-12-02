@@ -423,3 +423,20 @@ test('a saved draft opens the discussion composer on its own', {timeout: 20000},
   }
 });
 
+
+test('no tooltip lists a keyboard shortcut', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const tips = await app.page.evaluate(() => {
+      const roots = [document, ...[...document.querySelectorAll('*')].map((node) => node.shadowRoot).filter(Boolean)];
+      return roots.flatMap((root) => [...root.querySelectorAll('[data-tip], [title]')].map((node) => node.dataset.tip || node.getAttribute('title') || ''));
+    });
+    assert(tips.length > 10, 'tooltips were collected: ' + tips.length);
+    const withKeys = tips.filter((tip) => /[⌘⇧⌥]|\b(Ctrl|Alt|Shift)\+/.test(tip));
+    assert.deepEqual(withKeys, []);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
