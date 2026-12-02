@@ -387,6 +387,8 @@ test('the discussion composer opens from a toggle at the column\'s bottom right 
     const column = await page.locator('#panel').boundingBox();
     const button = await toggle.boundingBox();
     assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({column, button}));
+    const peer = await page.locator('#app-toggle-list').boundingBox();
+    assert.deepEqual([Math.round(button.width), Math.round(button.height)], [Math.round(peer.width), Math.round(peer.height)], 'the toggle is the size of the other buttons');
     await toggle.click();
     const field = bar.locator('.compose-field');
     await field.waitFor();

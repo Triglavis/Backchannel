@@ -28053,18 +28053,28 @@ ${COMPOSER_CSS}
 	z-index:6;
 	display:grid;
 	place-items:center;
-	width:40px;
-	height:40px;
 	padding:0;
 	border:0;
 	border-radius:50%;
 	background:var(--accent);
 	color:var(--accent-ink, #fff);
-	box-shadow:0 4px 14px rgba(0,0,0,.22);
+	box-shadow:0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
 	cursor:pointer;
 }
 
-.compose-area > .compose-toggle svg {
+#app .compose-area > .compose-toggle.app-head-icon {
+	border:0;
+	border-radius:50%;
+	background:var(--accent);
+	color:var(--accent-ink, #fff);
+}
+
+#sidebar-compose-area > .compose-toggle {
+	width:40px;
+	height:40px;
+}
+
+#sidebar-compose-area > .compose-toggle svg {
 	width:18px;
 	height:18px;
 }
@@ -48919,7 +48929,7 @@ ${readingListShareHTML()}
 	const COMPOSE_MINIMIZE_ICON = APP_ICON('<rect x="3.5" y="7.25" width="9" height="1.5" rx=".75" fill="currentColor"/>');
 
 	function composeAreaHTML(prefix, bar) {
-		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${prefix === "app" ? "app-discussion-compose" : "sidebar-discussion-compose"}">${COMPOSE_TOGGLE_ICON}</button></div>`;
+		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle${prefix === "app" ? " app-head-icon" : ""}" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${prefix === "app" ? "app-discussion-compose" : "sidebar-discussion-compose"}">${COMPOSE_TOGGLE_ICON}</button></div>`;
 	}
 
 	function wireComposeArea(shadow) {
