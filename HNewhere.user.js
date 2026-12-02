@@ -51782,6 +51782,48 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return groups;
 	}
 
+	function placedTopicGroups(groups, rows, urlFor, placement) {
+		if (!placement?.nodes?.length || !groups.length) return groups;
+		const placed = new Map();
+		for (const row of rows) {
+			const hit = placeTopicPage(placement, { key: sharedTopicURLKey(urlFor(row)) });
+			if (!hit?.path.length) continue;
+			const node = hit.path.find((position) => placement.nodes[position].level === "theme") ?? hit.path[0];
+			placed.set(row, { node, story: hit.story });
+		}
+		const spans = new Map();
+		for (const { node, story } of placed.values()) {
+			if (!spans.has(node)) spans.set(node, new Set());
+			spans.get(node).add(story);
+		}
+		const order = new Map(rows.map((row, position) => [row, position]));
+		const cards = new Map();
+		const result = [];
+		for (const group of groups) {
+			const nodes = new Set(group.rows.map((row) => placed.get(row)?.node));
+			const node = nodes.size === 1 ? [...nodes][0] : undefined;
+			if (group.curated || group.filterOnly || node === undefined || spans.get(node).size < 2) {
+				result.push(group);
+				continue;
+			}
+			if (!cards.has(node)) {
+				const { id, name } = placement.nodes[node];
+				const card = { ...group, id, kind: "topic", label: name, rows: [], aliases: [] };
+				cards.set(node, card);
+				result.push(card);
+			}
+			const card = cards.get(node);
+			card.rows.push(...group.rows);
+			card.aliases.push(group.label, ...(group.aliases || []));
+		}
+		for (const [node, card] of cards) {
+			for (const [row, entry] of placed) if (entry.node === node) card.rows.push(row);
+			card.rows = [...new Set(card.rows)].sort((a, b) => order.get(a) - order.get(b));
+			card.aliases = normalizeTopicLabels(card.aliases.filter((label) => topicFilterKey(label) !== topicFilterKey(card.label))).slice(0, 12);
+		}
+		return result;
+	}
+
 	async function readerFrontPageTopicGroups(rows, coverage, { cachedOnly = false, includeStories = false, index } = {}) {
 		if (!rows.length) return [];
 		if (index === undefined) {
@@ -51790,7 +51832,25 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				: await loadSharedTopicIndex();
 		}
 		const localGroups = readerStorySubjectGroups(rows, ({ story, also }) => [story, ...(also || [])], coverage, index);
-		return readerTopicGroups(rows, (row) => row.story.url, localGroups, index, includeStories ? coverage : null);
+		const groups = readerTopicGroups(rows, (row) => row.story.url, localGroups, index, includeStories ? coverage : null);
+		const urlFor = (row) => row.story.url;
+		const placement = topicPlacementCache?.placement || null;
+		const placed = placedTopicGroups(groups, rows, urlFor, placement);
+		if (!cachedOnly && !(topicPlacementCache?.until > Date.now())) {
+			const cards = (list) => list.map(({ id, rows: members }) => id + ":" + members.length).join("|");
+			refreshPlacedTopics((next) => cards(placedTopicGroups(groups, rows, urlFor, next)) !== cards(placed));
+		}
+		return placed;
+	}
+
+	let placedTopicsRefresh = null;
+	function refreshPlacedTopics(changes) {
+		placedTopicsRefresh ??= loadTopicPlacement().then((placement) => {
+			if (!placement || !changes(placement)) return;
+			const ui = activeFrontPageUI();
+			if (!ui || document.visibilityState === "hidden") return;
+			return appState ? renderAppList() : renderBrowseView(ui);
+		}).catch(console.error).finally(() => { placedTopicsRefresh = null; });
 	}
 
 	async function loadReaderFrontPageTopicGroups(settings, options) {
@@ -53717,6 +53777,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function publicTopicForReading(group, index) {
+		if (/^(?:storyline|theme):/.test(group.id)) return group.id;
 		if (!index) return null;
 		const ids = [group.id, ...(group.equivalentIds || [])];
 		const votes = new Map();

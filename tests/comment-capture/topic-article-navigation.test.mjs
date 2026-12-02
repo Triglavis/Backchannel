@@ -722,7 +722,7 @@ function topicItemResponses() {
 	return responses;
 }
 
-async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null, engine } = {}) {
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null, engine, catalogTopics = topics } = {}) {
 	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
 		...(engine ? { engine } : {}),
@@ -742,7 +742,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 			"HNewhere:collected": collected || [{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 }],
 		},
 		responses: [
-			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages } },
+			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics: catalogTopics, pages } },
 			placement, ...topicItemResponses(), ...responses,
 		],
 	});
@@ -1872,3 +1872,65 @@ for (const engine of ["webkit", "chromium"]) {
 		assert.deepEqual(app.errors, []);
 	});
 }
+
+test("By topic shows one card for a topic that spans two events", async (t) => {
+	const saga = { id: "theme:harbor-and-dome", name: "Harbor bridge and observatory openings" };
+	const open = topics.map((topic) => ({ ...topic, curated: false }));
+	const sagaArticle = { ...responseFor(0), topic: { id: saga.id, kind: "topic", label: saga.name } };
+	const app = await openReader({ catalogTopics: open, responses: [
+		{ match: (url) => url === api + "/article?id=" + encodeURIComponent(saga.id), json: sagaArticle },
+		placementRoute({
+		nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
+			["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
+		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+	})] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	const sagaCard = page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]');
+	await sagaCard.waitFor();
+	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the topic's two stories make one card");
+	assert.equal(await card(page, 0).count(), 0);
+	assert.equal(await card(page, 1).count(), 0);
+	assert.match(await sagaCard.textContent(), new RegExp(saga.name));
+	assert.match(await sagaCard.textContent(), /in 4 links/);
+	await sagaCard.click();
+	await articlePane(page).getByRole("heading", { name: saga.name, exact: true }).waitFor();
+	assert.equal(new URL(page.url()).searchParams.get("topic"), saga.id, "the card opens the topic's own article");
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic keeps separate cards for stories whose events have no shared topic", async (t) => {
+	const open = topics.map((topic) => ({ ...topic, curated: false }));
+	const app = await openReader({ catalogTopics: open, responses: [placementRoute({
+		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, 1], ["storyline:dome-week", "storyline", "Observatory dome week", -1, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 0, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 1, 3, 1, "telescope dome"]],
+		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+	})] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await card(page, 1).waitFor();
+	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 2);
+	assert.deepEqual(app.errors, []);
+});
+
+test("a Sidebar card for a topic spanning two events takes the tab to that topic", async (t) => {
+	const saga = { id: "theme:harbor-and-dome", name: "Harbor bridge and observatory openings" };
+	const app = await openSidebarHome({ byTopic: true, catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), placement: placementRoute({
+		nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
+			["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
+		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+	}) });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const row = sidebarList(page).locator('.app-topic-row[data-shared-topic="' + saga.id + '"]');
+	await row.waitFor();
+	assert.equal(await sidebarList(page).locator(".app-topic-row").count(), 1);
+	await row.click();
+	await page.waitForURL("https://backchnnl.app/?topic=" + encodeURIComponent(saga.id));
+	assert.deepEqual(app.errors, []);
+});
