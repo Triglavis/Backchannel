@@ -722,9 +722,10 @@ function topicItemResponses() {
 	return responses;
 }
 
-async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null } = {}) {
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null, engine } = {}) {
 	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
+		...(engine ? { engine } : {}),
 		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
 		settings: {
 			sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0,
@@ -1778,3 +1779,85 @@ test("the Sidebar's Collection groups new discussion activity above saved pages"
 	assert.deepEqual(order, ["# New discussion activity", reports[2].title, "# Saved pages", reports[3].title]);
 	assert.deepEqual(app.errors, []);
 });
+
+test("the Sidebar's Collection frame lays out at its final size while it loads", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.evaluate(() => {
+		window.savedListSizes = [];
+		const root = document.querySelector("[data-hnewhere-sidebar]").shadowRoot;
+		const size = (host) => {
+			const display = getComputedStyle(host).display;
+			const box = host.getBoundingClientRect();
+			return { display, width: Math.round(box.width), height: Math.round(box.height) };
+		};
+		new MutationObserver((records) => {
+			for (const record of records) for (const node of record.addedNodes) {
+				if (node.nodeType === 1 && node.matches(".sidebar-saved-list")) {
+					window.savedListSizes.push(size(node));
+					new MutationObserver(() => window.savedListSizes.push(size(node))).observe(node, { attributes: true });
+				}
+			}
+		}).observe(root, { childList: true, subtree: true });
+	});
+	await page.locator("#browse-tab-collection").click();
+	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
+	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
+	await frame.locator(".browse-row").first().waitFor();
+	await page.waitForTimeout(100);
+	const sizes = await page.evaluate(() => window.savedListSizes);
+	assert(sizes.length >= 2, JSON.stringify(sizes));
+	assert(sizes.every(({ display }) => display !== "none"), JSON.stringify(sizes));
+	assert.deepEqual(sizes[0], sizes.at(-1), "the frame never changes size when it is revealed");
+	assert(await page.locator(".sidebar-saved-list").evaluate((host) => getComputedStyle(host).visibility === "visible"));
+	assert.equal(await page.locator("#browse-list > .browse-empty").count(), 0, "the loading line is gone once the rows show");
+	assert.deepEqual(app.errors, []);
+});
+
+for (const engine of ["webkit", "chromium"]) {
+	test(`the Sidebar's Collection frame follows the Sidebar's zoom without overflowing in ${engine}`, async (t) => {
+		const app = await openSidebarHome({ engine });
+		t.after(() => app.browser.close());
+		const { page } = app;
+		const collectionFrame = async () => {
+			let found = null;
+			await waitFor(async () => {
+				for (const each of page.frames()) {
+					if (each.name() !== "backchannel-saved-list" || each.isDetached()) continue;
+					if (await each.evaluate(() => document.title === "Collection" && Boolean(document.querySelector(".browse-row"))).catch(() => false)) found = each;
+				}
+				return Boolean(found);
+			}, 5000);
+			assert(found, "the Collection frame shows its rows");
+			return found;
+		};
+		const measure = async () => {
+			const frame = await collectionFrame();
+			await page.waitForTimeout(150);
+			const inside = await frame.evaluate(() => {
+				const root = document.documentElement;
+				const menus = [...document.querySelectorAll(".browse-row [aria-haspopup]")];
+				return {
+					innerWidth, clientWidth: root.clientWidth,
+					menuRight: Math.round(Math.max(...menus.map((menu) => menu.getBoundingClientRect().right))),
+					scale: Math.round(devicePixelRatio * (Number(getComputedStyle(root).zoom) || 1) * 100) / 100,
+				};
+			});
+			return inside;
+		};
+		await page.locator("#browse-tab-collection").click();
+		const plain = await measure();
+		await page.locator("#browse-tab-queue").click();
+		await page.locator("#panel").evaluate((panel) => panel.style.setProperty("zoom", "1.25"));
+		await page.locator("#browse-tab-collection").click();
+		await page.waitForTimeout(100);
+		const zoomed = await measure();
+		assert.equal(plain.clientWidth, plain.innerWidth, JSON.stringify(plain));
+		assert.equal(plain.scale, 1, JSON.stringify(plain));
+		assert.equal(zoomed.clientWidth, zoomed.innerWidth, "the frame lays out at the width it shows: " + JSON.stringify(zoomed));
+		assert(zoomed.menuRight <= zoomed.innerWidth, JSON.stringify(zoomed));
+		assert.equal(zoomed.scale, 1.25, "the rows scale with the rest of the Sidebar: " + JSON.stringify(zoomed));
+		assert.deepEqual(app.errors, []);
+	});
+}

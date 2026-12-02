@@ -19883,6 +19883,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const root = document.documentElement;
 		root.classList.toggle(darkClass, theme.dark);
 		for (const [name, value] of theme.accent) root.style.setProperty(name, value);
+		if ("zoom" in theme) root.style.zoom = theme.zoom > 0 && theme.zoom !== 1 ? String(theme.zoom) : "";
 	}
 
 	function sidebarSavedListFrame(connectKey, readyKey, css, darkClass) {
@@ -19902,7 +19903,10 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			port = event.ports[0];
 			port.onmessage = ({ data }) => {
 				if (data.theme) paintSidebarFrameTheme(data.theme, darkClass);
-				if (typeof data.html === "string") list.innerHTML = data.html;
+				if (typeof data.html === "string") {
+					list.innerHTML = data.html;
+					port.postMessage({ painted: true });
+				}
 			};
 			port.postMessage(readyKey);
 		});
@@ -20036,7 +20040,15 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		const readyKey = sidebarFrameKey();
 		const host = document.createElement("div");
 		host.className = "sidebar-saved-list";
-		host.hidden = true;
+		host.dataset.loading = "";
+		const panel = ui.shadow.getElementById("panel");
+		const followZoom = () => {
+			const zoom = Number(panel?.style.zoom) || 1;
+			host.style.zoom = zoom === 1 ? "" : String(1 / zoom);
+			return zoom;
+		};
+		const frameTheme = () => ({ ...sidebarFrameTheme(ui.shadow), zoom: followZoom() });
+		followZoom();
 		const root = host.attachShadow({ mode: "closed" });
 		const frame = document.createElement("iframe");
 		frame.title = label;
@@ -20050,7 +20062,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		status.textContent = `Loading ${label}…`;
 		status.setAttribute("role", "status");
 		let port;
-		const themeObserver = new MutationObserver(() => port?.postMessage({ theme: sidebarFrameTheme(ui.shadow) }));
+		const themeObserver = new MutationObserver(() => port?.postMessage({ theme: frameTheme() }));
 		const timeout = window.setTimeout(() => {
 			if (!isCurrent() || !host.isConnected) return;
 			closeSidebarSavedList(ui);
@@ -20083,10 +20095,14 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 					if (data !== readyKey) return;
 					ready = true;
 					window.clearTimeout(timeout);
-					connection.postMessage({ html: sidebarSavedRowsHTML(entries, queue), theme: sidebarFrameTheme(ui.shadow) });
+					connection.postMessage({ html: sidebarSavedRowsHTML(entries, queue), theme: frameTheme() });
 					themeObserver.observe(ui.shadow.host, { attributeFilter: ["class", "style"] });
+					if (panel) themeObserver.observe(panel, { attributeFilter: ["style"] });
+					return;
+				}
+				if (data?.painted) {
 					status.remove();
-					host.hidden = false;
+					delete host.dataset.loading;
 					return;
 				}
 				const entry = Number.isInteger(data?.index) ? entries[data.index] : null;
@@ -40496,8 +40512,10 @@ ${SEARCH_CSS}
 	overscroll-behavior:contain;
 }
 
-.browse-home #browse-list:has(.sidebar-saved-list:not([hidden])) { padding:0; }
+.browse-home #browse-list:has(.sidebar-saved-list:not([data-loading])) { padding:0; }
+.browse-home #browse-list:has(.sidebar-saved-list[data-loading]) { position:relative; }
 .sidebar-saved-list { height:100%; }
+.sidebar-saved-list[data-loading] { position:absolute; inset:0; visibility:hidden; }
 
 .browse-home .browse-row {
 	position:relative;
