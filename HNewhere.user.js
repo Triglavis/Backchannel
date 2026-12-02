@@ -14360,6 +14360,7 @@ html[data-backchannel-installed] .chin {
 		frontPageJobs.clear();
 		sharedTopicCache = null;
 		topicPlacementCache = null;
+		commentGradesCache = null;
 		wikiTopicPhotos = undefined;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
@@ -31180,7 +31181,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				}
 				rootKeys = rankedRoots.get(story.key);
 			}
-			if (best) rootKeys = await substantiveRootsFirst(thread, rootKeys);
+			if (best) rootKeys = await substantiveRootsFirst(thread, rootKeys, story);
 			return { discussionKey: story.key, rootKeys, story, thread, seenTime: seenTimes.get(story.key) || 0 };
 		}));
 		const entries = blendRoots(groups, options);
@@ -31197,12 +31198,16 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank), stories, threads);
 	}
 
-	async function substantiveRootsFirst(thread, keys) {
+	async function substantiveRootsFirst(thread, keys, story) {
 		if (!thread?.getComment || keys.length < 2) return keys;
 		const head = keys.slice(0, 10);
+		const graded = story?.source === "hn" ? (await loadCommentGrades().catch(() => null))?.threads.get(Number(parseSourceKey(story.key)?.id)) : null;
 		const low = await Promise.all(head.map(async (key) => {
 			const comment = await Promise.resolve(thread.getComment(key)).catch(() => null);
 			if (!comment || comment.deleted) return false;
+			const id = Number(parseSourceKey(key)?.id);
+			if (graded?.react.has(id)) return true;
+			if (graded?.adds.has(id)) return false;
 			const html = String(comment.bodyHTML || "");
 			return html.replace(/<[^>]*>/g, "").trim().length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
 		}));
@@ -50660,6 +50665,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const TOPIC_PLACEMENT_KEY = "HNewhere:topic_placement";
 	const TOPIC_PLACEMENT_MIN_SHARED = 3;
 	const TOPIC_PLACEMENT_EVENT_POSTS = 12;
+	const COMMENT_GRADES_URL = SHARED_TOPIC_INDEX_URL + "/comment-grades";
+	const COMMENT_GRADES_KEY = "HNewhere:comment_grades";
+	const COMMENT_GRADES_WAIT_MS = 1500;
 	const PLACEMENT_SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
 	const PLACEMENT_STOP_WORDS = new Set((
 		"a an as at by in is it of on or so to up via vs about above after again also among and another are back been before being below both but can could did does doing down each " +
@@ -50776,6 +50784,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	let sharedTopicRequest;
 	let topicPlacementCache;
 	let topicPlacementRequest;
+	let commentGradesCache;
+	let commentGradesRequest;
 
 	function canonicalSharedTopicURL(value) {
 		try {
@@ -51138,6 +51148,84 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			return topicPlacementCache.placement;
 		})().finally(() => { topicPlacementRequest = null; });
+	}
+
+	function parseCommentGrades(data) {
+		const generatedAt = Date.parse(data?.generatedAt);
+		if (data?.version !== 1 || !Number.isFinite(generatedAt) || !Array.isArray(data.threads) || data.threads.length > 20000) return null;
+		const ids = (list) => Array.isArray(list) && list.length <= 50 && list.every(Number.isSafeInteger) ? new Set(list) : null;
+		const threads = new Map();
+		for (const entry of data.threads) {
+			const react = Array.isArray(entry) && Number.isSafeInteger(entry[0]) ? ids(entry[1]) : null;
+			const adds = react && ids(entry[2]);
+			if (!adds) return null;
+			threads.set(entry[0], { react, adds });
+		}
+		return { generatedAt, threads };
+	}
+
+	async function storedCommentGrades() {
+		const record = await load(COMMENT_GRADES_KEY, null);
+		if (!record || typeof record.text !== "string") return null;
+		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
+		if (!(Number(record.fetchedAt) > cleared)) {
+			await forget(COMMENT_GRADES_KEY);
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(record.text); } catch {}
+		const grades = parseCommentGrades(data);
+		return grades && { grades, fetchedAt: Number(record.fetchedAt), etag: validETag(record.etag) ? record.etag : "", text: record.text };
+	}
+
+	function fetchCommentGrades(saved) {
+		return commentGradesRequest ??= (async () => {
+			const etag = saved?.etag || "";
+			const requestGrades = (url) => requestResource({
+				url, method: "GET", anonymous: true,
+				headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
+			}, 5_000);
+			const primary = await requestGrades(COMMENT_GRADES_URL);
+			const response = primary?.status ? primary : await requestGrades(SHARED_TOPIC_FALLBACK_URL + "/comment-grades");
+			const fetchedAt = Date.now();
+			if (saved && etag && response?.status === 304) {
+				commentGradesCache = { grades: saved.grades, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, etag, text: saved.text });
+				return saved.grades;
+			}
+			const text = response?.status === 200 && response.responseText?.length <= 1_000_000 ? response.responseText : "";
+			let data;
+			if (text) {
+				try { data = JSON.parse(text); } catch {}
+			}
+			const grades = parseCommentGrades(data);
+			if (grades && (!saved || grades.generatedAt >= saved.grades.generatedAt)) {
+				const validator = parseResponseHeaders(response.responseHeaders).get("etag");
+				commentGradesCache = { grades, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, etag: validETag(validator) ? validator : "", text });
+				return grades;
+			}
+			commentGradesCache = { grades: saved?.grades || null, until: fetchedAt + 60_000 };
+			return commentGradesCache.grades;
+		})().finally(() => { commentGradesRequest = null; });
+	}
+
+	async function loadCommentGrades() {
+		if (commentGradesCache?.until > Date.now()) return commentGradesCache.grades;
+		const saved = await storedCommentGrades();
+		if (saved) {
+			const age = Date.now() - saved.fetchedAt;
+			if (age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
+				commentGradesCache = { grades: saved.grades, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+				return saved.grades;
+			}
+			fetchCommentGrades(saved).catch(console.error);
+			return saved.grades;
+		}
+		let timer;
+		const grades = await Promise.race([fetchCommentGrades(null), new Promise((resolve) => { timer = setTimeout(() => resolve(null), COMMENT_GRADES_WAIT_MS); })]);
+		clearTimeout(timer);
+		return grades;
 	}
 
 	function topicPlacementTrail(placement, id) {

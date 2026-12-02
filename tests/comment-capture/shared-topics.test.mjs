@@ -125,11 +125,11 @@ function topicArticleURL(id) {
 
 function expectTopicRequests(app, urls) {
 	const requests = app.requests.filter(({ url }) => topicHosts.has(new URL(url).hostname));
-	const placement = new Set([catalogURL, fallbackCatalogURL].map((url) => url + "/placement"));
-	for (const { url, method, anonymous, hasBody } of requests.filter(({ url }) => placement.has(url))) {
-		assert.deepEqual([method, anonymous, hasBody], ["GET", true, undefined], "the placement file is a fixed anonymous GET of " + url);
+	const fixed = new Set([catalogURL, fallbackCatalogURL].flatMap((url) => [url + "/placement", url + "/comment-grades"]));
+	for (const { url, method, anonymous, hasBody } of requests.filter(({ url }) => fixed.has(url))) {
+		assert.deepEqual([method, anonymous, hasBody], ["GET", true, undefined], "a file everyone downloads is a fixed anonymous GET of " + url);
 	}
-	assert.deepEqual(requests.filter(({ url }) => !placement.has(url)).map(({ url, method, anonymous, hasBody }) => [url, method, anonymous, hasBody]),
+	assert.deepEqual(requests.filter(({ url }) => !fixed.has(url)).map(({ url, method, anonymous, hasBody }) => [url, method, anonymous, hasBody]),
 		urls.map((url) => [url, "GET", true, undefined]));
 }
 
