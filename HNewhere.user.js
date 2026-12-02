@@ -51393,7 +51393,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function topicDisplayName(label) {
-		return label.startsWith("#") ? label : "#" + label;
+		return label.replace(/^#+\s*/, "");
 	}
 
 	function topicTitle(label) {

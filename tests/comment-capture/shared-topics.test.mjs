@@ -580,7 +580,7 @@ test("renamed shared topics preserve old filters and resolve in universal search
 		await list.getByRole("link", { name: report.title }).waitFor();
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill(oldLabel);
-		await page.getByRole("button", { name: "#" + title + " Front Pages · 2 links", exact: true }).click();
+		await page.getByRole("button", { name: title + " Front Pages · 2 links", exact: true }).click();
 		await topicHeading(page).getByText(title, { exact: true }).waitFor();
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -2242,7 +2242,7 @@ test("right-clicking a link in a topic reports the link and the displayed assign
 		const suggestion = dialog.getByRole("combobox", { name: "Suggested topic (optional)" });
 		assert.deepEqual(await suggestion.evaluate((field) => [getComputedStyle(field).fontSize, field.offsetHeight]), ["16px", 44]);
 		await suggestion.fill("#site tracking");
-		const option = dialog.getByRole("option", { name: "#Browser privacy", exact: true });
+		const option = dialog.getByRole("option", { name: "Browser privacy", exact: true });
 		await option.waitFor();
 		await suggestion.press("Escape");
 		await option.waitFor({ state: "hidden" });
@@ -2329,7 +2329,7 @@ test("universal search opens multi-link topics and opens single links directly",
 			const search = page.locator("#app-search-input");
 			await search.waitFor();
 			await search.fill("extension perm");
-			const result = page.getByRole("button", { name: "#Extension permissions " + scope + " · " + count, exact: true });
+			const result = page.getByRole("button", { name: "Extension permissions " + scope + " · " + count, exact: true });
 			await result.locator(".app-topic-icon svg").waitFor();
 			await result.click();
 			await page.locator("#app-list-title").getByText(title, { exact: true }).waitFor();
@@ -2373,7 +2373,7 @@ test("universal search can find a local Collection topic with the public index u
 		await page.goto("https://backchnnl.app/");
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill("ceramic glazes");
-		const result = page.getByRole("button", { name: "#Ceramic Glazes Collection · 2 links", exact: true });
+		const result = page.getByRole("button", { name: "Ceramic Glazes Collection · 2 links", exact: true });
 		await result.waitFor();
 		const privateHosts = bookmarks.map(({ url }) => new URL(url).hostname);
 		assert.deepEqual(requestsContaining(app, privateHosts), []);
@@ -3865,7 +3865,7 @@ test("direct and search visits mark their own topics independently of earlier ar
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill("observatory mirror");
 		slowSets.armed = true;
-		await page.getByRole("button", { name: "#Observatory mirror repairs Front Pages · 2 links", exact: true }).click();
+		await page.getByRole("button", { name: "Observatory mirror repairs Front Pages · 2 links", exact: true }).click();
 		await topicHeading(page).getByText(observatory.label).waitFor();
 		assert(await waitFor(() => !slowSets.armed));
 		await page.keyboard.press("Escape");
@@ -3999,4 +3999,22 @@ test("Front Page Topics puts a well-discussed topic from yesterday above a newer
 	await topic(list, events[0].label).waitFor();
 	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1].label, events[0].label]);
 	assert.deepEqual(app.errors, []);
+});
+
+test("Settings lists hidden topics without a leading #", async () => {
+	const app = await launchApp({ sharedStore: true, settings: { updateCheck: false, hiddenTopics: ["Browser privacy", "#Tagged topic"] } });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(5000);
+		await page.goto("https://backchnnl.app/");
+		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		const settings = page.getByRole("dialog", { name: "Settings" });
+		await settings.getByRole("button", { name: "Filters", exact: true }).click();
+		const chips = settings.locator("#settings-topic-list .settings-topic-chip");
+		await chips.first().waitFor();
+		assert.deepEqual(await chips.evaluateAll((nodes) => nodes.map((node) => node.textContent.trim())), ["Browser privacy", "Tagged topic"]);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
 });
