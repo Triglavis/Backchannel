@@ -9,6 +9,7 @@ import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
 import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
 import { attachStories } from "./attach.mjs";
+import { fileEventInterests } from "./filing.mjs";
 import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
@@ -318,6 +319,12 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic attachments unavailable", error.message);
     }
+    let filings = null;
+    try {
+      filings = await fileEventInterests(env, published, now);
+    } catch (error) {
+      console.warn("Topic filing unavailable", error.message);
+    }
     try {
       await publishPlacement(db, published, now);
     } catch (error) {
@@ -332,7 +339,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
@@ -349,12 +356,14 @@ async function publishPlacement(db, index, now) {
     const { results } = await db.prepare("SELECT id, title FROM pages WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(batch)).all();
     for (const { id, title } of results) titles.set(keyOf.get(id), title);
   }
-  const [nodes, parents, attachments] = await Promise.all([
+  const [nodes, parents, attachments, filings] = await Promise.all([
     db.prepare("SELECT id, level, parent_id, interest, name FROM topic_nodes").all(),
     db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all(),
     db.prepare("SELECT story_id, storyline_id, judged_at FROM topic_attachments WHERE verdict = 'yes'").all(),
+    db.prepare("SELECT node_id, name, interest FROM topic_node_interests WHERE interest IS NOT NULL").all(),
   ]);
-  const body = buildPlacement({ index, nodes: nodes.results, parents: parents.results, attachments: attachments.results, titles, generatedAt: now });
+  const body = buildPlacement({ index, nodes: nodes.results, parents: parents.results, attachments: attachments.results, filings: filings.results,
+    titles, generatedAt: now });
   await db.prepare("INSERT INTO topic_placement (id, generated_at, body) VALUES (1, ?, ?) " +
     "ON CONFLICT(id) DO UPDATE SET generated_at = excluded.generated_at, body = excluded.body").bind(now, body).run();
 }

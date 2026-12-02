@@ -23,10 +23,14 @@ function storyTerms(label, keys, titles) {
   return [...counts].sort((left, right) => right[1] - left[1]).slice(0, PLACEMENT_TERMS_PER_STORY).map(([term]) => term).join(" ");
 }
 
-export function buildPlacement({ index, nodes = [], parents = [], attachments = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
+export function buildPlacement({ index, nodes = [], parents = [], attachments = [], filings = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
   const interests = INTERESTS.map(({ id }) => id);
   if (!index) return JSON.stringify({ version: 1, generatedAt: null, interests, nodes: [], stories: [], pages: [] });
-  const byId = new Map(nodes.filter(({ level }) => PLACEMENT_LEVELS.has(level)).map((node) => [node.id, node]));
+  const filed = new Map(filings.filter(({ interest }) => interests.includes(interest)).map((row) => [row.node_id, row]));
+  const byId = new Map(nodes.filter(({ level }) => PLACEMENT_LEVELS.has(level)).map((node) => {
+    const filing = filed.get(node.id);
+    return [node.id, filing && node.name && filing.name === node.name ? { ...node, interest: filing.interest } : node];
+  }));
   const rows = new Map(parents.map((row) => [row.story_id, row]));
   const attached = new Map();
   for (const { story_id, storyline_id, judged_at } of attachments) {
@@ -48,10 +52,11 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
   const stories = [];
   for (const [id, keys] of indexStories(index)) {
     const row = rows.get(id);
-    const interest = interests.indexOf(row?.interest);
+    const line = row ? row.storyline_id || attached.get(id)?.storyline_id || null : null;
+    const event = byId.get(line);
+    const interest = interests.indexOf(event?.name ? event.interest : row?.interest);
     if (interest < 0) continue;
     const pages = keys.map((key) => ({ domain: domainOf(key) }));
-    const line = row.storyline_id || attached.get(id)?.storyline_id || null;
     for (let node = byId.get(line), depth = 0; node && depth < 4; node = byId.get(node.parent_id), depth++) {
       if (!descendants.has(node.id)) descendants.set(node.id, []);
       descendants.get(node.id).push(...pages);

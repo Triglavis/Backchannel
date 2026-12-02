@@ -25,14 +25,14 @@ function batches(items, size) {
   return result;
 }
 
-const feedText = (text) => String(text || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+export const feedText = (text) => String(text || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 
 export function judgePrompt(headlines, { label, description }) {
   return "<event_headlines>\n" + headlines.map((headline) => "- " + feedText(headline)).join("\n") + "\n</event_headlines>\n\n" +
     "<item_headline>" + feedText(label) + "</item_headline>\n<item_description>" + (feedText(description) || "(none)") + "</item_description>";
 }
 
-function replyText(result) {
+export function replyText(result) {
   if (typeof result?.response === "string") return result.response;
   const choice = result?.choices?.[0]?.message?.content;
   if (typeof choice === "string") return choice;
