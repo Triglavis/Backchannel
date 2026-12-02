@@ -19891,7 +19891,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			style.textContent = css;
 			document.head.append(style);
 		}
-		const list = document.getElementById("app-list-body");
+		const list = document.getElementById("browse-list");
 		const menu = document.getElementById("app-row-menu");
 		let port;
 		let opener;
@@ -19971,7 +19971,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function sidebarSavedListDocument(label, connectKey, readyKey) {
-		const css = `${documentThemeCSS()}${CHROME_CSS}${STORY_TEXT_CSS}${APP_ICON_CSS}${READER_LIST_CSS}
+		const css = `${documentThemeCSS()}${CHROME_CSS}${STORY_TEXT_CSS}${APP_ICON_CSS}${READER_LIST_CSS}${SIDEBAR_HOME_CSS}
 html {overscroll-behavior:contain;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
 body {margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--app-ui-font);}
 .browse-main {overflow-wrap:anywhere;}
@@ -19980,7 +19980,7 @@ body {margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--app-ui
 		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>${escapeHTML(label)}</title><body><main id="app-list-body" class="reader-list" aria-label="${escapeHTML(label)}"></main><div id="app-row-menu" class="dropdown" role="menu" aria-label="Link actions" hidden></div>
+<title>${escapeHTML(label)}</title><body class="browse-home"><main id="browse-list" class="reader-list" aria-label="${escapeHTML(label)}"></main><div id="app-row-menu" class="dropdown" role="menu" aria-label="Link actions" hidden></div>
 <script>"use strict";
 ${adoptStyle.toString()}
 ${paintSidebarFrameTheme.toString()}
@@ -40095,7 +40095,12 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 .app-topic-picture[src*="/Flag_of_" i] { object-fit:contain; }
 .app-topic-picture[src*="screenshot" i] { object-position:center bottom; }
 .app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
-.app-topic-meta { display:block; }
+.app-topic-meta { display:flex; align-items:center; flex-wrap:wrap; }
+.app-topic-stat { display:inline-flex; align-items:center; gap:4px; }
+.app-topic-stat :is(svg, .app-people) { flex:none; width:13px; height:13px; }
+.app-topic-stat .app-people::after { -webkit-mask-size:13px 13px; mask-size:13px 13px; }
+.app-topic-stat-sep { padding:0 6px; }
+.app-topic-stat-unit { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 
 @media (pointer:coarse) {
 	.app-topic-row { padding-inline-start:16px; }
@@ -40428,6 +40433,10 @@ ${SEARCH_CSS}
 
 .browse-home .browse-row:not(.is-unread) .browse-title-link {
 	color:var(--muted);
+}
+
+.browse-home .reader-collection-row:not(.is-unread) .browse-title-link {
+	color:var(--text);
 }
 
 .browse-home .browse-site {
@@ -51727,7 +51736,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const now = Date.now() / 1000;
 		const articleHalfLife = 3 * 86400;
 		const freshness = (time, halfLife = READER_COVERAGE_WINDOW) => time > 0 ? 2 ** (-(now - time) / halfLife) : 0;
-		const lift = (weight) => 1 - 2 ** -weight;
 		return topics.map((group) => {
 			let latest = 0;
 			const reports = new Map();
@@ -51745,7 +51753,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					if (!story.source || !story.id || !storyHasCommentCount(story) ||
 						(story.kind && story.kind !== "discussion") || !((story.descendants ?? story.commentCount) > 0)) continue;
 					const id = sourceKey(story.source, story.id);
-					if (time > (discussions.get(id)?.time || 0)) discussions.set(id, { publisher, time });
+					if (time > (discussions.get(id)?.time || 0)) discussions.set(id, { publisher, time, comments: Number(story.descendants ?? story.commentCount) || 0 });
 				}
 				if (publisher && articleTime) {
 					if (!reports.has(publisher)) reports.set(publisher, new Map());
@@ -51753,18 +51761,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					articles.set(article, Math.max(articles.get(article) || 0, articleTime));
 				}
 			}
-			const discussionTimes = new Map();
-			for (const { publisher, time } of discussions.values()) {
-				if (!discussionTimes.has(publisher)) discussionTimes.set(publisher, []);
-				discussionTimes.get(publisher).push(time);
+			const byPublisher = new Map();
+			for (const discussion of discussions.values()) {
+				if (!byPublisher.has(discussion.publisher)) byPublisher.set(discussion.publisher, []);
+				byPublisher.get(discussion.publisher).push(discussion);
 			}
-			const activity = [...discussionTimes.values()].flatMap((times) => times.sort((a, b) => b - a).slice(0, 2))
-				.reduce((total, time) => total + freshness(time), 0);
+			const engagement = [...byPublisher.values()].flatMap((list) => list.sort((a, b) => b.comments - a.comments || b.time - a.time).slice(0, 2))
+				.reduce((total, { time, comments }) => total + freshness(time) * Math.log2(1 + comments), 0);
 			const breadth = [...reports.values()].reduce((total, articles) => {
 				const [first, second] = [...articles.values()].sort((a, b) => b - a);
 				return total + freshness(first, articleHalfLife) + 0.5 * freshness(second, articleHalfLife);
 			}, 0);
-			return { group, latest, score: 3 * freshness(latest) + 4 * lift(activity) + 2 * lift(breadth) };
+			const quiet = discussions.size ? 1 : 0.25;
+			return { group, latest, score: freshness(latest, 86400) * (1 + engagement) * (1 + breadth / 2) * quiet };
 		}).sort((a, b) => b.score - a.score || b.latest - a.latest).map(({ group }) => group);
 	}
 
@@ -51823,9 +51832,26 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function paintAppTopicCounts(target, group) {
 		const { comments = 0, discussions = 0 } = group.counts || {};
-		const quantity = (n, unit) => n.toLocaleString() + " " + (n === 1 ? unit : unit + "s");
-		target.textContent = quantity(comments, "comment") + " across " + quantity(discussions, "discussion") +
-			" in " + quantity(group.rows.length, "link");
+		const stat = (n, unit, icon) => {
+			const item = document.createElement("span");
+			item.className = "app-topic-stat";
+			item.innerHTML = icon;
+			const count = document.createElement("span");
+			count.textContent = n.toLocaleString();
+			const words = document.createElement("span");
+			words.className = "app-topic-stat-unit";
+			words.textContent = " " + (n === 1 ? unit : unit + "s");
+			item.append(count, words);
+			return item;
+		};
+		const separator = document.createElement("span");
+		separator.className = "app-topic-stat-sep";
+		separator.setAttribute("aria-hidden", "true");
+		separator.textContent = " · ";
+		const links = document.createElement("span");
+		links.className = "app-topic-stat-unit";
+		links.textContent = " in " + group.rows.length.toLocaleString() + (group.rows.length === 1 ? " link" : " links");
+		target.replaceChildren(stat(comments, "comment", APP_ICON(APP_CONTROL_PATHS.discussion)), separator, stat(discussions, "discussion", APP_DISCUSSIONS_ICON), links);
 	}
 
 	function appTopicPhotoTheme(text) {

@@ -1724,3 +1724,41 @@ test("By topic sits left of By link in the Sidebar and in Reader", async (t) => 
 	assert.deepEqual(await order("#app"), ["app-topics-tab", "app-all-links-tab"]);
 	assert.deepEqual(app.errors, []);
 });
+
+test("the Sidebar's Collection rows match its Front Pages rows", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const measure = (row) => row.evaluate((node) => {
+		const title = node.querySelector(".browse-title-link");
+		const style = getComputedStyle(title);
+		return { size: style.fontSize, weight: style.fontWeight, color: style.color, decoration: style.textDecorationLine, padding: getComputedStyle(node).padding };
+	});
+	const front = await measure(sidebarList(page).locator(".browse-row.is-unread").first());
+	await page.locator("#browse-tab-collection").click();
+	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
+	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
+	const row = frame.locator(".browse-row").first();
+	await row.waitFor();
+	const saved = await measure(row);
+	assert.deepEqual(saved, front);
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic cards show comments and discussions as icons with counts", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	const meta = page.locator("#app-list-body .app-topic-row").first().locator(".app-topic-meta");
+	assert.match(await meta.textContent(), /^\d+ comments? · \d+ discussions? in \d+ links?$/);
+	const stats = await meta.locator(".app-topic-stat").evaluateAll((nodes) => nodes.map((node) => ({
+		icon: Boolean(node.querySelector("svg, .app-people")),
+		visible: [...node.childNodes].filter((child) => child.nodeType === 1 && !child.matches("svg, .app-people") && child.getBoundingClientRect().width > 1).map((child) => child.textContent).join(""),
+	})));
+	assert.equal(stats.length, 2);
+	assert.equal(await meta.locator(".app-topic-stat-unit").last().evaluate((node) => node.getBoundingClientRect().width <= 1), true);
+	assert.ok(stats.every(({ icon, visible }) => icon && /^\d+$/.test(visible)), JSON.stringify(stats));
+	assert.deepEqual(app.errors, []);
+});

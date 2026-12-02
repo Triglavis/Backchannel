@@ -223,7 +223,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		await merged.first().waitFor();
 		assert.equal(await merged.count(), 1);
 		assert.match(await merged.locator(".app-topic-name").textContent(), /^[^#]/);
-		await merged.getByText("9 comments across 3 discussions in 2 links", { exact: true }).waitFor();
+		await merged.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
 		assert.equal(await topic(list, "Browser privacy").count(), 0);
 		assert.equal(await list.getByRole("link", { name: guide.title, exact: true }).count(), 0);
 		const image = merged.locator('img[src="' + articlePreview + '"]');
@@ -239,7 +239,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		const heading = page.locator("#app-list-topic");
 		assert.equal(await heading.getByRole("link", { name: /image credit/i }).count(), 0);
 		assert.match(await heading.locator(".app-topic-picture").getAttribute("title"), /framed\.example\.com/);
-		await heading.getByText("9 comments across 3 discussions in 2 links", { exact: true }).waitFor();
+		await heading.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
 		const firstLink = list.getByRole("link", { name: guide.title });
 		await firstLink.click({ modifiers: ["Shift"] });
 		await page.locator("#app-selection-actions").click();
@@ -283,7 +283,7 @@ test("saved topic counts use current public threads and update as the Queue refr
 		await rail(page, "queue").click();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText("39 comments across 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("39 comments · 2 discussions in 2 links", { exact: true }).waitFor();
 		await expectTopicPhoto(group, /source code/i);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1073,7 +1073,7 @@ test("topic cards show link and discussion counts without a publisher count", as
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText(/across \d+ discussions in 3 links$/).waitFor();
+		await group.getByText(/· \d+ discussions in 3 links$/).waitFor();
 		assert.equal(await group.getByText(/\bpublishers?$/).count(), 0);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1532,7 +1532,7 @@ test("indexed Bluesky discussion counts do not double-count cached interest-feed
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
 		await group.waitFor();
-		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments across 3 discussions in 2 links");
+		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments · 3 discussions in 2 links");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -2432,7 +2432,7 @@ test("offline Collection regroups stale automatic assignments while preserving r
 	await withBookmarkTopics(links, async (list, app) => {
 		const group = list.locator('.app-topic-row[data-shared-topic^="reader-story:"]');
 		assert.equal(await group.count(), 1, (await list.locator(".app-topic-name").allTextContents()).join(", "));
-		await group.getByText("43 comments across 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("43 comments · 2 discussions in 2 links", { exact: true }).waitFor();
 		const editorial = list.locator('[data-shared-topic="story:editorial"]');
 		await editorial.getByText("Access Denied", { exact: true }).waitFor();
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
@@ -2959,7 +2959,7 @@ test("Topics put separate developments under specific headlines with or without 
 			const expected = [[0, 1, 76], [3, 2, 37], [5, 6, 115]];
 			for (const [lead, other, count] of expected) {
 				const card = topic(list, rows[lead].title);
-				await card.getByText(count + " comments across 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
+				await card.getByText(count + " comments · 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
 				assert.equal(await list.locator(".app-topic-row").count(), 3);
 				await card.click();
 				await topicHeading(page).getByText(rows[lead].title, { exact: true }).waitFor();
@@ -3024,7 +3024,7 @@ test("Topics gives a shared change of status one headline across differently wor
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
 		assert(titles.slice(0, 3).some((title) => title === headings[0]), headings[0]);
-		await list.getByText("10 comments across 4 discussions in 4 links", { exact: true }).waitFor();
+		await list.getByText("10 comments · 4 discussions in 4 links", { exact: true }).waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
 		await expectTopicMembers(list, list.locator(".app-topic-row"), titles.slice(0, 4));
 		await app.page.getByRole("tab", { name: "By link", exact: true }).click();
@@ -3497,7 +3497,7 @@ test("Queue and Collection reunite a cached split edition and keep its read stat
 		await current.waitFor();
 		const labels = await list.locator(".app-topic-name").allTextContents();
 		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], view + " " + labels.join("\n"));
-		await current.getByText("15 comments across 5 discussions in 5 links", { exact: true }).waitFor();
+		await current.getByText("15 comments · 5 discussions in 5 links", { exact: true }).waitFor();
 		await expectTopicStatus(current, "Read");
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
 		assert.equal(new URL(page.url()).searchParams.get("topic"), originalDecision.id);
@@ -3969,4 +3969,34 @@ test("overlapping topic visits from two Reader tabs preserve both read indicator
 	} finally {
 		await app.browser.close();
 	}
+});
+
+test("Front Page Topics puts a well-discussed topic from yesterday above a newer one with two small threads", async (t) => {
+	const events = [
+		{ id: "story:small-new", label: "Library extends weekend hours", hours: [1, 1], comments: 2, hosts: ["town.example", "notes.example"] },
+		{ id: "story:big-earlier", label: "Transit strike halts the morning commute", hours: [30, 30, 30], comments: 300, hosts: ["metro.example", "daily.example", "radio.example"] },
+	];
+	const stories = events.flatMap(({ id, label, hours, comments, hosts }) => hours.map((age, index) => ({
+		id: id + index, source: "hn", time: now - age * 3600, title: label + ` (${index + 1})`, descendants: comments,
+		url: `https://${hosts[index]}/news/${id.slice(6)}`, topicIds: [id],
+	})));
+	const index = {
+		version: 1, generatedAt: catalog.generatedAt,
+		topics: events.map(({ id, label }) => ({ id, label, kind: "story" })),
+		pages: stories.map(({ url, topicIds }) => ({ key: url.slice("https://".length), topicIds })),
+	};
+	const app = await launchTopics({
+		settings: { updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "sources", sources: { hn: true } },
+		stored: { "HNewhere:frontpage_feed:/hn/front/": { timestamp: now * 1000, stories } },
+		responses: [{ match: (url) => url === catalogURL, json: index }],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(5000);
+	await page.goto("https://backchnnl.app/");
+	await page.getByRole("tab", { name: "By topic", exact: true }).click();
+	const list = page.locator("#app-list-body");
+	await topic(list, events[0].label).waitFor();
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1].label, events[0].label]);
+	assert.deepEqual(app.errors, []);
 });
