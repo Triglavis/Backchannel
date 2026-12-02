@@ -25020,7 +25020,7 @@ ${privateContent ? collectionSettingsHTML() : sidebarPrivateSettingsHTML("collec
 <div class="settings-section-hint">Where Backchannel looks for discussions and links for Front\u00a0Pages. <a href="${escapeHTML(REPO_URL)}#what-exactly-is-the-script-doing-with-my-information" target="_blank" rel="noopener noreferrer">How each source works</a></div>
 <div class="sources-grid">${sourceListHTML({ idPrefix: "setting-source-", cells: true, help: true })}</div>
 <div class="sources-subhead">Front\u00a0Pages</div>
-<div class="sources-subhint">Choose what opens in All\u00a0Front\u00a0Pages. Links come from your enabled sources.</div>
+<div class="sources-subhint">Choose what opens in Front\u00a0Pages. Links come from your enabled sources.</div>
 ${frontPageChooserHTML()}
 <div class="appearance-row settings-sync-schedule">
 <div class="appearance-row-text"><div id="setting-source-refresh-label" class="appearance-row-label">Sync schedule</div><div id="setting-source-refresh-hint" class="appearance-row-hint">Determine how often sources should automatically sync.</div></div>
@@ -40656,9 +40656,9 @@ ${SEARCH_CSS}
 #browse-home-search-toggle {
 	flex:0 0 auto;
 	box-sizing:border-box;
-	width:40px;
+	width:36px;
 	height:36px;
-	padding:9px 12px;
+	padding:9px 10px;
 	border-bottom:2px solid transparent;
 	border-radius:0;
 }
@@ -40674,9 +40674,9 @@ ${SEARCH_CSS}
 	flex:1 1 auto;
 	min-width:0;
 	align-items:center;
-	gap:2px;
+	gap:0;
 	margin:0;
-	padding:0 8px 0 0;
+	padding:0;
 	overflow-x:auto;
 	scrollbar-width:none;
 	background:transparent;
@@ -40699,7 +40699,7 @@ ${SEARCH_CSS}
 	min-width:40px;
 	min-height:36px;
 	margin:0;
-	padding:9px 12px;
+	padding:9px 8px;
 	border:0;
 	border-bottom:2px solid transparent;
 	background:none;
@@ -44066,7 +44066,7 @@ header .item-action-link {
 	const APP_VIEWS = [
 		{
 			id: "all",
-			label: "All\u00a0Front\u00a0Pages",
+			label: "Front\u00a0Pages",
 			icon: APP_ICON('<path fill="currentColor" fill-rule="evenodd" d="M2.5 2.5h9a1 1 0 0 1 1 1V5h1a1 1 0 0 1 1 1v6.2a1.8 1.8 0 0 1-1.8 1.8H3.3a1.8 1.8 0 0 1-1.8-1.8V3.5a1 1 0 0 1 1-1zm10 4v5.7a.5.5 0 0 0 1 0V6.5zM4 4.5v3h6v-3zm0 4.5v1.2h6V9zm0 2.3v1.2h6v-1.2z"/>'),
 		},
 		{

@@ -2320,7 +2320,7 @@ test("universal search opens multi-link topics and opens single links directly",
 		await reportLink.waitFor();
 		await page.getByRole("tab", { name: "By link", exact: true, selected: true }).waitFor();
 		const destination = [
-			["Front Pages", "2 links", "All Front Pages"],
+			["Front Pages", "2 links", "Front Pages"],
 			["Collection", "1 link", "Collection"],
 			["Queue", "1 link", "Queue"],
 		];
@@ -2791,7 +2791,7 @@ test("Unread groups closely matching headlines from different publishers without
 	}
 });
 
-test("All Front Pages and saved lists reserve topic cards for shared coverage and keep incidental phrases as links", async () => {
+test("Front Pages and saved lists reserve topic cards for shared coverage and keep incidental phrases as links", async () => {
 	const titles = [
 		"Harbor authority reopens Tidewater Bridge after safety inspection",
 		"Tidewater Bridge reopens after safety inspection by harbor authority",
@@ -2878,7 +2878,7 @@ test("a published person's name stays available as a filter when the stories des
 	}
 });
 
-test("All Front Pages assigns overlapping published coverage to one visible card per link", async () => {
+test("Front Pages assigns overlapping published coverage to one visible card per link", async () => {
 	const titles = [
 		"City council votes to repair the north bridge",
 		"Town approves funding for north bridge repairs",
@@ -3744,7 +3744,7 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 			assert(await waitFor(() => previous.evaluate((row) => !row.isConnected)));
 			await expectTopicStatus(group, "Read");
 		};
-		await checkView("all", "All Front Pages");
+		await checkView("all", "Front Pages");
 		await checkView("queue", "Queue");
 		await checkView("collection", "Collection");
 		await page.reload();

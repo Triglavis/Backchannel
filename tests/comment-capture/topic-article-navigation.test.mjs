@@ -1430,7 +1430,7 @@ test("the Interests page title menu offers Sync and when it last synced", async 
 	assert.deepEqual(app.errors, []);
 });
 
-test("widening past the phone layout on the Interests page goes to All Front Pages", async (t) => {
+test("widening past the phone layout on the Interests page goes to Front Pages", async (t) => {
 	const app = await openReader({ phone: true, phoneWidth: 390 });
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1666,11 +1666,22 @@ test("the Sidebar's no-discussion message is padded like its other empty states"
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's Backchannel tab offers Interests after All Front Pages and Collection", async (t) => {
+test("the Sidebar's Backchannel tab offers Interests after Front Pages and Collection, all on one row", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
 	const tabs = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.dataset.browseView));
+	const labels = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.textContent.replace(/\s+/g, " ").trim()));
+	assert.deepEqual(labels, ["Front Pages", "Queue", "Collection", "Interests"]);
+	for (const tab of ["all", "queue", "collection", "interests"]) {
+		await page.locator("#browse-tab-" + tab).click();
+		await page.locator("#browse-tab-" + tab + ".is-current").waitFor();
+		const row = await page.locator("#browse-view .browse-home-nav").evaluate((nav) => {
+			const box = nav.getBoundingClientRect();
+			return { overflow: nav.scrollWidth - nav.clientWidth, right: Math.round(box.right), tabsRight: Math.round(Math.max(...[...nav.querySelectorAll("[data-browse-view]")].filter((each) => !each.hidden).map((each) => each.getBoundingClientRect().right))) };
+		});
+		assert(row.overflow <= 0 && row.tabsRight <= row.right, `every tab fits on the row with ${tab} selected: ` + JSON.stringify(row));
+	}
 	assert.deepEqual(tabs.slice(-1), ["interests"], tabs.join(" "));
 	assert.ok(tabs.indexOf("all") < tabs.indexOf("interests") && tabs.indexOf("collection") < tabs.indexOf("interests"), tabs.join(" "));
 	assert.equal(await page.locator("#browse-home-filters").isVisible(), false);
@@ -1698,7 +1709,7 @@ test("the Sidebar's Interests tab shows the row of interests and opens one", asy
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's All Front Pages tab shows no unread count", async (t) => {
+test("the Sidebar's Front Pages tab shows no unread count", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
