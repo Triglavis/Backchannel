@@ -9,6 +9,7 @@ import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
 import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
 import { attachStories } from "./attach.mjs";
+import { buildCommentGrades, gradeComments, publishCommentGrades } from "./comments.mjs";
 import { fileEventInterests } from "./filing.mjs";
 import { buildPlacement } from "./placement.mjs";
 
@@ -37,6 +38,7 @@ const LEASE_MS = 300_000;
 const SOURCES_UNAVAILABLE = "sources-unavailable";
 const EMPTY_INDEX = JSON.stringify({ version: 1, generatedAt: null, topics: [], pages: [] });
 const EMPTY_PLACEMENT = buildPlacement({ index: null });
+const EMPTY_COMMENT_GRADES = buildCommentGrades([], 0);
 const REPORT_ORIGIN = "https://backchnnl.app";
 const REPORT_BODY_LIMIT = 4096;
 const REPORT_PROOF_TTL_MS = 5 * 60_000;
@@ -330,6 +332,17 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic placement unavailable", error.message);
     }
+    let comments = null;
+    try {
+      comments = await gradeComments(env, published, now);
+    } catch (error) {
+      console.warn("Comment grades unavailable", error.message);
+    }
+    try {
+      await publishCommentGrades(db, now);
+    } catch (error) {
+      console.warn("Comment grade file unavailable", error.message);
+    }
     try {
       await db.batch([
         db.prepare("DELETE FROM topic_articles WHERE expires_at <= ?").bind(now),
@@ -339,7 +352,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
@@ -406,6 +419,11 @@ async function serveIndex(request, db) {
 async function servePlacement(request, db) {
   const stored = await db.prepare("SELECT generated_at, body FROM topic_placement WHERE id = 1").first();
   return servePublished(request, stored?.body, stored && '"placement-v1-' + stored.generated_at + '"', EMPTY_PLACEMENT);
+}
+
+async function serveCommentGrades(request, db) {
+  const stored = await db.prepare("SELECT generated_at, body FROM topic_comment_grade_file WHERE id = 1").first();
+  return servePublished(request, stored?.body, stored && '"comment-grades-v1-' + stored.generated_at + '"', EMPTY_COMMENT_GRADES);
 }
 
 async function readPublishedTopics(db) {
@@ -1103,6 +1121,7 @@ export default {
     if (pathname === "/internal/review" && request.method === "GET") return serveTopicReviewPage();
     if (pathname === "/api/topics" && ["GET", "HEAD"].includes(request.method)) return serveIndex(request, env.TOPICS_DB);
     if (pathname === "/api/topics/placement" && ["GET", "HEAD"].includes(request.method)) return servePlacement(request, env.TOPICS_DB);
+    if (pathname === "/api/topics/comment-grades" && ["GET", "HEAD"].includes(request.method)) return serveCommentGrades(request, env.TOPICS_DB);
     if (pathname === "/api/topics/article" && request.method === "GET") return serveTopicArticle(request, url, env, context).catch(articleStorageError);
     if (pathname === "/api/topics/coverage" && request.method === "GET") return serveTopicCoverage(url, env.TOPICS_DB);
     if (pathname === "/api/topic-reports" && ["OPTIONS", "POST"].includes(request.method)) {
