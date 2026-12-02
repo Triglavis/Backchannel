@@ -7,7 +7,7 @@ export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
 export const PLACEMENT_EVENT_POSTS = 12;
 export const PLACEMENT_MIN_SHARED = 3;
-export const ATTACH_MIN_SHARED = 2;
+export const ATTACH_MIN_SHARED = 1;
 const utf8 = new TextEncoder();
 const SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
 
