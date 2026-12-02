@@ -31205,11 +31205,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const low = await Promise.all(head.map(async (key) => {
 			const comment = await Promise.resolve(thread.getComment(key)).catch(() => null);
 			if (!comment || comment.deleted) return false;
-			const id = Number(parseSourceKey(key)?.id);
-			if (graded?.react.has(id)) return true;
-			if (graded?.adds.has(id)) return false;
 			const html = String(comment.bodyHTML || "");
-			return html.replace(/<[^>]*>/g, "").trim().length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
+			const length = html.replace(/<[^>]*>/g, "").trim().length;
+			if (length < 200 && graded?.react.has(Number(parseSourceKey(key)?.id))) return true;
+			return length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
 		}));
 		if (!low.some(Boolean)) return keys;
 		return [...head.filter((_key, index) => !low[index]), ...head.filter((_key, index) => low[index]), ...keys.slice(10)];

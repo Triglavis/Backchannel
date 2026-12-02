@@ -571,7 +571,7 @@ function gradedThread(){
   const story={id:9300,title:'Graded post',url:page,comments:4};
   const kids=[930001,930002,930003,930004];
   const texts={
-    930001:'Felt it in Pasadena at 9:41.',
+    930001:'This is absolutely incredible and I am so happy to see it. What a wonderful, wonderful day for everyone who has followed this story from the very start, and for everyone who kept believing it would finally happen one day.',
     930002:'This is absolutely incredible and I am so happy to see it, truly a wonderful day for everyone involved here.',
     930003:'The second chart double-counts the March shipments, which is why the year-on-year jump looks twice as large as the filings show.',
     930004:'+1',
@@ -580,10 +580,10 @@ function gradedThread(){
     {match:(u)=>u==='https://hacker-news.firebaseio.com/v0/item/9300.json',json:{id:9300,type:'story',by:'poster',title:story.title,url:page,score:50,time:NOW-3600,descendants:4,kids}},
     ...kids.map((id,k)=>({match:(u)=>u===`https://hacker-news.firebaseio.com/v0/item/${id}.json`,json:{id,type:'comment',by:'reader'+k,text:texts[id],time:NOW-600*(k+1),parent:9300,kids:[]}})),
   ];
-  return {page,story,responses,grades:{version:1,generatedAt:new Date(NOW).toISOString(),threads:[[9300,[930002],[930001,930003]]]}};
+  return {page,story,responses,grades:{version:1,generatedAt:new Date(NOW).toISOString(),threads:[[9300,[930001,930002],[930003,930004]]]}};
 }
 
-test('Best sinks comments graded as reactions and keeps short comments graded as additions', {timeout:30000}, async(t)=>{
+test('Best sinks short comments graded as reactions, never long ones, and keeps today\'s rule for the rest', {timeout:30000}, async(t)=>{
   const {page,story,responses,grades}=gradedThread();
   const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
     responses:[...responses,{match:(u)=>u===GRADES_URL,json:grades}]});
@@ -592,7 +592,7 @@ test('Best sinks comments graded as reactions and keeps short comments graded as
   const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
   assert(await waitFor(async()=>await roots.count()===4,15000));
   assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:930001','hn:930003','hn:930002','hn:930004'],
-    'a graded reaction sinks, a short graded addition stays, and an ungraded +1 keeps today\'s rule');
+    'a long graded reaction stays up, a shorter one sinks, and a +1 graded as an addition still sinks under today\'s rule');
   assert.deepEqual(app.errors,[]);
 });
 
