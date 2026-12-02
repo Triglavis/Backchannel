@@ -1672,22 +1672,55 @@ test("the Sidebar's Backchannel tab offers Interests after All Front Pages and C
 	const tabs = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.dataset.browseView));
 	assert.deepEqual(tabs.slice(-1), ["interests"], tabs.join(" "));
 	assert.ok(tabs.indexOf("all") < tabs.indexOf("interests") && tabs.indexOf("collection") < tabs.indexOf("interests"), tabs.join(" "));
-	assert.equal(await page.locator("#browse-home-filters").count(), 0);
+	assert.equal(await page.locator("#browse-home-filters").isVisible(), false);
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's Interests tab shows a card per Front Page and opens one", async (t) => {
+test("the Sidebar's Interests tab shows the row of interests and opens one", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.locator("#browse-tab-interests").click();
-	const cards = sidebarList(page).locator(".app-interest-card");
-	await cards.first().waitFor();
-	assert.deepEqual(await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label").replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
+	const row = page.locator("#browse-home-filters");
+	await row.locator('[data-browse-view="topic:technology"][aria-pressed="true"]').waitFor();
+	assert.equal(await row.isVisible(), true);
+	assert.deepEqual(await row.locator("[data-browse-view]").evaluateAll((nodes) => nodes.map((node) => node.dataset.browseView)), ["topic:technology", "source:hn"]);
+	assert.equal(await sidebarList(page).locator(".app-interest-card").count(), 0);
 	assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
-	await sidebarList(page).getByRole("button", { name: "Technology", exact: true }).click();
+	await row.locator('[data-browse-view="source:hn"]').click();
+	await row.locator('[data-browse-view="source:hn"][aria-pressed="true"]').waitFor();
+	assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
+	await page.locator("#browse-tab-all").click();
+	await row.waitFor({ state: "hidden" });
+	await page.locator("#browse-tab-interests").click();
+	await row.locator('[data-browse-view="source:hn"][aria-pressed="true"]').waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar's All Front Pages tab shows no unread count", async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
 	await sidebarList(page).locator(".browse-row, .app-topic-row").first().waitFor();
-	assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
-	assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "false");
+	await page.waitForTimeout(300);
+	assert.equal(await page.locator("#browse-tab-all .rail-badge").textContent(), "");
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic sits left of By link in the Sidebar and in Reader", async (t) => {
+	const app = await openSidebarHome({ byTopic: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const order = (root) => page.locator(root + " #app-list-view [role='tab']").evaluateAll((tabs) => tabs.map((tab) => tab.id));
+	await sidebarTabs(page).waitFor();
+	assert.deepEqual(await order("#browse-view"), ["app-topics-tab", "app-all-links-tab"]);
+	await page.locator("#browse-view #app-topics-tab").focus();
+	await page.keyboard.press("ArrowRight");
+	assert.equal(await page.locator("#browse-view #app-all-links-tab").getAttribute("aria-selected"), "true");
+	await page.keyboard.press("ArrowLeft");
+	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	assert.deepEqual(await order("#app"), ["app-topics-tab", "app-all-links-tab"]);
 	assert.deepEqual(app.errors, []);
 });

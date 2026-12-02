@@ -181,7 +181,7 @@ for (const surface of ['Reader', 'Sidebar']) test(`${surface} distinguishes a co
 
     if (sidebar) {
       await page.locator('#browse-tab-interests').click();
-      await page.locator('#browse-list').getByRole('button', {name: 'Business', exact: true}).click();
+      await page.locator('#browse-home-filters [data-browse-view="topic:business"]').click();
     } else {
       await page.locator('#app-rail [data-app-view="topic:business"]').click();
     }
@@ -215,7 +215,7 @@ test('Sidebar confines feed failure notices to the selected source', {timeout:30
 
     await app.page.locator('#browse-tab-all').click();
     await app.page.locator('#browse-tab-interests').click();
-    await app.page.locator('#browse-list').getByRole('button', {name: 'Lemmy', exact: true}).click();
+    await app.page.locator('#browse-home-filters [data-browse-view="source:lemmy"]').click();
     await list.locator('.browse-feed-status').waitFor({timeout:10000});
     assert.match(await list.locator('.browse-feed-status').textContent(),/Lemmy.*unavailable.*Showing saved articles/i);
 

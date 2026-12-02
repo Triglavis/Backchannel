@@ -1040,7 +1040,7 @@ test("By topic shows groups and By link restores the eligible individual links",
 		await list.getByRole("link", { name: unrelated.title, exact: true }).waitFor();
 		const links = page.locator("#app-all-links-tab");
 		const topics = page.locator("#app-topics-tab");
-		assert.deepEqual(await page.locator("#app-list-view [role=tab]").allTextContents(), ["By link", "By topic"]);
+		assert.deepEqual(await page.locator("#app-list-view [role=tab]").allTextContents(), ["By topic", "By link"]);
 		await topics.click();
 		const group = topic(list, "Extension permissions");
 		await group.waitFor();
@@ -1306,7 +1306,7 @@ for (const surface of ["phone", "Sidebar"]) {
 			const list = page.locator(phone ? "#app-list-body" : "#browse-list");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const cards = page.locator(phone ? "#app-list-body" : "#browse-list");
+			const cards = page.locator(phone ? "#app-list-body" : "#browse-home-filters");
 			const openInterests = () => page.locator(phone ? "#app-rail-interests" : "#browse-tab-interests").click();
 			const interestButton = (name) => cards.getByRole("button", { name, exact: true });
 			const pick = async (name) => {
@@ -1315,10 +1315,11 @@ for (const surface of ["phone", "Sidebar"]) {
 			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			assert.equal(await page.locator("#browse-home-filters").count(), 0);
 			await openInterests();
 			await interestButton("Headlines").waitFor();
-			const names = await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")));
+			const names = phone
+				? await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")))
+				: await cards.locator("[data-browse-view]").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent.trim()));
 			assert.equal(names[0], "Headlines");
 			if (phone) assert.equal(await rail(page, "top-stories").isVisible(), false);
 			await page.locator(phone ? '#app-rail [data-app-view="all"]' : "#browse-tab-all").click();

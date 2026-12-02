@@ -19297,7 +19297,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		return `<div class="browse-home-toolbar">
 <div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}${interestsTab}</nav></div>
-<div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button></div>
+<div id="browse-home-filters" class="is-collapsed" hidden><div class="browse-home-filter-section"><div class="browse-home-scroll" role="group" aria-label="Front\u00a0Pages"></div></div></div>
+<div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button></div>
 </div>
 <div id="browse-home-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="browse-home-search" class="app-search-input" type="search" placeholder="Search Backchannel" aria-label="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false"><button id="browse-home-search-close" class="app-search-close" type="button">Cancel</button></div><div id="browse-home-search-results" class="app-search-results"></div></div>`;
 	}
@@ -19386,7 +19387,47 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			if (current) ui.shadow.querySelector("#browse-list").setAttribute("aria-labelledby", button.id);
 		}
 
+		const filters = ui.shadow.getElementById("browse-home-filters");
+		const visible = !filters.hidden && !state.searchOpen && frontPageViewIsFiltered(view);
+
+		filters.classList.toggle("is-collapsed", !visible);
+		filters.setAttribute("aria-hidden", String(!visible));
+		filters.inert = !visible;
 		paintSidebarTopicTabs(ui);
+	}
+
+	function renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines) {
+		const filters = ui.shadow.getElementById("browse-home-filters");
+		const scroller = filters.querySelector(".browse-home-scroll");
+		const focused = scroller.contains(ui.shadow.activeElement) ? ui.shadow.activeElement.dataset.browseView : "";
+		const scrollLeft = scroller.scrollLeft;
+		const interests = topicIds.map((id) => ({ view: "topic:" + id, mark: TOPIC_ICONS[id], count: counts.topics[id] }));
+		const sources = sourceIds.map((id) => ({ view: "source:" + id, mark: APP_SOURCE_ICONS[id], count: counts.sources[id] }));
+		if (hasHeadlines) interests.unshift(APP_HEADLINES);
+
+		const buttons = [...interests, ...sources].map(({ view: key, mark, count }) => {
+			const name = appViewLabel(key);
+			const icon = mark || `<span class="rail-monogram">${escapeHTML(name.slice(0, 2))}</span>`;
+			const button = document.createElement("button");
+
+			button.type = "button";
+			button.className = "browse-home-tab browse-home-filter";
+			button.dataset.browseView = key;
+			button.setAttribute("aria-pressed", String(view === key));
+			button.innerHTML = browseTabContents(name, icon, count);
+			button.onclick = () => renderBrowseView(ui, { view: key }).catch(console.error);
+			return button;
+		});
+		scroller.replaceChildren(...buttons);
+		filters.hidden = !buttons.length;
+		paintBrowseHome(ui);
+		scroller.scrollLeft = scrollLeft;
+		const restore = buttons.find((button) => button.dataset.browseView === focused);
+
+		if (restore && !filters.inert) {
+			restore.focus({ preventScroll: true });
+			restore.scrollIntoView({ block: "nearest", inline: "nearest" });
+		}
 	}
 
 	function sidebarInterestFilters(settings) {
@@ -19397,27 +19438,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			filters.push({ view: "source:" + id, label, mark: APP_SOURCE_ICONS[id] || `<span class="rail-monogram" aria-hidden="true">${escapeHTML(label.slice(0, 2))}</span>` });
 		}
 		return filters;
-	}
-
-	async function renderSidebarInterestsView(ui, list, isCurrent) {
-		if (!list.childElementCount) renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
-		const settings = await loadSettings();
-		if (!isCurrent()) return null;
-		const paint = async ({ rows: allRows, feedStates = [] }) => {
-			const syncButton = ui.shadow.querySelector("#browse-home-sync");
-			if (syncButton) syncButton._feedStates = feedStates;
-			const [hiddenKeys, seen] = await Promise.all([loadHiddenStoryKeys(), load(STORAGE.seen, {})]);
-			if (!isCurrent()) return { feedStates };
-			const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-			const coverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
-			const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics, true);
-			if (!isCurrent()) return { feedStates };
-			list.replaceChildren(interestCards(sidebarInterestFilters(settings), rows, groups, coverage, seen || {}, {
-				isCurrent, onOpen: (view) => renderBrowseView(ui, { view }).catch(console.error),
-			}));
-			return { feedStates };
-		};
-		return loadFrontPageView("all", settings, {}, paint);
 	}
 
 	function setBrowseSearchOpen(ui, open, { restoreFocus = true, restoreScroll = true } = {}) {
@@ -19449,6 +19469,13 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		} else {
 			if (restoreScroll) {
 				list.scrollTop = state.searchScroll || 0;
+				const held = list.scrollTop;
+				const sequence = state.sequence;
+				const searchSequence = state.searchSequence;
+
+				Promise.all(shadow.querySelector("#browse-home-filters").getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {}))).then(() => {
+					if (!state.searchOpen && state.sequence === sequence && state.searchSequence === searchSequence && list.scrollTop === held) list.scrollTop = state.searchScroll || 0;
+				});
 			}
 			if (restoreFocus) toggle.focus({ preventScroll: true });
 		}
@@ -19539,8 +19566,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			linkView.onkeydown = (event) => {
 				if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
 				event.preventDefault();
-				const topicsMode = event.key === "End" || (event.key === "ArrowRight" ? true : event.key === "ArrowLeft" ? false : !state.topicsMode);
-				const wanted = event.key === "Home" ? false : topicsMode;
+				const topicsMode = event.key === "Home" || (event.key === "ArrowLeft" ? true : event.key === "ArrowRight" ? false : !state.topicsMode);
+				const wanted = event.key === "End" ? false : topicsMode;
 				setSidebarTopicsMode(ui, wanted);
 				shadow.getElementById(wanted ? "app-topics-tab" : "app-all-links-tab")?.focus();
 			};
@@ -19755,11 +19782,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 					counts.topics[view.slice("topic:".length)] = shown.filter((row) => rowIsUnread(row, state.seen)).length;
 				}
 
-				const badge = ui.shadow.querySelector("#browse-tab-all .rail-badge");
-				const count = state.unreadViews.has("all") ? counts.unread : counts.all;
-				badge.textContent = count ? compactCount(count) : "";
-
-				paintBrowseHome(ui);
+				renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines);
 			}
 		};
 		return loadFrontPageView(view, settings, { force: options.force, automatic: options.automatic, redditReady: options.redditReady, dueFeedKeys: options.dueFeedKeys }, paint);
@@ -19784,7 +19807,9 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		if (state) {
 			const previous = state.view;
 
-			state.view = options.view || (browseTab === "front" ? state.frontView : browseTab) || "all";
+			const wanted = options.view === "interests" ? state.interestView || sidebarInterestFilters(await loadSettings())[0]?.view || "all" : options.view;
+			state.view = wanted || (browseTab === "front" ? state.frontView : browseTab) || "all";
+			if (frontPageViewIsFiltered(state.view)) state.interestView = state.view;
 			browseTab = appViewIsFrontPage(state.view) ? "front" : state.view;
 			if (browseTab === "front") state.frontView = state.view;
 			sequence = ++state.sequence;
@@ -19826,9 +19851,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		} else if (browseTab === "collection") {
 			setBrowseNote(ui, COLLECTION_NOTE);
 			await renderSidebarSavedList(ui, list, "collection", isCurrent);
-		} else if (browseTab === "interests") {
-			setBrowseNote(ui, "");
-			await renderSidebarInterestsView(ui, list, isCurrent);
 		} else {
 			outcome = await renderFrontPageView(ui, list, options, isCurrent);
 		}
@@ -40333,6 +40355,37 @@ ${SEARCH_CSS}
 	color:inherit;
 }
 
+#browse-home-filters {
+	display:grid;
+	grid-template-rows:1fr;
+	min-width:0;
+	opacity:1;
+	visibility:visible;
+	transform:none;
+	transition:grid-template-rows .18s ease, opacity .18s ease, transform .18s ease, visibility .18s;
+}
+
+#browse-home-filters.is-collapsed {
+	grid-template-rows:0fr;
+	opacity:0;
+	visibility:hidden;
+	transform:translateY(-6px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	#browse-home-filters {
+		transition:none;
+	}
+}
+
+.browse-home-filter-section {
+	display:flex;
+	align-items:center;
+	min-width:0;
+	min-height:0;
+	overflow:hidden;
+}
+
 .browse-home #browse-blend-note {
 	display:none;
 }
@@ -40542,7 +40595,8 @@ ${SEARCH_CSS}
 	display:none !important;
 }
 
-.browse-home .browse-home-tab.is-current {
+.browse-home .browse-home-tab.is-current,
+.browse-home .browse-home-filter[aria-pressed="true"] {
 	border-bottom-color:var(--accent);
 	color:var(--text);
 	font-weight:600;
@@ -40641,7 +40695,6 @@ ${SEARCH_CSS}
 
 ${TOPIC_TABS_CSS}
 ${TOPIC_CARD_CSS}
-${INTEREST_CARD_CSS}
 .browse-home #app-list-view { border-bottom:0; }
 .sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
 .sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
@@ -46518,8 +46571,8 @@ ${listViewControls}
 <div id="app-list-pull" class="app-list-pull" aria-hidden="true"></div>
 <div id="app-list-heading" class="app-list-heading"><button id="app-list-heading-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="app-list-heading-text"></span></button><span class="app-pane-actions">${frontPageUnreadFilterHTML("app-heading-unread-filter", "app-list-body")}${collectionFilterHTML()}</span></div>
 <div id="app-list-view" role="tablist" aria-label="Link view" hidden>
-<button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
 <button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="app-list-body" tabindex="-1">By topic</button>
+<button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
 </div>
 <div id="app-list-topic" class="app-topic-header" hidden>
 <button id="app-list-topic-back" class="app-head-icon app-byline-icon" type="button" aria-label="Back to topics" title="Back to topics">${APP_BACK_ICON}</button>
