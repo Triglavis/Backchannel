@@ -5,7 +5,9 @@ import { INTEREST_SEEDS_REVISION, INTERESTS } from "./interests.mjs";
 export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
 export const EMBEDDING_BATCH_SIZE = 32;
 export const STORYLINE_JOIN = 0.8;
-export const THEME_JOIN = 0.65;
+export const TOPIC_SAME = 0.82;
+export const TOPIC_JOIN = 0.7;
+export const TOPIC_LINK_SHARE = 1 / 3;
 export const THEME_CARRY_OVERLAP = 0.5;
 export const HIERARCHY_STORIES_PER_RUN = 600;
 export const HIERARCHY_NAMES_PER_RUN = 60;
@@ -23,6 +25,11 @@ const NAMING_INSTRUCTION = "Name the shared subject of these headlines in two to
 const NAMING_REFUSAL = /^(?:i|i'm|i’m|sure|as an|sorry|here|certainly|okay|ok|unfortunately)\b/i;
 const NAMING_FILLER = new Set(["none", "n/a", "na", "null", "unknown", "untitled", "unnamed", "no name"]);
 const HEADLINE_JUNK = /^(?:original post on|me_irl\b)/i;
+const NAME_STOP = new Set(("The A An In On At To Of For And But Or Is Are Was Were Be Has Have Had After Before Over Under With Without From By As " +
+  "How Why What Who When Where Will Would Can Could Should May Might New Live Breaking Exclusive Opinion Report Reports Says Said Update " +
+  "Updates Video Watch Read Here Inside This That These Those Its It His Her Their Our Your We You They He She Not No Yes US UK First Last " +
+  "Top Big More Most Day Week Year Today Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April June July " +
+  "August September October November December").split(" "));
 const HEADLINE_HANDLE = /\(@[\w.]+\)\s*$/;
 const HEADLINE_PUBLISHER = /\s+\|\s+[^|]+$/;
 const ROW_BATCH = 40;
@@ -66,6 +73,53 @@ export function cosine(a, b) {
     right += b[index] * b[index];
   }
   return left && right ? dot / Math.sqrt(left * right) : 0;
+}
+
+export function headlineNames(headlines) {
+  const counts = new Map();
+  for (const headline of headlines) {
+    const words = (String(headline).match(/\p{Lu}[\p{L}\p{N}'’.-]+/gu) || []).map((word) => word.replace(/['’]s$/u, "").replace(/[.-]+$/u, ""));
+    for (const word of new Set(words)) if (word.length >= 3 && !NAME_STOP.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
+  }
+  const need = Math.min(2, headlines.length);
+  return new Set([...counts].filter(([, count]) => count >= need).map(([word]) => word));
+}
+
+export function topicClusters(items) {
+  const sorted = items.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  const count = sorted.length;
+  const sums = new Float64Array(count * count);
+  const links = new Uint32Array(count * count);
+  for (let left = 0; left < count; left++) for (let right = left + 1; right < count; right++) {
+    const score = cosine(sorted[left].vector, sorted[right].vector);
+    const linked = score >= TOPIC_SAME || (score >= TOPIC_JOIN && [...sorted[left].names].some((name) => sorted[right].names.has(name)));
+    sums[left * count + right] = sums[right * count + left] = score;
+    links[left * count + right] = links[right * count + left] = linked ? 1 : 0;
+  }
+  const members = sorted.map((_item, index) => [index]);
+  const active = new Set(members.keys());
+  for (;;) {
+    let best = null;
+    for (const left of active) for (const right of active) {
+      if (right <= left) continue;
+      const pairs = members[left].length * members[right].length;
+      const linked = links[left * count + right];
+      if (!linked || linked < pairs * TOPIC_LINK_SHARE) continue;
+      const mean = sums[left * count + right] / pairs;
+      if (mean >= TOPIC_JOIN && (!best || mean > best.mean)) best = { left, right, mean };
+    }
+    if (!best) break;
+    const { left, right } = best;
+    members[left] = [...members[left], ...members[right]];
+    active.delete(right);
+    for (const other of active) {
+      if (other === left) continue;
+      sums[left * count + other] = sums[other * count + left] = sums[left * count + other] + sums[right * count + other];
+      links[left * count + other] = links[other * count + left] = links[left * count + other] + links[right * count + other];
+    }
+  }
+  return [...active].map((index) => members[index].toSorted((a, b) => a - b).map((position) => sorted[position].id))
+    .sort((left, right) => (left[0] < right[0] ? -1 : 1));
 }
 
 export function linkClusters(items, threshold) {
@@ -352,7 +406,9 @@ export async function updateHierarchy(env, index, now, naming = {}) {
 
   const storylines = [...nodes.values()].filter(({ level }) => level === "storyline").sort((left, right) => (left.id < right.id ? -1 : 1));
   const previous = groupBy(storylines.map((node) => [node.id, node]), (node) => node.parent);
-  const clusters = linkClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), THEME_JOIN)
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  const headlinesOf = (id) => (members.get(id) || []).map((story) => labels.get(story)).filter((label) => typeof label === "string");
+  const clusters = topicClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center, names: headlineNames(headlinesOf(id)) })))
     .filter((cluster) => cluster.length > 1);
   const carried = carryThemeIds(previous, clusters);
   const themeOf = new Map();
@@ -378,7 +434,6 @@ export async function updateHierarchy(env, index, now, naming = {}) {
     retired.add(node.id);
   }
 
-  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
   const renames = [];
   for (const node of nodes.values()) {
     if (node.level !== "storyline") continue;

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { carryThemeIds, centroid, completeJoin, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
+import { carryThemeIds, centroid, completeJoin, TOPIC_JOIN, TOPIC_SAME, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
   HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
 import { ATTACH_ATTEMPTS, ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
   judgeVerdict } from "../../topics/attach.mjs";
@@ -248,6 +248,43 @@ test("a storyline that drifts away from its theme leaves it", async (t) => {
   const all = await nodes(db);
   assert.deepEqual(all.filter(({ level }) => level === "theme"), []);
   assert.ok(all.every(({ parent_id }) => parent_id === null));
+});
+
+const named = (id, angle, label) => [story(id + "1", angle, { label: label + " one" }), story(id + "2", angle, { label: label + " two" })];
+
+test("events in one saga share a topic when their headlines share a name", async (t) => {
+  const db = await database(t);
+  const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  await embed(db, [...hearing, ...response]);
+  await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([...hearing, ...response]), NOW);
+  const topic = await themeOf(db, hearing);
+  assert.ok(topic);
+  assert.equal(await themeOf(db, response), topic);
+});
+
+test("similar events without a shared name stay separate topics", async (t) => {
+  const db = await database(t);
+  const canada = named("NC", 0, "Canada detects an intrusion in its export permit system");
+  const britain = named("NB", 40, "Britain says its pensions department was hacked");
+  await embed(db, [...canada, ...britain]);
+  await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([...canada, ...britain]), NOW);
+  assert.equal(await themeOf(db, canada), null);
+  assert.equal(await themeOf(db, britain), null);
+});
+
+test("a topic does not chain through one shared neighbour", async (t) => {
+  const db = await database(t);
+  const first = named("NX", 0, "Doncic fan incident review continues");
+  const middle = named("NY", 40, "Doncic says he contacted the Spurs fan");
+  const far = named("NZ", 82, "Doncic and the Lakers lose to the Rockets");
+  await embed(db, [...first, ...middle, ...far]);
+  await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([...first, ...middle, ...far]), NOW);
+  const topic = await themeOf(db, middle);
+  assert.ok(topic);
+  assert.notEqual(await themeOf(db, far), topic);
+  assert.equal(TOPIC_SAME, 0.82);
+  assert.equal(TOPIC_JOIN, 0.7);
 });
 
 test("theme ids carry to the cluster that overlaps most", () => {
