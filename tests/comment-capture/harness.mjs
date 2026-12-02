@@ -521,10 +521,11 @@ export async function showAllFrontPages(page, unread = false) {
 }
 
 export async function openComposer(page) {
-	const toggle = page.locator(".compose-area:not([data-open]) > .compose-toggle");
-	if (!(await toggle.isVisible().catch(() => false))) return;
+	const toggle = page.locator(".compose-area:not([data-open]) > .compose-toggle:visible").first();
+	if (!(await toggle.count())) return;
+	const area = await toggle.evaluate((button) => button.parentElement.id);
 	await toggle.click();
-	await page.locator(".compose-area[data-open] > :is(.app-compose-bar, .sidebar-compose-bar)")
+	await page.locator(`#${area}[data-open] > :is(.app-compose-bar, .sidebar-compose-bar)`)
 		.evaluate((bar) => Promise.all(bar.getAnimations().map((animation) => animation.finished.catch(() => {}))));
 }
 

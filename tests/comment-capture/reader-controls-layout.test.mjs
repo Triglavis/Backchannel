@@ -405,3 +405,21 @@ test('the discussion composer opens from a toggle at the column\'s bottom right 
     await app.browser.close();
   }
 });
+test('a saved draft opens the discussion composer on its own', {timeout: 20000}, async () => {
+  const values = Object.fromEntries(STORIES.map(({id}) => ['HNewhere:comment_draft:' + id, 'An unfinished thought']));
+  const app = await launchApp({sharedStore: true, values, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const {page} = app;
+    await page.locator('#app-compose-area[data-open]').waitFor({timeout: 5000});
+    const field = page.locator('#app-discussion-compose .composer-text');
+    assert(await waitFor(async () => (await field.innerText()) === 'An unfinished thought'));
+    assert.equal(await field.isVisible(), true);
+    assert.equal(await page.locator('#app-compose-toggle').isVisible(), false);
+    assert.equal(await field.evaluate((node) => node.matches(':focus')), false, 'opening for a draft does not take focus');
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
+

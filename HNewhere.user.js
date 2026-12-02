@@ -28022,6 +28022,7 @@ ${COMPOSER_CSS}
 }
 
 .sidebar-compose-bar {
+	position:relative;
 	flex:none;
 	padding:3px 8px max(3px, calc(env(safe-area-inset-bottom, 0px) - 2px));
 	border-top:1px solid var(--border-soft);
@@ -28036,17 +28037,34 @@ ${COMPOSER_CSS}
 	display:none;
 }
 
+.sidebar-compose-bar > [data-loading] {
+	position:absolute;
+	left:0;
+	right:0;
+	top:0;
+	visibility:hidden;
+}
+
 .compose-area {
 	position:relative;
 	flex:none;
 }
 
-.compose-area:not([data-open]) > :is(.sidebar-compose-bar, .compose-minimize),
+.compose-area:not([data-open]) > .compose-minimize,
 .compose-area[data-open] > .compose-toggle,
-.compose-area:has(> :is(.sidebar-compose-bar[hidden], .app-compose-bar:empty)) > :is(.compose-toggle, .compose-minimize),
+.compose-area:has(> :is(.sidebar-compose-bar[hidden], .app-compose-bar:empty, .app-compose-bar[hidden])) > :is(.compose-toggle, .compose-minimize),
 #panel.browsing .compose-area,
 #panel.topic-view .compose-area > :is(.compose-toggle, .compose-minimize) {
 	display:none;
+}
+
+.compose-area:not([data-open]) > .sidebar-compose-bar:not([hidden]) {
+	position:absolute;
+	left:0;
+	right:0;
+	bottom:0;
+	visibility:hidden;
+	pointer-events:none;
 }
 
 @media (min-width:701px) {
@@ -28075,10 +28093,18 @@ ${COMPOSER_CSS}
 	padding:0;
 	border:0;
 	border-radius:50%;
+	box-sizing:border-box;
+	width:24px;
+	height:24px;
 	background:var(--accent);
 	color:var(--accent-ink, #fff);
 	box-shadow:0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
 	cursor:pointer;
+}
+
+.compose-area > .compose-toggle svg {
+	width:16px;
+	height:16px;
 }
 
 #app .compose-area > .compose-toggle.app-head-icon {
@@ -28086,16 +28112,6 @@ ${COMPOSER_CSS}
 	border-radius:50%;
 	background:var(--accent);
 	color:var(--accent-ink, #fff);
-}
-
-#sidebar-compose-area > .compose-toggle {
-	width:40px;
-	height:40px;
-}
-
-#sidebar-compose-area > .compose-toggle svg {
-	width:18px;
-	height:18px;
 }
 
 .compose-area > .compose-minimize {
@@ -28181,7 +28197,7 @@ ${appMode ? `<div class="browse-tabs" role="tablist">
 </div>
 ${appMode ? "" : '<div id="next-up" class="next-up hidden"></div>'}
 </div>
-${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>')}
+${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>', appMode ? "app-discussion-compose" : "sidebar-discussion-compose")}
 
 		</div>${appMode ? "</div>" + appChinHTML() + "</div>" : settingsModalHTML()}
 `;
@@ -28422,7 +28438,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 
 		sidebar = host;
 		wireIconTips(shadow);
-		wireComposeArea(shadow);
+		wireComposeArea(shadow.querySelector("#app-compose-area, #sidebar-compose-area"));
 
 		const ui = {
 			shadow,
@@ -29200,15 +29216,20 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			if (port || !event.isTrusted || event.source !== parent || event.data !== connectKey || !event.ports.length ||
 				(parentOrigin && event.origin !== parentOrigin)) return;
 			port = event.ports[0];
-			port.onmessage = ({ data }) => receive(data);
 			const receive = wireSidebarComposerClient(document, (data) => port.postMessage(data));
 			const box = document.querySelector(".compose-box");
 			const menu = box.querySelector(".compose-targets");
-			const size = new ResizeObserver(() => requestAnimationFrame(() => {
+			const measure = () => setTimeout(() => {
+				const zoom = Number(document.documentElement.style.zoom) || 1;
 				const above = menu.offsetHeight ? box.getBoundingClientRect().top - menu.getBoundingClientRect().top + 8 : 0;
-				document.body.style.paddingTop = Math.max(2, Math.ceil(above)) + "px";
-				port.postMessage({ height: document.body.offsetHeight });
-			}));
+				document.body.style.paddingTop = Math.max(2, Math.ceil(above / zoom)) + "px";
+				port.postMessage({ height: document.body.getBoundingClientRect().height });
+			});
+			port.onmessage = ({ data }) => {
+				receive(data);
+				if (data?.options) measure();
+			};
+			const size = new ResizeObserver(measure);
 			size.observe(document.body);
 			size.observe(menu);
 			port.postMessage(readyKey);
@@ -29357,7 +29378,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		previous?.dispose();
 
 		const host = document.createElement("div");
-		host.hidden = true;
+		host.dataset.loading = "";
+		const panel = bar.closest("#panel");
+		const panelZoom = () => Number(panel?.style.zoom) || 1;
+		let frameZoom = panelZoom();
+		host.style.zoom = frameZoom === 1 ? "" : String(1 / frameZoom);
 		const root = host.attachShadow({ mode: "closed" });
 		const status = document.createElement("div");
 		status.className = "settings-option-hint";
@@ -29378,11 +29403,14 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			article, targets, canNote,
 			update() {
 				viewportScale = visual?.scale || 1;
-				activePort?.postMessage({ options: sidebarComposerOptions(composer, sidebarFrameTheme(ui.shadow), phone.matches, viewportScale) });
+				frameZoom = panelZoom();
+				host.style.zoom = frameZoom === 1 ? "" : String(1 / frameZoom);
+				activePort?.postMessage({ options: sidebarComposerOptions(composer, { ...sidebarFrameTheme(ui.shadow), zoom: frameZoom }, phone.matches, viewportScale) });
 			},
 			dispose() {
 				disposed = true;
 				themeObserver.disconnect();
+				zoomObserver.disconnect();
 				phone.removeEventListener("change", composer.update);
 				visual?.removeEventListener("resize", updateScale);
 				stopFrame?.();
@@ -29391,6 +29419,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 		const themeObserver = new MutationObserver(composer.update);
 		themeObserver.observe(ui.shadow.host, { attributeFilter: ["class", "style"] });
+		const zoomObserver = new MutationObserver(() => {
+			if (panelZoom() !== frameZoom) composer.update();
+		});
+		if (panel) zoomObserver.observe(panel, { attributeFilter: ["style"] });
 		const updateScale = () => {
 			if (phone.matches && (visual.scale || 1) !== viewportScale) composer.update();
 		};
@@ -29499,14 +29531,13 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					if (data !== readyKey) return;
 					activePort = port;
 					window.clearTimeout(timeout);
-					host.hidden = false;
+					delete host.dataset.loading;
 					status.remove();
 					composer.update();
 					return;
 				}
 				if (Number.isFinite(data?.height)) {
-					const panel = bar.closest("#panel");
-					const room = panel.clientHeight - panel.querySelector(":scope > header").offsetHeight - 16;
+					const room = (panel.clientHeight - panel.querySelector(":scope > header").offsetHeight - 16) * frameZoom;
 					frame.height = String(Math.max(34, Math.min(room, Math.ceil(data.height))));
 					return;
 				}
@@ -29995,6 +30026,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				if (draft && !composeFieldText(textarea)) {
 					setComposeFieldDraft(textarea, draft);
 					onRestored?.();
+					textarea.dispatchEvent(new CustomEvent("hnewhere-draft-restored", { bubbles: true }));
 				}
 			})
 			.catch(console.error);
@@ -41998,6 +42030,12 @@ span.app-topic-crumb { cursor:default; }
 	font-family:var(--app-ui-font);
 }
 .app-topic-thread-detail[data-focused] .app-topic-thread-more { display:none; }
+@media (min-width:701px) {
+	.app-topic-discussions .compose-area { position:sticky; z-index:3; bottom:8px; margin:auto 0 0; }
+	.app-topic-discussions .compose-area > .app-compose-bar { position:static; margin:0; }
+	.app-topic-discussions .compose-area > .compose-toggle { right:10px; bottom:-2px; }
+	.app-topic-thread-detail:has(> .compose-area) { padding-bottom:0; }
+}
 .app-topic-discussions .app-compose-bar .compose-field { box-shadow:0 3px 12px #0002; }
 .app-topic-discussions .app-compose-bar .composer-text { min-width:0; }
 .app-topic-discussions .composer-text { --composer-placeholder-color:var(--topic-secondary); }
@@ -48952,12 +48990,20 @@ ${readingListShareHTML()}
 	const COMPOSE_TOGGLE_ICON = APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>');
 	const COMPOSE_MINIMIZE_ICON = APP_ICON('<rect x="3.5" y="7.25" width="9" height="1.5" rx=".75" fill="currentColor"/>');
 
-	function composeAreaHTML(prefix, bar) {
-		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle${prefix === "app" ? " app-head-icon" : ""}" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${prefix === "app" ? "app-discussion-compose" : "sidebar-discussion-compose"}">${COMPOSE_TOGGLE_ICON}</button></div>`;
+	function composeAreaHTML(prefix, bar, barID) {
+		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle${prefix.startsWith("app") ? " app-head-icon" : ""}" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${barID}">${COMPOSE_TOGGLE_ICON}</button></div>`;
 	}
 
-	function wireComposeArea(shadow) {
-		const area = shadow.querySelector(".compose-area");
+	function composeAreaAround(prefix, bar) {
+		const template = document.createElement("template");
+		template.innerHTML = composeAreaHTML(prefix, "", bar.id);
+		const area = template.content.firstElementChild;
+		area.querySelector(":scope > .compose-minimize").after(bar);
+		wireComposeArea(area);
+		return area;
+	}
+
+	function wireComposeArea(area) {
 		if (!area) return;
 		const bar = area.querySelector(":scope > :is(.app-compose-bar, .sidebar-compose-bar)");
 		const toggle = area.querySelector(":scope > .compose-toggle");
@@ -48966,12 +49012,16 @@ ${readingListShareHTML()}
 		const motion = (frames, duration, easing) => matchMedia("(prefers-reduced-motion: reduce)").matches || !bar.animate
 			? Promise.resolve()
 			: bar.animate(frames, { duration, easing }).finished.catch(() => {});
-		toggle.onclick = () => {
+		const open = (focus) => {
 			area.dataset.open = "";
 			toggle.setAttribute("aria-expanded", "true");
 			motion(shown, 200, "ease-out");
-			(bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
+			if (focus) (bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
 		};
+		toggle.onclick = () => open(true);
+		area.addEventListener("hnewhere-draft-restored", () => {
+			if (!("open" in area.dataset)) open(false);
+		});
 		minimize.onclick = async () => {
 			await motion([...shown].reverse(), 150, "ease-in");
 			delete area.dataset.open;
@@ -55374,7 +55424,7 @@ ${frontPageChooserHTML()}
 			setComposeOptions(box, replies, canNote);
 		};
 		update();
-		return { holder, update };
+		return { holder, area: composeAreaAround(entry ? "app-topic-thread" : "app-topic-feed", holder), update };
 	}
 
 	function appTopicFeedEnd(reading, feed) {
@@ -55504,7 +55554,7 @@ ${frontPageChooserHTML()}
 			panel.end = appTopicFeedEnd(reading, feed);
 			panel.compose = appTopicComposer(reading);
 		}
-		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.retry, panel.end, panel.compose.holder);
+		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.retry, panel.end, panel.compose.area);
 		panel.feedBanner.hidden = !panel.filter || !threads.length;
 		if (!panel.feedBanner.hidden) {
 			const choices = threads.map((entry) => appTopicDiscussionChoice(entry, panel.results.get(entry.discussion.key)?.data?.comments.length));
@@ -55745,7 +55795,7 @@ ${frontPageChooserHTML()}
 		content.append(status, list);
 		const discussion = entry.discussion;
 		region.append(focusBanner, content);
-		region.append(appTopicComposer(reading, entry).holder);
+		region.append(appTopicComposer(reading, entry).area);
 		const feed = panel.scroller.querySelector(".app-topic-feed");
 		feed.hidden = true;
 		feed.after(region);

@@ -904,6 +904,7 @@ test("The Sidebar composer opens from a toggle at the column's bottom right and 
 		const column = await page.locator("#panel").boundingBox();
 		const button = await toggle.boundingBox();
 		assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({ column, button }));
+		assert.deepEqual([Math.round(button.width), Math.round(button.height)], [24, 24], "the toggle matches Reader's");
 		await toggle.click();
 		await bar.waitFor();
 		await toggle.waitFor({ state: "hidden" });
@@ -919,3 +920,36 @@ test("The Sidebar composer opens from a toggle at the column's bottom right and 
 		await app.browser.close();
 	}
 });
+for (const engine of ["webkit", "chromium"]) {
+	test(`The Sidebar composer frame lays out while closed and follows the Sidebar's zoom in ${engine}`, async () => {
+		const app = await launchApp({
+			engine, topHosts: [new URL(article.url).hostname], sharedStore: true,
+			settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
+		});
+		try {
+			const { page } = app;
+			await page.goto(article.url);
+			await page.locator("#sidebar-compose-toggle").waitFor();
+			const frame = () => page.frame("backchannel-sidebar-composer");
+			assert(await waitFor(frame), "the composer frame loads while the composer is closed");
+			assert(await waitFor(async () => (await frame().evaluate(() => innerWidth).catch(() => 0)) > 0, 3000), "the closed composer's frame is laid out at its width");
+			await page.locator("#panel").evaluate((panel) => panel.style.setProperty("zoom", "1.25"));
+			await page.locator("#sidebar-compose-toggle").evaluate((button) => button.click());
+			await page.locator("#sidebar-compose-area[data-open]").waitFor();
+			let inside;
+			const fits = await waitFor(async () => {
+				inside = await frame().evaluate(() => {
+					const root = document.documentElement;
+					return { innerWidth, clientWidth: root.clientWidth, innerHeight, scrollHeight: root.scrollHeight,
+						scale: Math.round(devicePixelRatio * (Number(getComputedStyle(root).zoom) || 1) * 100) / 100 };
+				});
+				return inside.clientWidth === inside.innerWidth && inside.scrollHeight <= inside.innerHeight + 1 && inside.scale === 1.25;
+			}, 3000);
+			assert(fits, "the composer fits its frame at the Sidebar's zoom: " + JSON.stringify(inside));
+			assert.deepEqual(app.errors, []);
+		} finally {
+			await app.browser.close();
+		}
+	});
+}
+
