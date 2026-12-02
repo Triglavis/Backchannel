@@ -288,7 +288,7 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     await story.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-loading .discussion-bird').count() > 0, 3000), "the bird loader appears during discovery");
     assert.match(await app.page.locator('#panel.app-docked > .discussion-progress-strip').textContent(), /checking sources/i, 'the loading hint appears during discovery');
-    assert(await app.page.locator('#app-discussion-compose .composer-text').isVisible(), 'the bottom composer is visible while discovery is still pending');
+    assert(await app.page.locator('#app-compose-toggle').isVisible(), 'the composer toggle is available while discovery is still pending');
     const sources = app.page.locator('#app-discussion-meta .page-header-disclosure');
     assert(await sources.isVisible(), 'the Sources control is visible while discovery is still pending');
     await sources.click();

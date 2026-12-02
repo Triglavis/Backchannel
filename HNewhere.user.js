@@ -28017,6 +28017,81 @@ ${COMPOSER_CSS}
 	display:none;
 }
 
+.compose-area {
+	position:relative;
+	flex:none;
+}
+
+.compose-area:not([data-open]) > :is(.sidebar-compose-bar, .compose-minimize),
+.compose-area[data-open] > .compose-toggle,
+.compose-area:has(> :is(.sidebar-compose-bar[hidden], .app-compose-bar:empty)) > :is(.compose-toggle, .compose-minimize),
+#panel.browsing .compose-area,
+#panel.topic-view .compose-area > :is(.compose-toggle, .compose-minimize) {
+	display:none;
+}
+
+@media (min-width:701px) {
+	.compose-area:not([data-open]) > .app-compose-bar {
+		display:none;
+	}
+}
+
+@media (max-width:700px) {
+	#app .compose-area {
+		position:static;
+	}
+
+	#app .compose-area > :is(.compose-toggle, .compose-minimize) {
+		display:none;
+	}
+}
+
+.compose-area > .compose-toggle {
+	position:absolute;
+	right:14px;
+	bottom:calc(14px + env(safe-area-inset-bottom, 0px));
+	z-index:6;
+	display:grid;
+	place-items:center;
+	width:40px;
+	height:40px;
+	padding:0;
+	border:0;
+	border-radius:50%;
+	background:var(--accent);
+	color:var(--accent-ink, #fff);
+	box-shadow:0 4px 14px rgba(0,0,0,.22);
+	cursor:pointer;
+}
+
+.compose-area > .compose-toggle svg {
+	width:18px;
+	height:18px;
+}
+
+.compose-area > .compose-minimize {
+	position:absolute;
+	top:-6px;
+	left:6px;
+	z-index:7;
+	display:grid;
+	place-items:center;
+	width:22px;
+	height:22px;
+	padding:0;
+	border:1px solid var(--surface-border);
+	border-radius:50%;
+	background:var(--surface);
+	color:var(--text);
+	box-shadow:0 2px 6px rgba(0,0,0,.18);
+	cursor:pointer;
+}
+
+.compose-area > .compose-minimize svg {
+	width:12px;
+	height:12px;
+}
+
 #comment-toggle.is-open {
 	background:var(--active-tint);
 }
@@ -28077,7 +28152,7 @@ ${appMode ? `<div class="browse-tabs" role="tablist">
 </div>
 ${appMode ? "" : '<div id="next-up" class="next-up hidden"></div>'}
 </div>
-${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>'}
+${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>')}
 
 		</div>${appMode ? "</div>" + appChinHTML() + "</div>" : settingsModalHTML()}
 `;
@@ -28318,6 +28393,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 
 		sidebar = host;
 		wireIconTips(shadow);
+		wireComposeArea(shadow);
 
 		const ui = {
 			shadow,
@@ -48837,6 +48913,37 @@ ${readingListShareHTML()}
 				iconTipText(button) &&
 				((button.innerText || "").trim().length <= 2 || parseFloat(getComputedStyle(button).fontSize) === 0),
 		);
+	}
+
+	const COMPOSE_TOGGLE_ICON = APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>');
+	const COMPOSE_MINIMIZE_ICON = APP_ICON('<rect x="3.5" y="7.25" width="9" height="1.5" rx=".75" fill="currentColor"/>');
+
+	function composeAreaHTML(prefix, bar) {
+		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${prefix === "app" ? "app-discussion-compose" : "sidebar-discussion-compose"}">${COMPOSE_TOGGLE_ICON}</button></div>`;
+	}
+
+	function wireComposeArea(shadow) {
+		const area = shadow.querySelector(".compose-area");
+		if (!area) return;
+		const bar = area.querySelector(":scope > :is(.app-compose-bar, .sidebar-compose-bar)");
+		const toggle = area.querySelector(":scope > .compose-toggle");
+		const minimize = area.querySelector(":scope > .compose-minimize");
+		const shown = [{ opacity: 0, transform: "translateY(10px) scale(.97)", transformOrigin: "100% 100%" }, { opacity: 1, transform: "none", transformOrigin: "100% 100%" }];
+		const motion = (frames, duration, easing) => matchMedia("(prefers-reduced-motion: reduce)").matches || !bar.animate
+			? Promise.resolve()
+			: bar.animate(frames, { duration, easing }).finished.catch(() => {});
+		toggle.onclick = () => {
+			area.dataset.open = "";
+			toggle.setAttribute("aria-expanded", "true");
+			motion(shown, 200, "ease-out");
+			(bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
+		};
+		minimize.onclick = async () => {
+			await motion([...shown].reverse(), 150, "ease-in");
+			delete area.dataset.open;
+			toggle.setAttribute("aria-expanded", "false");
+			toggle.focus({ preventScroll: true });
+		};
 	}
 
 	function wireIconTips(shadow) {

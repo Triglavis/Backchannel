@@ -374,3 +374,32 @@ test('the chin\'s Save control and pane toggles show plain tooltips', {timeout: 
     await app.browser.close();
   }
 });
+
+test('the discussion composer opens from a toggle at the column\'s bottom right and minimizes from its corner', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const {page} = app;
+    const bar = page.locator('#app-discussion-compose');
+    const toggle = page.locator('#app-compose-toggle');
+    await toggle.waitFor();
+    assert.equal(await bar.isVisible(), false);
+    const column = await page.locator('#panel').boundingBox();
+    const button = await toggle.boundingBox();
+    assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({column, button}));
+    await toggle.click();
+    const field = bar.locator('.compose-field');
+    await field.waitFor();
+    await toggle.waitFor({state: 'hidden'});
+    const minimize = page.locator('#app-compose-minimize');
+    const corner = await field.boundingBox();
+    const minus = await minimize.boundingBox();
+    assert(Math.abs(minus.x + minus.width / 2 - corner.x) <= 14 && Math.abs(minus.y + minus.height / 2 - corner.y) <= 14, JSON.stringify({corner, minus}));
+    await minimize.click();
+    await bar.waitFor({state: 'hidden'});
+    await toggle.waitFor();
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});

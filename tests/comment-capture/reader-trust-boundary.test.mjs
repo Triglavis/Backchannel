@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor } from "./harness.mjs";
+import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor, openComposer } from "./harness.mjs";
 
 const article = STORIES[0];
 const privateNote = "Private fixture note for the Reader";
@@ -472,7 +472,10 @@ test("The docked Sidebar saves a note without sending the draft to the publisher
 		await app.page.locator("#app-list-body .browse-title-link").first().click({ timeout: 6000 });
 		const readerComposer = app.page.locator("#app-discussion-compose");
 		const readerField = readerComposer.locator(".composer-text");
+		await app.page.locator("#app-compose-toggle").waitFor({ timeout: 6000 });
+		await openComposer(app.page);
 		await readerField.waitFor({ timeout: 6000 });
+		await readerField.evaluate((node) => node.blur());
 		assert.deepEqual(sidebarField, await fieldStyle(readerField));
 		await verifyFormatting(readerField, readerComposer);
 	} finally {
@@ -575,6 +578,8 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 			return route.fulfill({ contentType: "text/html", body: '<div class="commtext">' + posted + "</div>" });
 		});
 		const bar = page.locator("#sidebar-discussion-compose");
+		await page.locator("#sidebar-compose-toggle").waitFor({ timeout: 8000 });
+		await openComposer(page);
 		const open = bar.getByRole("button", { name: "Open composer in Backchannel" });
 		await open.waitFor({ timeout: 8000 });
 		assert.deepEqual(app.context.pages(), [page], "the separate composer requires a click");
@@ -601,6 +606,8 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 	}
 	const editor = () => page.frames().find((frame) => frame.url().startsWith(editorURL));
 	assert(await waitFor(editor, 6000), "the composer loads in the Sidebar");
+	await page.locator("#sidebar-compose-toggle").waitFor({ timeout: 6000 });
+	await openComposer(page);
 	const input = editor().getByRole("textbox");
 	await input.waitFor({ timeout: 6000 });
 	await input.click();
@@ -878,6 +885,37 @@ test("A PDF note handed off to Reader keeps its page and joins existing notes fo
 		assert.equal(app.store.has("HNewhere:notes:url:edition.example.org/research.pdf"), false);
 	} finally {
 		discussion.resolve();
+		await app.browser.close();
+	}
+});
+
+test("The Sidebar composer opens from a toggle at the column's bottom right and minimizes from its corner", async () => {
+	const app = await launchApp({
+		topHosts: [new URL(article.url).hostname], sharedStore: true,
+		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
+	});
+	try {
+		const { page } = app;
+		await page.goto(article.url);
+		const toggle = page.locator("#sidebar-compose-toggle");
+		await toggle.waitFor();
+		const bar = page.locator("#sidebar-discussion-compose");
+		assert.equal(await bar.isVisible(), false);
+		const column = await page.locator("#panel").boundingBox();
+		const button = await toggle.boundingBox();
+		assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({ column, button }));
+		await toggle.click();
+		await bar.waitFor();
+		await toggle.waitFor({ state: "hidden" });
+		const minimize = page.locator("#sidebar-compose-minimize");
+		const corner = await bar.boundingBox();
+		const minus = await minimize.boundingBox();
+		assert(Math.abs(minus.x + minus.width / 2 - corner.x) <= 20 && Math.abs(minus.y + minus.height / 2 - corner.y) <= 14, JSON.stringify({ corner, minus }));
+		await minimize.click();
+		await bar.waitFor({ state: "hidden" });
+		await toggle.waitFor();
+		assert.deepEqual(app.errors, []);
+	} finally {
 		await app.browser.close();
 	}
 });
