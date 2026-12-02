@@ -40871,32 +40871,125 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	display:none;
 }
 
-#app-list-body .app-interest-row {
-	cursor:pointer;
+#app-list-body .app-interest-cards {
+	display:grid;
+	gap:12px;
+	padding:6px 16px 20px;
 }
 
-#app-list-body .app-interest-cover {
-	--rail-glyph:var(--accent);
-	--rail-knock:var(--accent-ink);
-	display:flex;
-	align-items:center;
-	justify-content:center;
-	color:var(--accent);
-}
-
-#app-list-body .app-interest-cover svg {
-	width:55%;
-	height:55%;
-}
-
-.app-interest-link {
+.app-interest-card {
+	--rail-glyph:#fff;
+	--rail-knock:oklch(44% .09 var(--interest-hue, 150));
+	position:relative;
+	display:block;
+	width:100%;
+	height:136px;
 	padding:0;
+	overflow:hidden;
 	border:0;
-	background:none;
-	color:inherit;
+	border-radius:14px;
+	background:var(--accent);
+	background:oklch(44% .09 var(--interest-hue, 150));
+	color:#fff;
 	font:inherit;
 	text-align:start;
 	cursor:pointer;
+	isolation:isolate;
+}
+
+.app-interest-card:focus-visible {
+	outline:2px solid var(--accent);
+	outline-offset:2px;
+}
+
+.app-interest-art {
+	position:absolute;
+	inset:0;
+	display:flex;
+	align-items:center;
+	justify-content:flex-end;
+	padding-inline-end:20px;
+	opacity:.2;
+}
+
+.app-interest-art svg {
+	width:104px;
+	height:104px;
+}
+
+.app-interest-art .rail-hn {
+	transform:scale(4);
+	transform-origin:right center;
+}
+
+.app-interest-card .app-topic-media {
+	position:absolute;
+	inset:0;
+	width:auto;
+	height:auto;
+	border-radius:0;
+	background:none;
+}
+
+.app-interest-card .app-topic-icon {
+	display:none;
+}
+
+.app-interest-card .app-topic-picture:not([data-loaded]) {
+	opacity:0;
+}
+
+.app-interest-scrim {
+	position:absolute;
+	inset:0;
+	background:linear-gradient(to top, rgb(0 0 0 / .72), rgb(0 0 0 / .28) 55%, rgb(0 0 0 / 0));
+}
+
+.app-interest-card:not(:has(.app-topic-picture[data-loaded])) .app-interest-scrim {
+	display:none;
+}
+
+.app-interest-overlay {
+	position:absolute;
+	inset:auto 0 0;
+	display:grid;
+	gap:4px;
+	padding:12px 14px 13px;
+}
+
+.app-interest-eyebrow {
+	display:flex;
+	align-items:center;
+	gap:6px;
+	font-size:11px;
+	font-weight:700;
+	letter-spacing:.06em;
+	text-transform:uppercase;
+}
+
+.app-interest-eyebrow svg {
+	width:14px;
+	height:14px;
+}
+
+.app-interest-eyebrow .rail-hn {
+	min-width:0;
+	height:12px;
+	padding:0 2px;
+	border-radius:3px;
+	font-size:7px;
+}
+
+.app-interest-headline {
+	display:-webkit-box;
+	overflow:hidden;
+	font-size:18px;
+	font-weight:700;
+	line-height:1.22;
+	text-wrap:balance;
+	text-shadow:0 1px 2px rgb(0 0 0 / .25);
+	-webkit-box-orient:vertical;
+	-webkit-line-clamp:2;
 }
 
 #app-rail .rail-button.rail-empty {
@@ -53984,10 +54077,10 @@ ${frontPageChooserHTML()}
 				if (request !== state.listSeq) return;
 				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
 				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
-				const { rows } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, false);
+				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, true);
 				if (request !== state.listSeq) return;
-				list.replaceChildren(...appInterestRows(rows, seen || {}));
-				fillAppRowThumbs(list);
+				const isCurrent = () => request === state.listSeq && appState?.view === "interests";
+				list.replaceChildren(appInterestCards(rows, groups, coverage, seen || {}, isCurrent));
 				return { feedStates };
 			};
 			outcome = await loadFrontPageView("all", cardSettings, { force, automatic, redditReady, dueFeedKeys }, paint);
@@ -54123,31 +54216,53 @@ ${frontPageChooserHTML()}
 		return outcome;
 	}
 
-	function appInterestRows(rows, seen) {
+	function appInterestCards(rows, groups, coverage, seen, isCurrent) {
 		const state = appState;
 		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
 		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
-		return filters.map((filter) => {
-			const top = appViewRows(rows, filter.view, seen)[0]?.story;
-			const preview = top && state.previews?.get(normalizeURL(top.url) || top.url);
-			const row = document.createElement("div");
-			row.className = "story browse-row reader-collection-row app-interest-row";
-			row.dataset.interestView = filter.view;
-			row.innerHTML = `
-${preview ? appRowThumbHTML(top, { fallbackFavicon: false }) : `<span class="browse-thumb-wrap app-interest-cover" aria-hidden="true">${filter.railMark ?? filter.mark}</span>`}
-<div class="browse-main">
-	<div class="story-title"><button type="button" class="app-interest-link">${escapeHTML(filter.label)}</button></div>
-	${top ? `<div class="browse-site reader-collection-meta">${escapeHTML(top.title)}</div>` : ""}
-</div>`;
-			row.onclick = () => chooseAppView(filter.view);
-			return row;
+		const leads = filters.map((filter) => {
+			const shown = appViewRows(rows, filter.view, seen);
+			const projection = appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows);
+			return { filter, topic: rankFrontPageTopics(projection.topics || [])[0] || null, story: shown[0]?.story || null };
 		});
+		const topics = [...new Map(leads.filter(({ topic }) => topic).map(({ topic }) => [topic.id, topic])).values()];
+		const selection = { view: "all", index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
+		const holder = document.createElement("div");
+		holder.className = "app-interest-cards";
+		const pending = [];
+		for (const { filter, topic, story } of leads) {
+			const icon = filter.railMark ?? filter.mark;
+			const headline = topic ? topicDisplayName(topic.label) : story?.title || "";
+			const card = document.createElement("button");
+			card.type = "button";
+			card.className = "app-interest-card";
+			card.setAttribute("aria-label", filter.label);
+			let hue = 0;
+			for (const letter of topicFilterKey(filter.label)) hue = (hue * 31 + letter.codePointAt(0)) % 360;
+			card.style.setProperty("--interest-hue", hue);
+			if (headline) card.setAttribute("aria-description", headline);
+			const art = document.createElement("span");
+			art.className = "app-interest-art";
+			art.setAttribute("aria-hidden", "true");
+			art.innerHTML = icon;
+			card.append(art);
+			if (topic) {
+				const media = appTopicPicture(topic, selection);
+				card.append(media);
+				pending.push({ group: topic, media });
+			}
+			card.insertAdjacentHTML("beforeend", `<span class="app-interest-scrim" aria-hidden="true"></span><span class="app-interest-overlay" aria-hidden="true"><span class="app-interest-eyebrow">${icon}<span>${escapeHTML(filter.label)}</span></span>${headline ? `<span class="app-interest-headline">${escapeHTML(headline)}</span>` : ""}</span>`);
+			card.onclick = () => chooseAppView(filter.view);
+			holder.append(card);
+		}
+		hydrateAppTopicPhotos(pending, selection).catch(console.error);
+		return holder;
 	}
 
 	function decorateAppRows(list) {
 		fillAppRowThumbs(list);
 
-		for (const element of list.querySelectorAll(".browse-row:not(.app-interest-row), .browse-card")) {
+		for (const element of list.querySelectorAll(".browse-row, .browse-card")) {
 			const href = element.querySelector(".browse-title-link")?.getAttribute("href") || "";
 
 			element.classList.add("app-row");

@@ -1308,7 +1308,7 @@ for (const surface of ["phone", "Sidebar"]) {
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
 			const filters = page.locator(phone ? "#app-row-menu" : "#browse-home-filters");
 			const attr = "data-browse-view";
-			const interestButton = (name) => page.locator("#app-list-body .app-interest-row").getByRole("button", { name, exact: true });
+			const interestButton = (name) => page.locator("#app-list-body").getByRole("button", { name, exact: true });
 			const pick = async (name, view) => {
 				if (!phone) return filters.locator(`[${attr}="${view}"]`).click();
 				await page.locator("#app-rail-interests").click();
@@ -1319,7 +1319,7 @@ for (const surface of ["phone", "Sidebar"]) {
 			if (phone) {
 				await page.locator("#app-rail-interests").click();
 				await interestButton("Headlines").waitFor();
-				const names = await page.locator("#app-list-body .app-interest-link").allTextContents();
+				const names = await page.locator("#app-list-body .app-interest-card").evaluateAll((cards) => cards.map((card) => card.getAttribute("aria-label")));
 				assert.equal(names[0], "Headlines");
 				assert.equal(await rail(page, "top-stories").isVisible(), false);
 				await page.locator('#app-rail [data-app-view="all"]').click();
@@ -2594,7 +2594,7 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		await showAllFrontPages(page);
 		const pick = async (name) => {
 			await page.locator("#app-rail-interests").tap();
-			await page.locator("#app-list-body .app-interest-row").getByRole("button", { name }).tap();
+			await page.locator("#app-list-body .app-interest-card").filter({ has: page.locator(".app-interest-eyebrow", { hasText: name }) }).tap();
 		};
 		await pick("Lemmy");
 		const list = page.locator("#app-list-body");

@@ -658,7 +658,7 @@ for (const phone of [false, true]) {
 		await page.goto(base);
 		const filter = page.locator(phone ? "#app-rail-interests" : '#app-rail [data-app-view="topic:technology"]');
 		await filter.click();
-		if (phone) await page.locator("#app-list-body .app-interest-row").getByRole("button", { name: "Technology" }).click();
+		if (phone) await page.locator("#app-list-body").getByRole("button", { name: "Technology", exact: true }).click();
 		const target = page.locator('[data-shared-topic="' + moreTopics[12].id + '"]');
 		await target.scrollIntoViewIfNeeded();
 		const offset = () => target.evaluate((node, phone) => phone ? window.scrollY : node.closest("#app-list-body").scrollTop, phone);
@@ -1379,10 +1379,11 @@ test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t)
 });
 
 
-async function openSourcesReader() {
+async function openSourcesReader({ phone = false } = {}) {
 	const synced = now * 1000;
 	const older = (now - 3 * 3600) * 1000;
 	const app = await launchApp({
+		...(phone && { viewport: { width: 390, height: 844 }, hasTouch: true }),
 		settings: { sources: { hn: true, lemmy: true }, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "sources" },
 		values: {
 			"HNewhere:app_panes": { list: true, discussion: true },
@@ -1480,7 +1481,7 @@ test("the phone Reader no longer carries the filter pills row", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
-const interestRows = (page) => page.locator("#app-list-body .app-interest-row");
+const interestRows = (page) => page.locator("#app-list-body .app-interest-card");
 
 async function openInterestsPage(page) {
 	await page.locator("#app-rail-interests").click();
@@ -1488,44 +1489,7 @@ async function openInterestsPage(page) {
 	await interestRows(page).first().waitFor();
 }
 
-test("the phone Interests page lists each Front Page with its top link", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390, byTopic: false });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await page.locator("#app-list-body .browse-title-link").first().waitFor();
-	await openInterestsPage(page);
-	assert.deepEqual(await interestRows(page).locator(".app-interest-link").evaluateAll((nodes) => nodes.map((node) => node.textContent.replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
-	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
-	const preview = await interestRows(page).first().locator(".reader-collection-meta").textContent();
-	assert(preview.length > 0);
-	await interestRows(page).first().getByRole("button", { name: "Technology" }).click();
-	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
-	await page.locator("#app-list-body .browse-title-link").first().waitFor();
-	assert.equal(await page.locator("#app-list-body .browse-title-link").first().textContent(), preview);
-	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-	assert.deepEqual(app.errors, []);
-});
 
-test("an Interests row without a preview image shows the Front Page's own icon", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await openInterestsPage(page);
-	await interestRows(page).first().locator(".app-interest-cover svg").waitFor();
-	const mark = interestRows(page).filter({ hasText: /Hacker.News/ }).locator(".app-interest-cover .rail-hn");
-	await mark.waitFor();
-	const colors = await mark.evaluate((node) => {
-		const style = getComputedStyle(node);
-		return { background: style.backgroundColor, text: style.color, tile: getComputedStyle(node.closest(".app-interest-cover")).backgroundColor };
-	});
-	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
-	assert.notEqual(colors.background, colors.tile, JSON.stringify(colors));
-	assert.deepEqual(app.errors, []);
-});
 
 test("the Interests page title menu offers Sync and when it last synced", async (t) => {
 	const app = await openReader({ phone: true, phoneWidth: 390 });
@@ -1568,5 +1532,75 @@ test("the Sync tooltip shows its last-synced line as a hint below the label", as
 	assert.match(await hint.textContent(), syncedLine);
 	const colors = await hint.evaluate((node) => ({ hint: getComputedStyle(node).color, label: getComputedStyle(node.parentElement).color }));
 	assert.notEqual(colors.hint, colors.label, JSON.stringify(colors));
+	assert.deepEqual(app.errors, []);
+});
+
+test("the phone Interests page shows each Front Page as a card led by its top story", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await openInterestsPage(page);
+	assert.deepEqual(await interestRows(page).evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label").replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
+	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
+	const technology = interestRows(page).first();
+	const headline = await technology.locator(".app-interest-headline").textContent();
+	await technology.click();
+	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
+	await page.locator("#app-list-body .app-topic-name").first().waitFor();
+	assert.equal(await page.locator("#app-list-body .app-topic-name").first().textContent(), headline);
+	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+	assert.deepEqual(app.errors, []);
+});
+
+test("an Interests card lays its eyebrow and headline over the picture at the larger size", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	await openInterestsPage(page);
+	const box = await interestRows(page).first().evaluate((node) => {
+		const rect = (element) => element.getBoundingClientRect();
+		const cardBox = rect(node);
+		const eyebrow = node.querySelector(".app-interest-eyebrow");
+		const icon = eyebrow.querySelector("svg, .rail-hn");
+		const label = eyebrow.querySelector("span:last-child");
+		const headline = node.querySelector(".app-interest-headline");
+		const art = node.querySelector(".app-interest-art");
+		const inside = (inner) => inner.top >= cardBox.top && inner.bottom <= cardBox.bottom && inner.left >= cardBox.left && inner.right <= cardBox.right;
+		return {
+			height: cardBox.height, width: cardBox.width,
+			eyebrowInside: inside(rect(eyebrow)), headlineInside: inside(rect(headline)), artFills: rect(art).height >= cardBox.height - 1,
+			sameLine: Math.abs((rect(icon).top + rect(icon).bottom) / 2 - (rect(label).top + rect(label).bottom) / 2) < 3,
+			headlineSize: parseFloat(getComputedStyle(headline).fontSize), topicSize: parseFloat(getComputedStyle(document.body).fontSize),
+		};
+	});
+	assert(box.height >= 120, JSON.stringify(box));
+	assert(box.width >= 340, JSON.stringify(box));
+	assert(box.eyebrowInside && box.headlineInside && box.artFills, JSON.stringify(box));
+	assert(box.sameLine, JSON.stringify(box));
+	assert(box.headlineSize >= 17, JSON.stringify(box));
+	assert.deepEqual(app.errors, []);
+});
+
+test("an Interests card without a photo shows the Front Page's own icon as its art", async (t) => {
+	const app = await openSourcesReader({ phone: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await page.locator("#app-list-body .browse-title-link").first().waitFor();
+	await openInterestsPage(page);
+	const hn = interestRows(page).filter({ has: page.locator(".rail-hn") }).first();
+	await hn.locator(".app-interest-art .rail-hn").waitFor();
+	assert.equal(await hn.locator(".app-topic-picture").count(), 0);
+	assert.match(await hn.locator(".app-interest-headline").textContent(), /\S/);
+	const colors = await hn.locator(".app-interest-eyebrow .rail-hn").evaluate((node) => ({ background: getComputedStyle(node).backgroundColor, text: getComputedStyle(node).color }));
+	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
+	const backgrounds = await interestRows(page).evaluateAll((cards) => cards.map((card) => getComputedStyle(card).backgroundColor));
+	assert.equal(backgrounds.length, 2);
+	assert.notEqual(backgrounds[0], backgrounds[1], JSON.stringify(backgrounds));
 	assert.deepEqual(app.errors, []);
 });
