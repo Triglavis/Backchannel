@@ -7,6 +7,7 @@ export const PLACEMENT_MAX_BYTES = 1_200_000;
 export const PLACEMENT_TERMS_PER_STORY = 12;
 export const PLACEMENT_EVENT_POSTS = 12;
 export const PLACEMENT_MIN_SHARED = 3;
+export const ATTACH_MIN_SHARED = 2;
 const utf8 = new TextEncoder();
 const SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
 
@@ -32,15 +33,25 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
     return [node.id, filing && node.name && filing.name === node.name ? { ...node, interest: filing.interest } : node];
   }));
   const rows = new Map(parents.map((row) => [row.story_id, row]));
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  const eventTerms = new Map();
+  for (const { story_id, storyline_id } of parents) {
+    if (!storyline_id) continue;
+    if (!eventTerms.has(storyline_id)) eventTerms.set(storyline_id, new Set());
+    for (const term of titleTerms(labels.get(story_id) || "")) eventTerms.get(storyline_id).add(term);
+  }
+  const sharesTerms = (story, event) => {
+    const terms = eventTerms.get(event);
+    return Boolean(terms) && titleTerms(labels.get(story) || "").filter((term) => terms.has(term)).length >= ATTACH_MIN_SHARED;
+  };
   const attached = new Map();
   for (const { story_id, storyline_id, judged_at } of attachments) {
-    if (!byId.get(storyline_id)?.name) continue;
+    if (!byId.get(storyline_id)?.name || !sharesTerms(story_id, storyline_id)) continue;
     const current = attached.get(story_id);
     if (!current || judged_at > current.judged_at || (judged_at === current.judged_at && storyline_id < current.storyline_id)) {
       attached.set(story_id, { storyline_id, judged_at });
     }
   }
-  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
   const named = (id) => {
     let node = byId.get(id);
     for (let depth = 0; node && !node.name && depth < 4; depth++) node = byId.get(node.parent_id);
