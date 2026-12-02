@@ -1,5 +1,7 @@
 import { fingerprint } from "./feeds.mjs";
-import { cosine, indexStories, unpackVector } from "./hierarchy.mjs";
+import { cosine, feedText, indexStories, replyText, unpackVector } from "./hierarchy.mjs";
+
+export { feedText, replyText };
 
 export const ATTACH_FLOOR = 0.75;
 export const ATTACH_JUDGE_PER_RUN = 100;
@@ -31,7 +33,6 @@ function batches(items, size) {
   return result;
 }
 
-export const feedText = (text) => String(text || "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 
 export function judgePrompt(headlines, summary) {
   return "<event_headlines>\n" + headlines.map((headline) => "- " + feedText(headline)).join("\n") + "\n</event_headlines>\n\n" +
@@ -40,16 +41,6 @@ export function judgePrompt(headlines, summary) {
 
 export function summaryPrompt({ label, description }) {
   return "<item_headline>" + feedText(label) + "</item_headline>\n<item_description>" + (feedText(description) || "(none)") + "</item_description>";
-}
-
-export function replyText(result) {
-  if (typeof result?.response === "string") return result.response;
-  const choice = result?.choices?.[0]?.message?.content;
-  if (typeof choice === "string") return choice;
-  for (const item of result?.output || []) {
-    for (const part of item?.content || []) if (part?.type === "output_text" && typeof part.text === "string") return part.text;
-  }
-  return "";
 }
 
 export function judgeVerdict(result) {
