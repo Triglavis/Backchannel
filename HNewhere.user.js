@@ -8853,7 +8853,6 @@ ${
 		},
 	});
 
-
 	registerSource({
 		id: "bsky",
 		origins: ["bsky.app"],
@@ -9669,8 +9668,6 @@ button {
 		}
 
 		const field = shadow.querySelector("textarea");
-
-
 
 		shadow.querySelector(".cancel").onclick = () => closeNoteComposer();
 		shadow.querySelector(".save").onclick = () => {
@@ -13852,7 +13849,7 @@ html[data-backchannel-installed] .chin {
 			color: readableInk(parseHexColor(background)),
 			boxShadow: style.boxShadow,
 		});
-		button.title = style.title;
+		if (!button.dataset.hnewhereRelated) button.title = style.title;
 	}
 
 	function applyButtonMobileStyle(button) {
@@ -19292,14 +19289,14 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function sidebarHomeChromeHTML() {
+		const interestsTab = `<button id="browse-tab-interests" class="browse-tab browse-home-tab" data-browse-view="interests" type="button" role="tab" aria-label="Interests" aria-selected="false" aria-controls="browse-list" tabindex="-1">${browseTabContents("Interests", APP_INTERESTS_ICON)}</button>`;
 		const tabs = APP_VIEWS.map(({ id, label, icon }) => {
 			const current = id === "all";
 			return `<button id="browse-tab-${id}" class="browse-tab browse-home-tab${current ? " is-current" : ""}" data-browse-view="${id}" type="button" role="tab" aria-label="${label}" aria-selected="${current}" aria-controls="browse-list" tabindex="${current ? 0 : -1}"${current ? "" : " hidden"}>${browseTabContents(label, icon)}</button>`;
 		}).join("");
 
 		return `<div class="browse-home-toolbar">
-<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}</nav></div>
-<div id="browse-home-filters" class="is-collapsed" hidden><div class="browse-home-filter-section"><div class="browse-home-scroll" role="group" aria-label="Front\u00a0Pages"></div></div></div>
+<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}${interestsTab}</nav></div>
 <div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button></div>
 </div>
 <div id="browse-home-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="browse-home-search" class="app-search-input" type="search" placeholder="Search Backchannel" aria-label="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false"><button id="browse-home-search-close" class="app-search-close" type="button">Cancel</button></div><div id="browse-home-search-results" class="app-search-results"></div></div>`;
@@ -19380,7 +19377,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		paintSidebarSyncButton(ui);
 
 		for (const button of ui.shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
-			const matches = button.dataset.browseView === view || (button.dataset.browseView === "all" && frontPageViewIsFiltered(view));
+			const matches = button.dataset.browseView === view || (button.dataset.browseView === "interests" && frontPageViewIsFiltered(view));
 			const current = matches && !state.searchOpen;
 
 			button.classList.toggle("is-current", current);
@@ -19389,47 +19386,38 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			if (current) ui.shadow.querySelector("#browse-list").setAttribute("aria-labelledby", button.id);
 		}
 
-		const filters = ui.shadow.getElementById("browse-home-filters");
-		const visible = !filters.hidden && !state.searchOpen && appViewIsFrontPage(view);
-
-		filters.classList.toggle("is-collapsed", !visible);
-		filters.setAttribute("aria-hidden", String(!visible));
-		filters.inert = !visible;
 		paintSidebarTopicTabs(ui);
 	}
 
-	function renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines) {
-		const filters = ui.shadow.getElementById("browse-home-filters");
-		const scroller = filters.querySelector(".browse-home-scroll");
-		const focused = scroller.contains(ui.shadow.activeElement) ? ui.shadow.activeElement.dataset.browseView : "";
-		const scrollLeft = scroller.scrollLeft;
-		const interests = topicIds.map((id) => ({ view: "topic:" + id, mark: TOPIC_ICONS[id], count: counts.topics[id] }));
-		const sources = sourceIds.map((id) => ({ view: "source:" + id, mark: APP_SOURCE_ICONS[id], count: counts.sources[id] }));
-		if (hasHeadlines) interests.unshift(APP_HEADLINES);
-
-		const buttons = [...interests, ...sources].map(({ view: key, mark, count }) => {
-			const name = appViewLabel(key);
-			const icon = mark || `<span class="rail-monogram">${escapeHTML(name.slice(0, 2))}</span>`;
-			const button = document.createElement("button");
-
-			button.type = "button";
-			button.className = "browse-home-tab browse-home-filter";
-			button.dataset.browseView = key;
-			button.setAttribute("aria-pressed", String(view === key));
-			button.innerHTML = browseTabContents(name, icon, count);
-			button.onclick = () => renderBrowseView(ui, { view: ui.browseHome.view === key ? "all" : key }).catch(console.error);
-			return button;
-		});
-		scroller.replaceChildren(...buttons);
-		filters.hidden = !buttons.length;
-		paintBrowseHome(ui);
-		scroller.scrollLeft = scrollLeft;
-		const restore = buttons.find((button) => button.dataset.browseView === focused);
-
-		if (restore && !filters.inert) {
-			restore.focus({ preventScroll: true });
-			restore.scrollIntoView({ block: "nearest", inline: "nearest" });
+	function sidebarInterestFilters(settings) {
+		const filters = followedFrontPageInterests(settings).map((id) => ({ view: "topic:" + id, label: appViewLabel("topic:" + id), mark: TOPIC_ICONS[id] }));
+		if (frontPageHasHeadlines(settings)) filters.unshift(APP_HEADLINES);
+		for (const id of new Set(frontPageFeedsForView(settings).map((feed) => feed.source))) {
+			const label = appViewLabel("source:" + id);
+			filters.push({ view: "source:" + id, label, mark: APP_SOURCE_ICONS[id] || `<span class="rail-monogram" aria-hidden="true">${escapeHTML(label.slice(0, 2))}</span>` });
 		}
+		return filters;
+	}
+
+	async function renderSidebarInterestsView(ui, list, isCurrent) {
+		if (!list.childElementCount) renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
+		const settings = await loadSettings();
+		if (!isCurrent()) return null;
+		const paint = async ({ rows: allRows, feedStates = [] }) => {
+			const syncButton = ui.shadow.querySelector("#browse-home-sync");
+			if (syncButton) syncButton._feedStates = feedStates;
+			const [hiddenKeys, seen] = await Promise.all([loadHiddenStoryKeys(), load(STORAGE.seen, {})]);
+			if (!isCurrent()) return { feedStates };
+			const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
+			const coverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
+			const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics, true);
+			if (!isCurrent()) return { feedStates };
+			list.replaceChildren(interestCards(sidebarInterestFilters(settings), rows, groups, coverage, seen || {}, {
+				isCurrent, onOpen: (view) => renderBrowseView(ui, { view }).catch(console.error),
+			}));
+			return { feedStates };
+		};
+		return loadFrontPageView("all", settings, {}, paint);
 	}
 
 	function setBrowseSearchOpen(ui, open, { restoreFocus = true, restoreScroll = true } = {}) {
@@ -19461,13 +19449,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		} else {
 			if (restoreScroll) {
 				list.scrollTop = state.searchScroll || 0;
-				const held = list.scrollTop;
-				const sequence = state.sequence;
-				const searchSequence = state.searchSequence;
-
-				Promise.all(shadow.querySelector("#browse-home-filters").getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {}))).then(() => {
-					if (!state.searchOpen && state.sequence === sequence && state.searchSequence === searchSequence && list.scrollTop === held) list.scrollTop = state.searchScroll || 0;
-				});
 			}
 			if (restoreFocus) toggle.focus({ preventScroll: true });
 		}
@@ -19778,7 +19759,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				const count = state.unreadViews.has("all") ? counts.unread : counts.all;
 				badge.textContent = count ? compactCount(count) : "";
 
-				renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines);
+				paintBrowseHome(ui);
 			}
 		};
 		return loadFrontPageView(view, settings, { force: options.force, automatic: options.automatic, redditReady: options.redditReady, dueFeedKeys: options.dueFeedKeys }, paint);
@@ -19845,6 +19826,9 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		} else if (browseTab === "collection") {
 			setBrowseNote(ui, COLLECTION_NOTE);
 			await renderSidebarSavedList(ui, list, "collection", isCurrent);
+		} else if (browseTab === "interests") {
+			setBrowseNote(ui, "");
+			await renderSidebarInterestsView(ui, list, isCurrent);
 		} else {
 			outcome = await renderFrontPageView(ui, list, options, isCurrent);
 		}
@@ -28276,6 +28260,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 				clearArticleAnnotations();
 				sidebarUI?.sidebarComposer?.dispose();
 				sidebarUI = null;
+				sidebarTopicView = null;
 			}
 		};
 
@@ -28989,7 +28974,6 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			syncComposeSendable(box);
 		};
 	}
-
 
 	const PHONE_COMPOSER_FIELD_CSS = `
 		--composer-field-padding:4px 5px;
@@ -39217,7 +39201,6 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 		border-radius:14px;
 	}
 
-
 	.app-settings-body {
 		flex-direction:column;
 	}
@@ -40097,6 +40080,129 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 }
 `;
 
+	const INTEREST_CARD_CSS = `
+.app-interest-cards {
+	display:grid;
+	gap:12px;
+	padding:6px 16px 20px;
+}
+
+.app-interest-card {
+	--rail-glyph:#fff;
+	--rail-knock:oklch(44% .09 var(--interest-hue, 150));
+	position:relative;
+	display:block;
+	width:100%;
+	height:136px;
+	padding:0;
+	overflow:hidden;
+	border:0;
+	border-radius:14px;
+	background:var(--accent);
+	background:oklch(44% .09 var(--interest-hue, 150));
+	color:#fff;
+	font:inherit;
+	text-align:start;
+	cursor:pointer;
+	isolation:isolate;
+}
+
+.app-interest-card:focus-visible {
+	outline:2px solid var(--accent);
+	outline-offset:2px;
+}
+
+.app-interest-art {
+	position:absolute;
+	inset:0;
+	display:flex;
+	align-items:center;
+	justify-content:flex-end;
+	padding-inline-end:20px;
+	opacity:.2;
+}
+
+.app-interest-art svg {
+	width:104px;
+	height:104px;
+}
+
+.app-interest-art .rail-hn {
+	transform:scale(4);
+	transform-origin:right center;
+}
+
+.app-interest-card .app-topic-media {
+	position:absolute;
+	inset:0;
+	width:auto;
+	height:auto;
+	border-radius:0;
+	background:none;
+}
+
+.app-interest-card .app-topic-icon {
+	display:none;
+}
+
+.app-interest-card .app-topic-picture:not([data-loaded]) {
+	opacity:0;
+}
+
+.app-interest-scrim {
+	position:absolute;
+	inset:0;
+	background:linear-gradient(to top, rgb(0 0 0 / .72), rgb(0 0 0 / .28) 55%, rgb(0 0 0 / 0));
+}
+
+.app-interest-card:not(:has(.app-topic-picture[data-loaded])) .app-interest-scrim {
+	display:none;
+}
+
+.app-interest-overlay {
+	position:absolute;
+	inset:auto 0 0;
+	display:grid;
+	gap:4px;
+	padding:12px 14px 13px;
+}
+
+.app-interest-eyebrow {
+	display:flex;
+	align-items:center;
+	gap:6px;
+	font-size:11px;
+	font-weight:700;
+	letter-spacing:.06em;
+	text-transform:uppercase;
+}
+
+.app-interest-eyebrow svg {
+	width:14px;
+	height:14px;
+}
+
+.app-interest-eyebrow .rail-hn {
+	min-width:0;
+	height:12px;
+	padding:0 2px;
+	border-radius:3px;
+	font-size:7px;
+}
+
+.app-interest-headline {
+	display:-webkit-box;
+	overflow:hidden;
+	font-size:18px;
+	font-weight:700;
+	line-height:1.22;
+	text-wrap:balance;
+	text-shadow:0 1px 2px rgb(0 0 0 / .25);
+	-webkit-box-orient:vertical;
+	-webkit-line-clamp:2;
+}
+`;
+
 	const SIDEBAR_HOME_CSS = `
 ${READER_LIST_CSS}
 ${SEARCH_CSS}
@@ -40225,37 +40331,6 @@ ${SEARCH_CSS}
 .browse-home .app-search-close {
 	display:block;
 	color:inherit;
-}
-
-#browse-home-filters {
-	display:grid;
-	grid-template-rows:1fr;
-	min-width:0;
-	opacity:1;
-	visibility:visible;
-	transform:none;
-	transition:grid-template-rows .18s ease, opacity .18s ease, transform .18s ease, visibility .18s;
-}
-
-#browse-home-filters.is-collapsed {
-	grid-template-rows:0fr;
-	opacity:0;
-	visibility:hidden;
-	transform:translateY(-6px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	#browse-home-filters {
-		transition:none;
-	}
-}
-
-.browse-home-filter-section {
-	display:flex;
-	align-items:center;
-	min-width:0;
-	min-height:0;
-	overflow:hidden;
 }
 
 .browse-home #browse-blend-note {
@@ -40467,8 +40542,7 @@ ${SEARCH_CSS}
 	display:none !important;
 }
 
-.browse-home .browse-home-tab.is-current,
-.browse-home .browse-home-filter[aria-pressed="true"] {
+.browse-home .browse-home-tab.is-current {
 	border-bottom-color:var(--accent);
 	color:var(--text);
 	font-weight:600;
@@ -40567,28 +40641,22 @@ ${SEARCH_CSS}
 
 ${TOPIC_TABS_CSS}
 ${TOPIC_CARD_CSS}
+${INTEREST_CARD_CSS}
 .browse-home #app-list-view { border-bottom:0; }
 .sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
 .sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
-.sidebar-topic .app-topic-trail { display:flex; flex-wrap:nowrap; align-items:center; gap:0 2px; min-width:0; overflow:hidden; white-space:nowrap; color:var(--meta); font-size:12px; font-weight:400; }
-.sidebar-topic .app-topic-trail:empty { display:none; }
-.sidebar-topic .app-topic-crumb { flex:0 1000 auto; min-width:1.5em; overflow:hidden; padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; text-overflow:ellipsis; white-space:nowrap; cursor:pointer; }
-.sidebar-topic .app-topic-crumb:first-child { flex-shrink:1; }
-.sidebar-topic .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100; }
-.sidebar-topic .app-topic-crumb-sep { flex:none; }
 .sidebar-topic > .sidebar-topic-alert { margin:-6px 0 6px; }
+.sidebar-topic-alert a { color:var(--text); text-decoration:none; }
+.sidebar-topic-alert a:is(:hover, :focus-visible) { text-decoration:underline; }
 .sidebar-topic h3 a { color:inherit; text-decoration:none; }
 .sidebar-topic h3 a:is(:hover, :focus-visible) { text-decoration:underline; }
-.sidebar-topic button.app-topic-crumb:is(:hover, :focus-visible) { color:var(--accent); text-decoration:underline; }
-.sidebar-topic span.app-topic-crumb { cursor:default; }
-.sidebar-topic .app-topic-crumb-sep { padding:0 1px; }
 #panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
 #panel.topic-view .sidebar-extended-link { display:none; }
+#comments-content > .no-discussion { margin:0; padding:12px; }
 #sidebar-discussion-tools .sidebar-extended-link { display:inline-block; width:auto; height:auto; margin:0 auto 0 4px; padding:2px 0; border:0; border-radius:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
 #sidebar-discussion-tools .sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
 .comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
 `;
-
 
 	const APP_CSS = `
 ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (_, state = "") => "#panel.app-docked" + state)}
@@ -40876,126 +40944,7 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	display:none;
 }
 
-#app-list-body .app-interest-cards {
-	display:grid;
-	gap:12px;
-	padding:6px 16px 20px;
-}
-
-.app-interest-card {
-	--rail-glyph:#fff;
-	--rail-knock:oklch(44% .09 var(--interest-hue, 150));
-	position:relative;
-	display:block;
-	width:100%;
-	height:136px;
-	padding:0;
-	overflow:hidden;
-	border:0;
-	border-radius:14px;
-	background:var(--accent);
-	background:oklch(44% .09 var(--interest-hue, 150));
-	color:#fff;
-	font:inherit;
-	text-align:start;
-	cursor:pointer;
-	isolation:isolate;
-}
-
-.app-interest-card:focus-visible {
-	outline:2px solid var(--accent);
-	outline-offset:2px;
-}
-
-.app-interest-art {
-	position:absolute;
-	inset:0;
-	display:flex;
-	align-items:center;
-	justify-content:flex-end;
-	padding-inline-end:20px;
-	opacity:.2;
-}
-
-.app-interest-art svg {
-	width:104px;
-	height:104px;
-}
-
-.app-interest-art .rail-hn {
-	transform:scale(4);
-	transform-origin:right center;
-}
-
-.app-interest-card .app-topic-media {
-	position:absolute;
-	inset:0;
-	width:auto;
-	height:auto;
-	border-radius:0;
-	background:none;
-}
-
-.app-interest-card .app-topic-icon {
-	display:none;
-}
-
-.app-interest-card .app-topic-picture:not([data-loaded]) {
-	opacity:0;
-}
-
-.app-interest-scrim {
-	position:absolute;
-	inset:0;
-	background:linear-gradient(to top, rgb(0 0 0 / .72), rgb(0 0 0 / .28) 55%, rgb(0 0 0 / 0));
-}
-
-.app-interest-card:not(:has(.app-topic-picture[data-loaded])) .app-interest-scrim {
-	display:none;
-}
-
-.app-interest-overlay {
-	position:absolute;
-	inset:auto 0 0;
-	display:grid;
-	gap:4px;
-	padding:12px 14px 13px;
-}
-
-.app-interest-eyebrow {
-	display:flex;
-	align-items:center;
-	gap:6px;
-	font-size:11px;
-	font-weight:700;
-	letter-spacing:.06em;
-	text-transform:uppercase;
-}
-
-.app-interest-eyebrow svg {
-	width:14px;
-	height:14px;
-}
-
-.app-interest-eyebrow .rail-hn {
-	min-width:0;
-	height:12px;
-	padding:0 2px;
-	border-radius:3px;
-	font-size:7px;
-}
-
-.app-interest-headline {
-	display:-webkit-box;
-	overflow:hidden;
-	font-size:18px;
-	font-weight:700;
-	line-height:1.22;
-	text-wrap:balance;
-	text-shadow:0 1px 2px rgb(0 0 0 / .25);
-	-webkit-box-orient:vertical;
-	-webkit-line-clamp:2;
-}
+${INTEREST_CARD_CSS}
 
 #app-rail .rail-button.rail-empty {
 	display:none;
@@ -53206,7 +53155,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	function paintSidebarTopicCards(ui, list, topics, isCurrent) {
 		const selection = { view: ui.browseHome.view, index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
 		const pending = topics.map((group) => {
-			const { row, media } = appTopicCard(group, selection, { visited: Boolean(group.visited), onOpen: () => openSidebarTopicCard(ui, group) });
+			const { row, media } = appTopicCard(group, selection, { visited: Boolean(group.visited), onOpen: () => openSidebarTopicCardPage(ui, group) });
 			list.append(row);
 			return { group, media };
 		});
@@ -53221,6 +53170,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			sidebarUI?.shadow?.getElementById("panel")?.classList.remove("topic-view");
 		}
 		return sidebarTopicView;
+	}
+
+	function openSidebarTopicCardPage(ui, group) {
+		const id = publicTopicForReading(group, sharedTopicCache?.index);
+		if (id) location.assign(START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: id }));
+		else openSidebarTopicCard(ui, group);
 	}
 
 	function openSidebarTopicCard(ui, group) {
@@ -53264,7 +53219,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const previous = currentSidebarTopic();
 		if (!previous) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
 		const view = sidebarTopicView = {
-			...topic, page: openPageKey(), trail: [], motion,
+			...topic, page: openPageKey(), motion,
 			pageRows: previous ? previous.pageRows : discussionViewCache.get(openPageKey()) || null,
 			pageFilter: previous ? previous.pageFilter : activeCommentFilter,
 		};
@@ -53275,12 +53230,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			ui.body.replaceChildren(sidebarTopicHead(ui), discussionLoading());
 			sidebarTopicMotion(ui, [{ transform: "translateY(-28px)", opacity: 0 }, { transform: "none", opacity: 1 }], 320, "ease-out");
 		}
-		loadTopicPlacement().then((placement) => {
-			if (sidebarTopicView !== view) return;
-			view.trail = topicPlacementTrail(placement, sharedTopicCache?.index?.redirects?.get(view.id) || view.id)
-				.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(view.label));
-			ui.body.querySelector(":scope > .sidebar-topic")?.replaceWith(sidebarTopicHead(ui));
-		}).catch(console.error);
 		if (!topic.discussions.length) {
 			clearSidebarDiscussionControls(ui);
 			const empty = document.createElement("div");
@@ -53297,22 +53246,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			empty.textContent = "No discussion of this topic could be loaded.";
 			ui.body.querySelector(":scope > .sidebar-topic")?.after(empty);
 		}
-	}
-
-	async function openSidebarTopicCrumb(ui, { kind, id, label }) {
-		if (kind === "node") {
-			const discussions = await sidebarEventDiscussions(id);
-			await openSidebarTopic(ui, { id, label, kind: "storyline", discussions });
-			return;
-		}
-		await closeSidebarTopic(ui, { background: true });
-		const state = ui.browseHome;
-		if (!state) return;
-		state.topicsMode = true;
-		save(APP_TOPICS_MODE_KEY, true).catch(console.error);
-		state.view = state.frontView = kind === "interest" ? "topic:" + id : "all";
-		if (isBrowsing(ui)) renderBrowseView(ui, { view: state.view }).catch(console.error);
-		else setBrowseMode(ui, true, { tab: "front" });
 	}
 
 	let pageRelatedEvent = null;
@@ -53365,6 +53298,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	function markRelatedButton(button, related) {
 		const label = `No discussion of this page yet. ${related.comments.toLocaleString()} comments on the same event elsewhere`;
 		button.dataset.hnewhereRelated = String(related.comments);
+		setFloatingButtonVariant(button, "active");
 		button.title = label;
 		button.setAttribute("aria-label", label);
 	}
@@ -53416,60 +53350,36 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		ui.body.prepend(sidebarTopicHead(ui));
 	}
 
-	function sidebarTopicHead(ui) {
+	function sidebarTopicName(view, strong) {
+		const name = document.createElement(strong ? "strong" : "span");
+		name.textContent = view.label;
+		if (!isSharedTopicId(view.id)) return name;
+		const link = document.createElement("a");
+		link.href = START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: view.id });
+		link.target = "_blank";
+		link.rel = "noopener noreferrer";
+		link.append(name);
+		return link;
+	}
+
+	function sidebarTopicHead() {
 		const view = sidebarTopicView;
 		const section = document.createElement("section");
 		section.className = "sidebar-topic";
-		section.setAttribute("aria-labelledby", "sidebar-topic-title");
+		section.setAttribute("aria-label", view.label);
 		if (view.alert) {
 			const notice = document.createElement("div");
 			notice.className = "settings-notice sidebar-topic-alert";
 			notice.setAttribute("role", "status");
-			notice.textContent = "No discussions found for this page. Showing discussions from other links covering the same topic.";
+			notice.append("No discussions found for this page. Showing discussions from the Backchannel topic about ", sidebarTopicName(view, true), ".");
 			section.append(notice);
+			return section;
 		}
 		const title = document.createElement("h3");
 		title.id = "sidebar-topic-title";
-		if (isSharedTopicId(view.id)) {
-			const link = document.createElement("a");
-			link.href = START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: view.id });
-			link.target = "_blank";
-			link.rel = "noopener noreferrer";
-			link.textContent = view.label;
-			title.append(link);
-		} else {
-			title.textContent = view.label;
-		}
-		section.append(sidebarTopicTrail(view.trail, {
-			followed: new Set(ui.browseHome?.topicIds || []), onCrumb: (entry) => openSidebarTopicCrumb(ui, entry).catch(console.error),
-		}), title);
+		title.append(sidebarTopicName(view, false));
+		section.append(title);
 		return section;
-	}
-
-	function sidebarTopicTrail(trail, { followed = new Set(), onCrumb = null } = {}) {
-		const nav = document.createElement("nav");
-		nav.className = "app-topic-trail";
-		nav.setAttribute("aria-label", "Topic trail");
-		const separator = () => {
-			const sep = document.createElement("span");
-			sep.className = "app-topic-crumb-sep";
-			sep.setAttribute("aria-hidden", "true");
-			sep.textContent = "/";
-			return sep;
-		};
-		for (const entry of trail) {
-			const plain = entry.kind === "interest" && !followed.has(entry.id);
-			const crumb = document.createElement(plain ? "span" : "button");
-			crumb.className = "app-topic-crumb";
-			crumb.textContent = entry.label;
-			if (!plain) {
-				crumb.type = "button";
-				crumb.onclick = () => onCrumb?.(entry);
-			}
-			crumb.dataset.crumb = entry.kind;
-			nav.append(crumb, separator());
-		}
-		return nav;
 	}
 
 	function paintSidebarTopicTabs(ui, available = ui.browseHome?.topicTabsAvailable) {
@@ -54211,6 +54121,10 @@ ${frontPageChooserHTML()}
 		const state = appState;
 		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
 		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
+		return interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen: (view) => chooseAppView(view) });
+	}
+
+	function interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen }) {
 		const leads = filters.map((filter) => {
 			const shown = appViewRows(rows, filter.view, seen);
 			const projection = appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows);
@@ -54243,7 +54157,7 @@ ${frontPageChooserHTML()}
 				pending.push({ group: topic, media });
 			}
 			card.insertAdjacentHTML("beforeend", `<span class="app-interest-scrim" aria-hidden="true"></span><span class="app-interest-overlay" aria-hidden="true"><span class="app-interest-eyebrow">${icon}<span>${escapeHTML(filter.label)}</span></span>${headline ? `<span class="app-interest-headline">${escapeHTML(headline)}</span>` : ""}</span>`);
-			card.onclick = () => chooseAppView(filter.view);
+			card.onclick = () => onOpen(filter.view);
 			holder.append(card);
 		}
 		hydrateAppTopicPhotos(pending, selection).catch(console.error);

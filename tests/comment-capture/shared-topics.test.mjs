@@ -1306,46 +1306,35 @@ for (const surface of ["phone", "Sidebar"]) {
 			const list = page.locator(phone ? "#app-list-body" : "#browse-list");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const filters = page.locator(phone ? "#app-row-menu" : "#browse-home-filters");
-			const attr = "data-browse-view";
-			const interestButton = (name) => page.locator("#app-list-body").getByRole("button", { name, exact: true });
-			const pick = async (name, view) => {
-				if (!phone) return filters.locator(`[${attr}="${view}"]`).click();
-				await page.locator("#app-rail-interests").click();
+			const cards = page.locator(phone ? "#app-list-body" : "#browse-list");
+			const openInterests = () => page.locator(phone ? "#app-rail-interests" : "#browse-tab-interests").click();
+			const interestButton = (name) => cards.getByRole("button", { name, exact: true });
+			const pick = async (name) => {
+				await openInterests();
 				await interestButton(name).click();
 			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			if (phone) {
-				await page.locator("#app-rail-interests").click();
-				await interestButton("Headlines").waitFor();
-				const names = await page.locator("#app-list-body .app-interest-card").evaluateAll((cards) => cards.map((card) => card.getAttribute("aria-label")));
-				assert.equal(names[0], "Headlines");
-				assert.equal(await rail(page, "top-stories").isVisible(), false);
-				await page.locator('#app-rail [data-app-view="all"]').click();
-				await generalLink.waitFor();
-			} else {
-				const top = filters.getByRole("button", { name: "Headlines", exact: true });
-				await top.waitFor();
-				assert.equal(await filters.locator(`[${attr}]`).first().getAttribute(attr), "top-stories");
-				const frontPages = filters.getByRole("group", { name: "Front Pages", exact: true });
-				assert.equal(await frontPages.getByRole("button", { name: "Headlines", exact: true }).count(), 1);
-				assert.equal(await frontPages.getByRole("button", { name: "Hacker News", exact: true }).count(), 1);
-				const positions = await frontPages.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
-				assert(positions.every((top) => Math.abs(top - positions[0]) < 1), "all filters share the same row");
-				assert.equal(await filters.getByRole("heading", { name: "Front Pages", exact: true }).count(), 0);
-			}
-			await pick("Technology", "topic:technology");
+			assert.equal(await page.locator("#browse-home-filters").count(), 0);
+			await openInterests();
+			await interestButton("Headlines").waitFor();
+			const names = await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")));
+			assert.equal(names[0], "Headlines");
+			if (phone) assert.equal(await rail(page, "top-stories").isVisible(), false);
+			await page.locator(phone ? '#app-rail [data-app-view="all"]' : "#browse-tab-all").click();
+			await generalLink.waitFor();
+			await pick("Technology");
 			await generalLink.waitFor({ state: "hidden" });
 			await interestLink.waitFor();
-			await pick("Headlines", "top-stories");
+			await pick("Headlines");
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
 			if (phone) {
 				assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
 				assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
 			} else {
-				assert.equal(await filters.getByRole("button", { name: "Headlines", exact: true }).getAttribute("aria-pressed"), "true");
+				assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
+				assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "false");
 			}
 			assert.equal(app.store.get("HNewhere:settings").frontPageMode, "topics");
 			assert.equal(app.store.get("HNewhere:settings").frontPageIncludeTopLinks, true);
