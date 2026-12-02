@@ -1673,6 +1673,7 @@ test("the Sidebar's Backchannel tab offers Interests after Front Pages and Colle
 	const tabs = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.dataset.browseView));
 	const labels = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.textContent.replace(/\s+/g, " ").trim()));
 	assert.deepEqual(labels, ["Front Pages", "Queue", "Collection", "Interests"]);
+	assert.equal(await page.locator("#browse-home-filters").isVisible(), false);
 	for (const tab of ["all", "queue", "collection", "interests"]) {
 		await page.locator("#browse-tab-" + tab).click();
 		await page.locator("#browse-tab-" + tab + ".is-current").waitFor();
@@ -1684,7 +1685,6 @@ test("the Sidebar's Backchannel tab offers Interests after Front Pages and Colle
 	}
 	assert.deepEqual(tabs.slice(-1), ["interests"], tabs.join(" "));
 	assert.ok(tabs.indexOf("all") < tabs.indexOf("interests") && tabs.indexOf("collection") < tabs.indexOf("interests"), tabs.join(" "));
-	assert.equal(await page.locator("#browse-home-filters").isVisible(), false);
 	assert.deepEqual(app.errors, []);
 });
 
