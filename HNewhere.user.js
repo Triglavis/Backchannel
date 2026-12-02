@@ -51188,6 +51188,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return label.startsWith("#") ? label : "#" + label;
 	}
 
+	function topicTitle(label) {
+		return label.replace(/^#+/, "");
+	}
+
 	function normalizeTopicLabels(value) {
 		const topics = new Map();
 		for (const label of Array.isArray(value) ? value : []) {
@@ -53123,7 +53127,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			bar.dataset.topicId = active.id;
 			bar.dataset.topicLabel = active.label;
 			const title = shadow.getElementById("app-list-topic-title");
-			title.textContent = topicDisplayName(active.label);
+			title.textContent = topicTitle(active.label);
 			title.title = title.textContent;
 			paintAppTopicCounts(shadow.getElementById("app-list-topic-count"), active);
 			const existing = state.listTopicPhotos;
@@ -53174,7 +53178,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const labels = document.createElement("span");
 		const name = document.createElement("span");
 		name.className = "app-topic-name";
-		name.textContent = topicDisplayName(group.label);
+		name.textContent = topicTitle(group.label);
 		const meta = document.createElement("span");
 		meta.className = "app-topic-meta";
 		paintAppTopicCounts(meta, group);
@@ -54232,7 +54236,7 @@ ${frontPageChooserHTML()}
 		const pending = [];
 		for (const { filter, topic, story } of leads) {
 			const icon = filter.railMark ?? filter.mark;
-			const headline = topic ? topicDisplayName(topic.label) : story?.title || "";
+			const headline = topic ? topicTitle(topic.label) : story?.title || "";
 			const card = document.createElement("button");
 			card.type = "button";
 			card.className = "app-interest-card";

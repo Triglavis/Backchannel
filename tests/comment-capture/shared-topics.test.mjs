@@ -222,7 +222,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		const merged = topic(list, /extension permissions/i);
 		await merged.first().waitFor();
 		assert.equal(await merged.count(), 1);
-		assert.match(await merged.locator(".app-topic-name").textContent(), /^#/);
+		assert.match(await merged.locator(".app-topic-name").textContent(), /^[^#]/);
 		await merged.getByText("9 comments across 3 discussions in 2 links", { exact: true }).waitFor();
 		assert.equal(await topic(list, "Browser privacy").count(), 0);
 		assert.equal(await list.getByRole("link", { name: guide.title, exact: true }).count(), 0);
@@ -511,7 +511,7 @@ test("prominent topics get article photos through Wikipedia search, differing fi
 		await page.goto("https://backchnnl.app/");
 		const rows = page.locator("#app-list-body .app-topic-row");
 		for (const [index, { label }] of topics.entries()) {
-			const row = rows.filter({ has: page.locator(".app-topic-name", { hasText: new RegExp("^#" + label + "$") }) });
+			const row = rows.filter({ has: page.locator(".app-topic-name", { hasText: new RegExp("^" + label + "$") }) });
 			const image = row.locator("img[data-loaded]");
 			await image.waitFor({ timeout: 4500 });
 			assert.equal(await image.getAttribute("src"), wikiImage(files[index][0]));
@@ -1114,7 +1114,7 @@ test("the link-selection byline stays inside its pane above the links on desktop
 			assert(geometry.width > 0 && geometry.scrollWidth <= geometry.width + 1 &&
 				geometry.titleTop >= 0 && geometry.metaBottom <= geometry.height + 1, JSON.stringify(geometry));
 			assert(geometry.linksBelow && geometry.listHeight > 100 && geometry.height <= 105, JSON.stringify(geometry));
-			assert.equal(geometry.label, "#" + label);
+			assert.equal(geometry.label, label);
 			assert.equal(geometry.hint, geometry.label);
 			await header.getByRole("button", { name: "Back to topics", exact: true }).click();
 		}
@@ -1384,7 +1384,7 @@ test("Front Page Topics gives recent stories with more publishers a higher posit
 		const allLinks = await list.locator(".browse-title-link").allTextContents();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		await topic(list, groups[0].label).waitFor();
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [groups[2], groups[1], groups[0]].map(({ label }) => `#${label}`));
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [groups[2], groups[1], groups[0]].map(({ label }) => label));
 		await page.getByRole("tab", { name: "By link", exact: true }).click();
 		await list.getByRole("link", { name: articles.at(-1).title, exact: true }).waitFor();
 		assert.deepEqual(await list.locator(".browse-title-link").allTextContents(), allLinks);
@@ -1421,7 +1421,7 @@ test("Front Page Topics keeps ongoing coverage above newer quiet and older crowd
 	await page.getByRole("tab", { name: "By topic", exact: true }).click();
 	const list = page.locator("#app-list-body");
 	await topic(list, events[2].label).waitFor();
-	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1], events[0], events[2]].map(({ label }) => `#${label}`));
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1], events[0], events[2]].map(({ label }) => label));
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1452,7 +1452,7 @@ test("Front Page Topics credits an additional article while ignoring equivalent 
 	await page.getByRole("tab", { name: "By topic", exact: true }).click();
 	const list = page.locator("#app-list-body");
 	await list.locator(".app-topic-name").first().waitFor();
-	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [reports, mirrors].map(({ label }) => `#${label}`));
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [reports, mirrors].map(({ label }) => label));
 	assert.deepEqual(app.errors, []);
 });
 
@@ -2444,7 +2444,7 @@ test("offline Collection regroups stale automatic assignments while preserving r
 		assert.equal(await group.count(), 1, (await list.locator(".app-topic-name").allTextContents()).join(", "));
 		await group.getByText("43 comments across 2 discussions in 2 links", { exact: true }).waitFor();
 		const editorial = list.locator('[data-shared-topic="story:editorial"]');
-		await editorial.getByText("#Access Denied", { exact: true }).waitFor();
+		await editorial.getByText("Access Denied", { exact: true }).waitFor();
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
 		await expectTopicMembers(list, group, links.slice(0, 2).map(([title]) => title));
 		await expectTopicMembers(list, editorial, links.slice(3).map(([title]) => title));
@@ -2847,7 +2847,7 @@ test("All Front Pages and saved lists reserve topic cards for shared coverage an
 			assert.equal(labels.length, 2, view + " " + labels.join(", "));
 			assert.equal(await list.locator(".browse-title-link").count(), 0, view);
 			for (const members of [titles.slice(0, 2), titles.slice(2, 4)]) {
-				const label = labels.find((label) => members.includes(label.slice(1)));
+				const label = labels.find((label) => members.includes(label));
 				assert(label, view + " " + members.join(", "));
 				await expectTopicMembers(list, topic(list, label), members);
 			}
@@ -2968,7 +2968,7 @@ test("Topics put separate developments under specific headlines with or without 
 			const list = page.locator("#app-list-body");
 			const expected = [[0, 1, 76], [3, 2, 37], [5, 6, 115]];
 			for (const [lead, other, count] of expected) {
-				const card = topic(list, "#" + rows[lead].title);
+				const card = topic(list, rows[lead].title);
 				await card.getByText(count + " comments across 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
 				assert.equal(await list.locator(".app-topic-row").count(), 3);
 				await card.click();
@@ -2976,7 +2976,7 @@ test("Topics put separate developments under specific headlines with or without 
 				await expectSourceTitles(page, [rows[lead].title, rows[other].title]);
 			}
 			await list.locator(".app-topic-row").first().waitFor();
-			assert.equal(await list.getByText("#Iran", { exact: true }).count(), 0);
+			assert.equal(await list.getByText("Iran", { exact: true }).count(), 0);
 			assert.equal(await list.locator(".browse-title-link").count(), 0);
 			await page.getByRole("tab", { name: "By link", exact: true }).click();
 			await expectLinkTitles(list, rows.map(({ title }) => title));
@@ -2999,7 +2999,7 @@ test("a local story headline retains reported uncertainty when another member st
 		await app.page.goto("https://backchnnl.app/");
 		const list = app.page.locator("#app-list-body");
 		await list.locator(".app-topic-name").first().waitFor({ timeout: 5000 });
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + qualified.title]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [qualified.title]);
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -3033,7 +3033,7 @@ test("Topics gives a shared change of status one headline across differently wor
 		await list.locator(".app-topic-row").first().waitFor();
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert(titles.slice(0, 3).some((title) => "#" + title === headings[0]), headings[0]);
+		assert(titles.slice(0, 3).some((title) => title === headings[0]), headings[0]);
 		await list.getByText("10 comments across 4 discussions in 4 links", { exact: true }).waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
 		await expectTopicMembers(list, list.locator(".app-topic-row"), titles.slice(0, 4));
@@ -3196,7 +3196,7 @@ test("Collection names a shared development from the member headlines and exclud
 		["BepiColombo begins Mercury arrival with MTM separation success", "https://www.esa.int/ga/articles/about-us/directorates/operations/bepicolombo-begins-mercury-arrival-with-mtm-separation-success"],
 	];
 	await withBookmarkTopics(links, async (list, app) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#BepiColombo entering orbit around Mercury"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["BepiColombo entering orbit around Mercury"]);
 		const photo = list.locator(".app-topic-row img[data-loaded]");
 		await photo.waitFor();
 		assert.equal(await photo.getAttribute("src"), topicPhoto);
@@ -3249,7 +3249,7 @@ test("Collection groups a shared technique while leaving different actors, miles
 		["Ceramic glazes for beginners", "https://pottery.example/12"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Ceramic Glazes"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Ceramic Glazes"]);
 		await expectTopicMembers(list, topic(list, "Ceramic Glazes"), links.slice(-2).map(([title]) => title));
 	});
 });
@@ -3260,7 +3260,7 @@ test("Collection preserves a descriptive title that begins with an access error 
 		["Writing an oral history of censorship", "https://essays.example/20"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Oral History of Censorship"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Oral History of Censorship"]);
 	});
 });
 
@@ -3270,7 +3270,7 @@ test("Collection can group a shared technique that contains an ordinary action w
 		["Comparing open source licenses across libraries", "https://legal.example/22"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Open Source Licenses"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Open Source Licenses"]);
 	});
 });
 
@@ -3307,7 +3307,7 @@ test("private bookmarks group the same accreditation change and keep other decis
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert(links.slice(0, 2).some(([title]) => "#" + title === headings[0]), headings[0]);
+		assert(links.slice(0, 2).some(([title]) => title === headings[0]), headings[0]);
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: links[0][0], exact: true }).waitFor();
 		assert.deepEqual(new Set(await topicSources(list.page()).locator(".app-topic-source-title").allTextContents()), new Set(links.slice(0, 2).map(([title]) => title)));
@@ -3326,7 +3326,7 @@ test("a published status change and newly imported coverage open as one topic wi
 	const pages = links.map(([, url], i) => ({ key: new URL(url).host + new URL(url).pathname,
 		topicIds: i < 2 ? [story.id] : [], reviewed: i === 4 }));
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + story.label]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [story.label]);
 		const card = list.locator('[data-shared-topic="story:public-announcement"]');
 		await card.getByText(/in 4 links$/).waitFor();
 		await card.click();
@@ -3348,7 +3348,7 @@ test("a status headline covers early reporting and keeps its explanatory follow-
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert.match(headings[0], /^#(?:The U\.S\. (?:has |just )?lost|US loses) (?:its )?measles elimination status$/);
+		assert.match(headings[0], /^(?:The U\.S\. (?:has |just )?lost|US loses) (?:its )?measles elimination status$/);
 		await list.getByText(/in 5 links$/).waitFor();
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: links[3][0], exact: true }).waitFor();
@@ -3367,7 +3367,7 @@ test("Collection uses meaningful saved discussions and disregards access-page de
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert.match(headings[0], /^#Selene.*Ceres/);
+		assert.match(headings[0], /^Selene.*Ceres/);
 		const rows = topicSources(list.page()).locator(".app-topic-source-title");
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: discussions[0].title, exact: true }).waitFor();
@@ -3427,7 +3427,7 @@ async function expectFeedEvent(list, page, reports, selector = '[data-shared-top
 	const cards = list.locator(selector);
 	await cards.first().waitFor();
 	assert.equal(await cards.count(), 1, (await cards.allTextContents()).join("\n"));
-	const label = (await cards.locator(".app-topic-name").textContent()).slice(1);
+	const label = await cards.locator(".app-topic-name").textContent();
 	assert(reports.some(([title]) => title === label), label);
 	await cards.click();
 	await expectSourceTitles(page, reports.map(([title]) => title));
@@ -3471,7 +3471,7 @@ test("a published decision with market and political coverage includes newly see
 	await withEventFeed([...decisionReports, ...decisionControls], async (list, page) => {
 		page.setDefaultTimeout(5000);
 		const labels = await list.locator(".app-topic-name").allTextContents();
-		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), ["#" + originalDecision.label], labels.join("\n"));
+		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], labels.join("\n"));
 		const current = list.locator('[data-shared-topic="' + originalDecision.id + '"]');
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
 		assert.equal(new URL(page.url()).searchParams.get("topic"), originalDecision.id);
@@ -3506,7 +3506,7 @@ test("Queue and Collection reunite a cached split edition and keep its read stat
 		const current = list.locator('[data-shared-topic="' + originalDecision.id + '"]');
 		await current.waitFor();
 		const labels = await list.locator(".app-topic-name").allTextContents();
-		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), ["#" + originalDecision.label], view + " " + labels.join("\n"));
+		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], view + " " + labels.join("\n"));
 		await current.getByText("15 comments across 5 discussions in 5 links", { exact: true }).waitFor();
 		await expectTopicStatus(current, "Read");
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
@@ -3570,7 +3570,7 @@ test("new accreditation reports join published reaction coverage while a reversa
 	];
 	const pages = reports.slice(0, 2).map((report) => decisionPage(report, decision.id));
 	await withBookmarkTopics([...reports, ...controls], async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + decision.label]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [decision.label]);
 		await expectTopicMembers(list, list.locator('[data-shared-topic="' + decision.id + '"]'), reports.map(([title]) => title));
 	}, { stored: { [catalogKey]: { fetchedAt: Date.now(), data: { ...catalog, topics: [decision], pages } } } });
 });
@@ -3695,7 +3695,7 @@ test("an intact member headline leads coverage when a second feed cuts off a quo
 		const card = list.locator('[data-shared-topic^="reader-story:"]');
 		await card.first().waitFor();
 		assert.equal(await card.count(), 1);
-		assert.equal(await card.locator(".app-topic-name").textContent(), "#" + reports[1][0].split(" | ")[0]);
+		assert.equal(await card.locator(".app-topic-name").textContent(), reports[1][0].split(" | ")[0]);
 		await card.click();
 		await topicSources(list.page()).getByRole("link", { name: reports[0][0], exact: true }).waitFor();
 	});

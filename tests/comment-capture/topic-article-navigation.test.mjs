@@ -766,7 +766,7 @@ test("the Sidebar's Front Pages show By link | By topic when a topic has two lin
 	await page.locator("#browse-view #app-topics-tab").click();
 	await sidebarList(page).locator(".app-topic-row").first().waitFor();
 	const names = await sidebarList(page).locator(".app-topic-name").allTextContents();
-	assert(names.includes("#" + topics[0].label), names.join(" | "));
+	assert(names.includes(topics[0].label), names.join(" | "));
 	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
 	assert.deepEqual(app.errors, []);
 });
@@ -1602,5 +1602,21 @@ test("an Interests card without a photo shows the Front Page's own icon as its a
 	const backgrounds = await interestRows(page).evaluateAll((cards) => cards.map((card) => getComputedStyle(card).backgroundColor));
 	assert.equal(backgrounds.length, 2);
 	assert.notEqual(backgrounds[0], backgrounds[1], JSON.stringify(backgrounds));
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic cards and Interests cards show topic titles without a leading #", async (t) => {
+	const app = await openReader({ phone: true, phoneWidth: 390 });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 0).waitFor();
+	const names = await page.locator("#app-list-body .app-topic-name").allTextContents();
+	assert(names.length > 0);
+	assert(names.every((name) => !name.startsWith("#")), names.join(" | "));
+	await openInterestsPage(page);
+	const headlines = await interestRows(page).locator(".app-interest-headline").allTextContents();
+	assert(headlines.length > 0);
+	assert(headlines.every((headline) => !headline.startsWith("#")), headlines.join(" | "));
 	assert.deepEqual(app.errors, []);
 });
