@@ -19991,6 +19991,7 @@ ${paintSidebarFrameTheme.toString()}
 	function sidebarSavedRowsHTML(entries, queue) {
 		if (!entries.length) return `<p class="browse-empty">${queue ? "Nothing queued yet." : "No saved pages yet."}</p>`;
 		const tags = new Set();
+		const grouped = !queue && entries[0]?.fresh && !entries.at(-1).fresh;
 		const rows = entries.map((entry, index) => {
 			const url = readerURL(entry.url)?.href || "";
 			const link = (label, attributes) => `<a class="dropdown-item" ${attributes} href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
@@ -20012,7 +20013,9 @@ ${paintSidebarFrameTheme.toString()}
 			row.insertAdjacentHTML("beforeend", `<button class="browse-more app-head-icon" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu">${MORE_ICON}</button>
 <template>${url ? link("Open", `role="menuitem" ${open}`) + link("Open in new tab", 'role="menuitem"') : ""}
 ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", "Mark as seen") : ""}</template>`);
-			return row.outerHTML;
+			const section = grouped && (index === 0 || (!entry.fresh && entries[index - 1].fresh))
+				? `<h2 class="reader-collection-section">${entry.fresh ? "New discussion activity" : "Saved pages"}</h2>` : "";
+			return section + row.outerHTML;
 		});
 		if (queue && entries.some(({ readAt }) => readAt)) rows.push('<button class="browse-nav-link browse-clear-read" type="button" data-action="clear">Clear read</button>');
 		return rows.join("");
@@ -39948,6 +39951,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	display:none !important;
 }
 
+.reader-collection-section { margin:0; padding:10px 12px 4px; color:var(--muted); font-size:11px; font-weight:600; }
 `;
 
 	const SEARCH_CSS = `
@@ -42239,7 +42243,6 @@ ${TOPIC_CARD_CSS}
 #app-list-body > .reader-collection-empty:only-child { flex-direction:column; }
 #app-list-body .reader-collection-empty p { margin:0 0 6px; }
 
-.reader-collection-section { margin:0; padding:10px 12px 4px; color:var(--muted); font-size:11px; font-weight:600; }
 .reader-saved-quotes { padding-right:12px; }
 .reader-saved-quotes summary { cursor:pointer; font-weight:600; }
 #app .app-collection-filter[data-filtered] { color:var(--accent); }

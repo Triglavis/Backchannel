@@ -722,7 +722,7 @@ function topicItemResponses() {
 	return responses;
 }
 
-async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute() } = {}) {
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null } = {}) {
 	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
 		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
@@ -738,7 +738,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 			"HNewhere:queue": [{ ...reports[2], key: reports[2].url.slice(8), addedAt: now * 1000 }],
 			"HNewhere:collection_filed": true,
 			"HNewhere:collected_migrated": true,
-			"HNewhere:collected": [{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 }],
+			"HNewhere:collected": collected || [{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 }],
 		},
 		responses: [
 			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics, pages } },
@@ -1760,5 +1760,21 @@ test("By topic cards show comments and discussions as icons with counts", async 
 	assert.equal(stats.length, 2);
 	assert.equal(await meta.locator(".app-topic-stat-unit").last().evaluate((node) => node.getBoundingClientRect().width <= 1), true);
 	assert.ok(stats.every(({ icon, visible }) => icon && /^\d+$/.test(visible)), JSON.stringify(stats));
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar's Collection groups new discussion activity above saved pages", async (t) => {
+	const app = await openSidebarHome({ collected: [
+		{ ...reports[2], key: reports[2].url.slice(8), addedAt: now * 1000, foundAt: now * 1000, count: 4 },
+		{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 - 60000 },
+	] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.locator("#browse-tab-collection").click();
+	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
+	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
+	await frame.locator(".browse-row").first().waitFor();
+	const order = await frame.locator("#browse-list > *").evaluateAll((nodes) => nodes.map((node) => node.matches("h2") ? "# " + node.textContent : node.querySelector(".browse-title-link")?.textContent));
+	assert.deepEqual(order, ["# New discussion activity", reports[2].title, "# Saved pages", reports[3].title]);
 	assert.deepEqual(app.errors, []);
 });
