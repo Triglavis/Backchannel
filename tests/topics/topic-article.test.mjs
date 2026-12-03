@@ -75,6 +75,8 @@ test("writes a cited brief from two publisher documents and dates the event sepa
   assert.doesNotMatch(input.messages.at(-1).content, /sold the bridge|ycombinator|https?:\/\/|new bridge\?/i);
   assert.equal(input.response_format.type, "json_schema");
   assert(input.max_tokens <= 2600);
+  assert.match(input.messages[0].content, /attributing voice/);
+  assert.match(input.messages[0].content, /open every sentence with who reports or says it/i);
 });
 
 test("rejects ungrounded prose and preserves the attributed source excerpts", async (t) => {
