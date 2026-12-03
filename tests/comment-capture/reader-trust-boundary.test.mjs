@@ -503,6 +503,8 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	const scale = () => app.page.evaluate(() => visualViewport.scale);
 	const originalScale = await scale();
 	const tap = async (control) => {
+		// Playwright's Firefox tap focuses the composer frame but not the field inside it; its click does.
+		if (app.browser.browserType().name() === "firefox") return control.click();
 		if (originalScale === 1 || app.browser.browserType().name() !== "webkit") return control.tap();
 		// The WebKit test driver takes viewport pixels for taps on zoomed pages.
 		const { x, y, width, height } = await control.boundingBox();
