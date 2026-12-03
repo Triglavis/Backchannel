@@ -572,9 +572,22 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
   const judged = await judgeTopicPairs(env, storylines, (id) => rankedHeadlines(id).slice(0, TOPIC_JUDGE_HEADLINES), now, judging);
   stats.topicJudge = judged.stats;
+  const size = (id) => (members.get(id) || []).length;
+  const largest = (cluster) => cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1))[0];
   const grouped = topicClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), judged.sameStory)
     .filter((cluster) => cluster.length > 1 || nodes.get(cluster[0]).parent);
-  const carriedIds = carryThemeIds(previous, grouped);
+  const taken = new Set();
+  const carriedIds = grouped.map((cluster) => {
+    const parent = nodes.get(largest(cluster)).parent;
+    if (!parent || !nodes.has(parent) || taken.has(parent)) return null;
+    taken.add(parent);
+    return parent;
+  });
+  carryThemeIds(previous, grouped).forEach((id, index) => {
+    if (carriedIds[index] || !id || taken.has(id)) return;
+    carriedIds[index] = id;
+    taken.add(id);
+  });
   const clusters = [];
   const carried = [];
   grouped.forEach((cluster, index) => {
@@ -583,12 +596,12 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     carried.push(carriedIds[index]);
   });
   stats.mergedEvents = 0;
-  const size = (id) => (members.get(id) || []).length;
   const partWrites = [];
   const partMoves = [];
   for (const cluster of clusters) {
     if (cluster.length < 2) continue;
-    const [target, ...rest] = cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1));
+    const target = largest(cluster);
+    const rest = cluster.filter((id) => id !== target);
     const stories = cluster.flatMap((id) => members.get(id) || []);
     const savePart = (id) => partWrites.push({ event: target, part: id, name: nodes.get(id).name || eventName(rankedHeadlines(id)),
       first: nodes.get(id).createdAt ?? now, stories: members.get(id) || [] });

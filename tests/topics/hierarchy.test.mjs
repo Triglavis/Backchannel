@@ -589,8 +589,10 @@ test("parts move with their event when a larger event absorbs it", async (t) => 
   assert.notEqual(event, merged);
   const saved = await parts(db);
   assert.ok(saved.every(({ event_id }) => event_id === event));
-  assert.deepEqual(saved.map(({ part_id }) => part_id).sort(), [event, merged, (await parts(db)).find(({ stories }) => stories.includes(second[0].id)).part_id].sort());
   assert.equal(saved.length, 3);
+  assert.equal(new Set(saved.map(({ part_id }) => part_id)).size, 3);
+  assert.ok(saved.some(({ part_id }) => part_id === event) && saved.some(({ part_id }) => part_id === merged));
+  for (const group of [first, second, larger]) assert.equal(saved.filter(({ stories }) => group.every(({ id }) => stories.includes(id))).length, 1);
 });
 
 test("parts of a retired event are dropped", async (t) => {
@@ -604,6 +606,25 @@ test("parts of a retired event are dropped", async (t) => {
   assert.equal((await parts(db)).length, 2);
   await updateHierarchy(env, publish(other), NOW + 1);
   assert.deepEqual(await parts(db), []);
+});
+
+test("a merged topic keeps its id when two new events join it in one refresh", async (t) => {
+  const db = await database(t);
+  const pair = (id, extra, label) => [1, 2].map((n) => story(id + n, 0, { extra, label: label + " " + n }));
+  const hearing = [...pair("NH", {}, "Huang tells lawmakers he did not know about the spy"), story("NH3", 0, { label: "Huang testifies about the spy affair" })];
+  const response = pair("NR", { 2: 0.84 }, "White House downplays Huang affair risk");
+  const later = pair("NL", { 1: 0.84 }, "Commerce secretary to testify on the Huang affair");
+  const another = pair("NK", { 3: 0.84 }, "Senators question Nvidia board over Huang's return");
+  await embed(db, [...hearing, ...response, ...later, ...another]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW);
+  const [topic] = await topics(db);
+  const event = await storylineOf(db, hearing);
+  assert.equal(await storylineOf(db, response), event);
+  await updateHierarchy(env, publish([...hearing, ...response, ...later, ...another]), NOW + 1);
+  assert.equal(await storylineOf(db, later), event);
+  assert.equal(await storylineOf(db, another), event);
+  assert.deepEqual(await topics(db), [topic]);
 });
 
 test("a lone event never starts a topic of its own", async (t) => {
