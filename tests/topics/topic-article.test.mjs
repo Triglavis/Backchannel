@@ -1170,7 +1170,7 @@ test("the requested draft needs a paragraph in every section, a sentence in ever
   assert.equal(paragraph.sentences.items.properties.evidence.minItems, 1);
 });
 
-async function timedGeneration(t, delays) {
+async function timedGeneration(t, delays, options = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse(now) });
   const thin = draft();
   thin.sections[0].paragraphs[0].sentences.pop();
@@ -1181,9 +1181,9 @@ async function timedGeneration(t, delays) {
     return new Promise((resolve) => setTimeout(() => resolve({ response }), delay));
   } };
   let settledAt = null;
-  const pending = generate({ fetcher, ai }).then((result) => { settledAt = elapsed; return result; });
+  const pending = generate({ fetcher, ai, ...options }).then((result) => { settledAt = elapsed; return result; });
   let elapsed = 0;
-  for (; elapsed < 40_000 && settledAt === null; elapsed += 1000) {
+  for (; elapsed < 60_000 && settledAt === null; elapsed += 1000) {
     await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(1000);
   }
@@ -1207,4 +1207,10 @@ test("no correction starts when too little time is left to finish it", async (t)
   const { status, requests } = await timedGeneration(t, [17_000, 1_000]);
   assert.equal(requests, 1);
   assert.equal(status, "rejected");
+});
+
+test("a longer time limit lets a scheduled writer finish its correction", async (t) => {
+  const { status, requests } = await timedGeneration(t, [15_000, 15_000], { synthesisBudgetMs: 45_000 });
+  assert.equal(requests, 2);
+  assert.equal(status, "synthesis");
 });

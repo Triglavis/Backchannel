@@ -6,7 +6,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { groupPages } from "../../topics/grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys } from "../../topics/index.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
-import worker from "../../topics/worker.mjs";
+import worker, { pregenerateTopicArticles } from "../../topics/worker.mjs";
 
 const DAY = 86_400_000;
 const START = Date.parse("2026-11-20T12:00:00.000Z");
@@ -2086,6 +2086,26 @@ test("a storyline article's timeline lists the events merged into it, dated and 
   ]);
   const urlOf = new Map(article.sources.map(({ id, url }) => [id, url]));
   assert.deepEqual(article.timeline.map(({ sourceIds }) => sourceIds.map((id) => urlOf.get(id))), [[bridgeSources[0].url], [bridgeSources[1].url]]);
+});
+
+test("the refresh writes a multi-event topic's article ahead of readers and leaves a current one alone", async (t) => {
+  let calls = 0;
+  const { request, db } = await storylineFixture(t, { run: (...args) => { calls++; return bridgeInference(...args); } });
+  await db.batch([
+    db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) VALUES ('theme:bridge', 'theme', NULL, 'us', 'River bridge', '', 1, 1)"),
+    db.prepare("UPDATE topic_nodes SET parent_id = 'theme:bridge' WHERE id = 'storyline:bridge'"),
+  ]);
+  const env = { TOPICS_DB: db, AI: { run: (...args) => { calls++; return bridgeInference(...args); } } };
+  const first = await pregenerateTopicArticles(env, Date.now());
+  assert.deepEqual([first.written, first.skipped], [1, 0]);
+  assert.ok(calls > 0);
+  const response = await request("/api/topics/article?id=" + encodeURIComponent("theme:bridge"));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).topic.id, "theme:bridge");
+  const before = calls;
+  const second = await pregenerateTopicArticles(env, Date.now());
+  assert.deepEqual([second.written, second.skipped], [0, 1]);
+  assert.equal(calls, before);
 });
 
 test("an unnamed storyline has no article", async (t) => {

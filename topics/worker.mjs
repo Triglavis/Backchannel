@@ -24,6 +24,10 @@ const ARTICLE_SELECTION_VERSION = ARTICLE_PIPELINE_VERSION + "/public-discussion
 const ARTICLE_THREAD_BATCH = 4096;
 const ARTICLE_LOOKUP_BYTES = 1024 * 1024;
 const ARTICLE_LEASE_MS = 45_000;
+const SCHEDULED_ARTICLES_PER_RUN = 6;
+const SCHEDULED_ARTICLES_BUDGET_MS = 180_000;
+const SCHEDULED_ARTICLE_LEASE_MS = 120_000;
+const SCHEDULED_SYNTHESIS_MS = 45_000;
 const ARTICLE_WAIT_MS = 900;
 const ARTICLE_RETRY_MS = 15 * 60_000;
 const ARTICLE_DAILY_BUDGET = 250;
@@ -343,6 +347,12 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Comment grade file unavailable", error.message);
     }
+    let articles = null;
+    try {
+      articles = await pregenerateTopicArticles(env, now);
+    } catch (error) {
+      console.warn("Scheduled topic articles unavailable", error.message);
+    }
     try {
       await db.batch([
         db.prepare("DELETE FROM topic_articles WHERE expires_at <= ?").bind(now),
@@ -352,7 +362,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments, articles }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
@@ -818,7 +828,7 @@ async function partsTimeline(db, topicId, sources) {
   return timeline.length >= 2 ? timeline : null;
 }
 
-async function generateArticle(request, env, id, input, owner, claim) {
+async function generateArticle(request, env, id, input, owner, claim, { synthesisBudgetMs } = {}) {
   const db = env.TOPICS_DB;
   let body = claim.body;
   let retry = true;
@@ -831,7 +841,7 @@ async function generateArticle(request, env, id, input, owner, claim) {
       .bind(input.topic.id, input.revision, now, iso(now)).first("body");
     let status;
     const article = await buildTopicArticle(input.topic, input.pages, {
-      ai: env.AI, fetcher: fetch, now, previous: previous && JSON.parse(previous), onStatus: (value) => { status = value; },
+      ai: env.AI, fetcher: fetch, now, previous: previous && JSON.parse(previous), onStatus: (value) => { status = value; }, synthesisBudgetMs,
     });
     for (const source of article.sources) source.discussions = [];
     if (/^(?:storyline|theme):/.test(input.topic.id)) article.timeline = await partsTimeline(db, input.topic.id, article.sources) || article.timeline;
@@ -884,21 +894,7 @@ async function serveTopicArticle(request, url, env, context) {
   }
 
   const owner = crypto.randomUUID();
-  const day = Math.floor(now / UTC_DAY_MS);
-  const configuredBudget = Number(env.TOPIC_ARTICLE_DAILY_BUDGET ?? ARTICLE_DAILY_BUDGET);
-  const budget = Number.isSafeInteger(configuredBudget) && configuredBudget >= 0 ? configuredBudget : ARTICLE_DAILY_BUDGET;
-  const [{ results: [claim] }] = await db.batch([
-    db.prepare(`INSERT INTO topic_articles (topic_id, revision, owner, lease_until, expires_at)
-      SELECT ?, ?, ?, ?, ? FROM topic_article_publication WHERE id = 1 AND generation = ?
-      AND COALESCE((SELECT generations FROM topic_article_budget WHERE day = ?), 0) < ?
-      ON CONFLICT(topic_id, revision) DO UPDATE SET owner = excluded.owner, lease_until = excluded.lease_until, expires_at = excluded.expires_at
-      WHERE topic_articles.lease_until <= ? AND topic_articles.retry_at <= ? AND (topic_articles.body IS NULL OR topic_articles.retry_at > 0)
-      RETURNING body, failures`)
-      .bind(input.topic.id, input.revision, owner, now + ARTICLE_LEASE_MS, now + RETENTION_MS, input.generation, day, budget, now, now),
-    db.prepare(`INSERT INTO topic_article_budget (day, generations)
-      SELECT ?, 1 FROM topic_articles WHERE topic_id = ? AND revision = ? AND owner = ?
-      ON CONFLICT(day) DO UPDATE SET generations = generations + 1`).bind(day, input.topic.id, input.revision, owner),
-  ]);
+  const { claim, day, budget } = await claimArticle(env, input, owner, now, ARTICLE_LEASE_MS);
   if (!claim) {
     const current = await readArticleRow(db, input);
     if (current?.body || current?.lease_until > now || current?.retry_at > now) return articleResponse(request, input, current);
@@ -917,6 +913,56 @@ async function serveTopicArticle(request, url, env, context) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function claimArticle(env, input, owner, now, leaseMs) {
+  const db = env.TOPICS_DB;
+  const day = Math.floor(now / UTC_DAY_MS);
+  const configuredBudget = Number(env.TOPIC_ARTICLE_DAILY_BUDGET ?? ARTICLE_DAILY_BUDGET);
+  const budget = Number.isSafeInteger(configuredBudget) && configuredBudget >= 0 ? configuredBudget : ARTICLE_DAILY_BUDGET;
+  const [{ results: [claim] }] = await db.batch([
+    db.prepare(`INSERT INTO topic_articles (topic_id, revision, owner, lease_until, expires_at)
+      SELECT ?, ?, ?, ?, ? FROM topic_article_publication WHERE id = 1 AND generation = ?
+      AND COALESCE((SELECT generations FROM topic_article_budget WHERE day = ?), 0) < ?
+      ON CONFLICT(topic_id, revision) DO UPDATE SET owner = excluded.owner, lease_until = excluded.lease_until, expires_at = excluded.expires_at
+      WHERE topic_articles.lease_until <= ? AND topic_articles.retry_at <= ? AND (topic_articles.body IS NULL OR topic_articles.retry_at > 0)
+      RETURNING body, failures`)
+      .bind(input.topic.id, input.revision, owner, now + leaseMs, now + RETENTION_MS, input.generation, day, budget, now, now),
+    db.prepare(`INSERT INTO topic_article_budget (day, generations)
+      SELECT ?, 1 FROM topic_articles WHERE topic_id = ? AND revision = ? AND owner = ?
+      ON CONFLICT(day) DO UPDATE SET generations = generations + 1`).bind(day, input.topic.id, input.revision, owner),
+  ]);
+  return { claim, day, budget };
+}
+
+export async function pregenerateTopicArticles(env, now, { limit = SCHEDULED_ARTICLES_PER_RUN, budgetMs = SCHEDULED_ARTICLES_BUDGET_MS } = {}) {
+  const db = env.TOPICS_DB;
+  const stats = { written: 0, skipped: 0, unclaimed: 0 };
+  const deadline = Date.now() + budgetMs;
+  const { results } = await db.prepare(`SELECT t.id FROM topic_nodes AS t JOIN topic_nodes AS n ON n.parent_id = t.id
+    JOIN topic_story_parents AS p ON p.storyline_id = n.id WHERE t.level = 'theme' AND t.name IS NOT NULL
+    GROUP BY t.id ORDER BY COUNT(*) DESC, t.id`).all();
+  for (const { id } of results) {
+    if (stats.written >= limit || Date.now() >= deadline) break;
+    const input = await readArticleInput(db, id);
+    if (!input?.pages.length) continue;
+    const started = Date.now();
+    const row = await readArticleRow(db, input);
+    if (row && (row.lease_until > started || row.retry_at > started || (row.body && !row.retry_at))) {
+      stats.skipped++;
+      continue;
+    }
+    const owner = crypto.randomUUID();
+    const { claim } = await claimArticle(env, input, owner, started, SCHEDULED_ARTICLE_LEASE_MS);
+    if (!claim) {
+      stats.unclaimed++;
+      continue;
+    }
+    await generateArticle(new Request("https://topics.internal/api/topics/article"), env, id, input, owner, claim,
+      { synthesisBudgetMs: SCHEDULED_SYNTHESIS_MS }).catch(articleStorageError);
+    stats.written++;
+  }
+  return stats;
 }
 
 function articleStorageError(error) {

@@ -1058,7 +1058,7 @@ function acceptedDraft(draft, eligible, generatedAt, issue) {
   return { sections, timeline };
 }
 
-async function synthesize(topic, records, ai, generatedAt) {
+async function synthesize(topic, records, ai, generatedAt, budgetMs = SYNTHESIS_BUDGET_MS) {
   const ordered = [...records].sort((a, b) => Number(!!a.roundup) - Number(!!b.roundup) ||
     Number(b.parts.some((part) => PENDING_TRANSACTION.test(part))) - Number(a.parts.some((part) => PENDING_TRANSACTION.test(part))));
   const origins = [...new Set(ordered.map(({ origin }) => origin))];
@@ -1083,7 +1083,7 @@ async function synthesize(topic, records, ai, generatedAt) {
   let timer;
   try {
     let first;
-    const deadline = Date.now() + SYNTHESIS_BUDGET_MS;
+    const deadline = Date.now() + budgetMs;
     for (let attempt = 0; attempt < 2; attempt++) {
       const remaining = deadline - Date.now();
       if (attempt && remaining < SYNTHESIS_RETRY_MIN_MS) break;
@@ -1115,7 +1115,7 @@ async function synthesize(topic, records, ai, generatedAt) {
   finally { clearTimeout(timer); }
 }
 
-export async function buildTopicArticle(topic, pages, { ai, fetcher, now = Date.now(), onStatus, previous } = {}) {
+export async function buildTopicArticle(topic, pages, { ai, fetcher, now = Date.now(), onStatus, previous, synthesisBudgetMs } = {}) {
   const generatedAt = isoDate(now) || new Date().toISOString();
   const identity = { id: topic.id, label: plain(topic.label, 260) };
   const { sources: records, selected } = articleSelection(identity, pages);
@@ -1138,7 +1138,7 @@ export async function buildTopicArticle(topic, pages, { ai, fetcher, now = Date.
   let draft;
   if (eligible.length > 1 || (eligible.length === 1 && eligible[0].parts.join(" ").split(" ").length >= 42)) {
     if (ai?.run) {
-      const result = await synthesize(identity, eligible, ai, generatedAt);
+      const result = await synthesize(identity, eligible, ai, generatedAt, synthesisBudgetMs);
       draft = result.draft;
       if (status !== "unavailable") status = result.status;
     }
