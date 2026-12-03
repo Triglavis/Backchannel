@@ -5,7 +5,7 @@ import test from "node:test";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { carryThemeIds, centroid, completeJoin, TOPIC_FLOOR, TOPIC_JOIN, TOPIC_JUDGE_ATTEMPTS, TOPIC_JUDGE_INSTRUCTION, TOPIC_JUDGE_MODEL, TOPIC_SAME,
   topicClusters, topicJudgePrompt, topicVerdict, EVENT_NAME_ATTEMPTS, EVENT_NAME_INSTRUCTION, EVENT_NAME_MODEL, eventNamePrompt, modelEventName, encodeVector, eventName, HIERARCHY_NAME_ATTEMPTS, HIERARCHY_NAMES_PER_RUN, HIERARCHY_NAMING_BUDGET_MS,
-  HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
+  HIERARCHY_STORIES_PER_RUN, isReliable, linkClusters, nearestInterest, retiredTopicRedirects, topicRedirectStatements, updateHierarchy, usableHeadline, usableNodeName } from "../../topics/hierarchy.mjs";
 import { ATTACH_ATTEMPTS, ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, attachCandidates, attachStories, JUDGE_INSTRUCTION, JUDGE_MODEL, judgePrompt,
   judgeVerdict, SUMMARY_CHARS, SUMMARY_INSTRUCTION, summaryPrompt } from "../../topics/attach.mjs";
 import { FILING_ATTEMPTS, FILING_INSTRUCTION, fileEventInterests, filingPrompt, filingVerdict } from "../../topics/filing.mjs";
@@ -640,6 +640,24 @@ test("an absorbed event's verdicts are kept while it is a part and dropped once 
   assert.deepEqual(await judgments(db), []);
 });
 
+test("a retired topic points to the topic holding most of its events, counting an absorbed event as its survivor", () => {
+  const previous = new Map([["theme:old", ["storyline:a", "storyline:b", "storyline:c"]], ["theme:gone", ["storyline:d"]], ["storyline:a", ["x"]]]);
+  const themeOf = new Map([["storyline:a", "theme:new"], ["storyline:big", "theme:new"], ["storyline:c", "theme:other"]]);
+  const absorbedInto = new Map([["storyline:b", "storyline:big"]]);
+  const retired = new Set(["theme:old", "theme:gone", "storyline:b"]);
+  assert.deepEqual(retiredTopicRedirects({ retired, previous, themeOf, absorbedInto }), [{ from: "theme:old", to: "theme:new" }]);
+});
+
+test("topic redirects repoint older ones, and are dropped once their target is gone or their address is live again", async (t) => {
+  const db = await database(t);
+  const node = (id) => db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) VALUES (?, 'theme', NULL, 'us', 'T', '', 1, 1)").bind(id);
+  await db.batch([node("theme:new"), node("theme:back"),
+    db.prepare("INSERT INTO topic_node_redirects (from_id, to_id, created_at) VALUES ('theme:older', 'theme:old', 1), ('theme:back', 'theme:new', 1), ('theme:lost', 'theme:missing', 1)")]);
+  await db.batch(topicRedirectStatements(db, [{ from: "theme:old", to: "theme:new" }], 5));
+  const rows = (await db.prepare("SELECT from_id, to_id FROM topic_node_redirects ORDER BY from_id").all()).results;
+  assert.deepEqual(rows.map(({ from_id, to_id }) => [from_id, to_id]), [["theme:old", "theme:new"], ["theme:older", "theme:new"]]);
+});
+
 test("parts of a retired event are dropped", async (t) => {
   const db = await database(t);
   const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
@@ -1266,6 +1284,15 @@ function attachedFixture(attachments) {
   const parentOf = (id) => placement.stories.find(([story]) => story === id)[2];
   return { placement, at, parentOf };
 }
+
+test("the placement file lists old addresses whose topic or event it still places", () => {
+  const stories = [["R0", "one.example/a"], ["R1", "two.example/b"]].map(([id, key]) => ({ id: "story:" + id, label: "Memory makers raise prices " + id, pages: [{ key }] }));
+  const nodes = [{ id: "storyline:L", level: "storyline", parent_id: null, interest: "technology", name: "Memory makers raise prices again" }];
+  const parents = stories.map(({ id }) => ({ story_id: id, storyline_id: "storyline:L", interest: "technology" }));
+  const placement = JSON.parse(buildPlacement({ index: publish(stories), nodes, parents, generatedAt: NOW,
+    redirects: [{ from_id: "storyline:absorbed", to_id: "storyline:L" }, { from_id: "theme:gone", to_id: "theme:not-placed" }] }));
+  assert.deepEqual(placement.redirects, [["storyline:absorbed", "storyline:L"]]);
+});
 
 test("an attached story is placed under its event and makes it reliable", () => {
   const unattached = attachedFixture([]);

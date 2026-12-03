@@ -386,14 +386,15 @@ async function publishPlacement(db, index, now) {
     const { results } = await db.prepare("SELECT id, title FROM pages WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(batch)).all();
     for (const { id, title } of results) titles.set(keyOf.get(id), title);
   }
-  const [nodes, parents, attachments, filings] = await Promise.all([
+  const [nodes, parents, attachments, filings, redirects] = await Promise.all([
     db.prepare("SELECT id, level, parent_id, interest, name FROM topic_nodes").all(),
     db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all(),
     db.prepare("SELECT story_id, storyline_id, judged_at FROM topic_attachments WHERE verdict = 'yes'").all(),
     db.prepare("SELECT node_id, name, interest FROM topic_node_interests WHERE interest IS NOT NULL").all(),
+    db.prepare("SELECT from_id, to_id FROM topic_node_redirects UNION ALL SELECT part_id, event_id FROM topic_event_parts WHERE part_id <> event_id").all(),
   ]);
   const body = buildPlacement({ index, nodes: nodes.results, parents: parents.results, attachments: attachments.results, filings: filings.results,
-    titles, generatedAt: now });
+    titles, redirects: redirects.results, generatedAt: now });
   await db.prepare("INSERT INTO topic_placement (id, generated_at, body) VALUES (1, ?, ?) " +
     "ON CONFLICT(id) DO UPDATE SET generated_at = excluded.generated_at, body = excluded.body").bind(now, body).run();
 }
@@ -710,7 +711,13 @@ async function resolveArticleTopic(db, index, id) {
     return topic && { topic, index };
   }
   if (!index) return null;
-  const node = await db.prepare("SELECT id, name FROM topic_nodes WHERE id = ? AND name IS NOT NULL").bind(id).first();
+  const named = (key) => db.prepare("SELECT id, name FROM topic_nodes WHERE id = ? AND name IS NOT NULL").bind(key).first();
+  let node = await named(id);
+  if (!node) {
+    const target = await db.prepare("SELECT COALESCE((SELECT to_id FROM topic_node_redirects WHERE from_id = ?1), " +
+      "(SELECT event_id FROM topic_event_parts WHERE part_id = ?1 AND event_id <> ?1)) AS target").bind(id).first("target");
+    if (target) node = await named(target);
+  }
   if (!node) return null;
   const { results } = await db.prepare("SELECT story_id FROM topic_story_parents WHERE storyline_id = ?1 " +
     "OR storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1)").bind(node.id).all();

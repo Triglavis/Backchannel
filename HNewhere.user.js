@@ -46917,7 +46917,7 @@ ${readingListShareHTML()}
 			let topic = index?.topics.get(linkedTopic) || index?.topics.get(index.redirects?.get(linkedTopic));
 			if (!topic) {
 				const placement = await loadTopicPlacement();
-				const node = placement?.nodes[placement.nodeAt.get(linkedTopic)];
+				const node = placement?.nodes[placement.nodeAt.get(linkedTopic) ?? placement.nodeAt.get(placement.redirects.get(linkedTopic))];
 				if (node) topic = { id: node.id, kind: node.level, label: node.name };
 			}
 			if (topic && appState.topicArticleIntent === linkedTopic) {
@@ -51058,9 +51058,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const loose = placementShareFreeKey(entry[0]);
 			if (!looseStory.has(loose)) looseStory.set(loose, story);
 		}
+		const nodeAt = new Map(nodes.map(({ id }, index) => [id, index]));
+		const redirects = new Map((Array.isArray(data.redirects) ? data.redirects : []).filter((entry) => Array.isArray(entry) &&
+			isSharedTopicId(entry[0]) && isSharedTopicId(entry[1]) && !nodeAt.has(entry[0]) && nodeAt.has(entry[1])).map(([from, to]) => [from, to]));
 		return {
-			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages, pageStory, looseStory,
-			nodeAt: new Map(nodes.map(({ id }, index) => [id, index])), storyAt: new Map(stories.map(({ id }, index) => [id, index])),
+			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages, pageStory, looseStory, redirects,
+			nodeAt, storyAt: new Map(stories.map(({ id }, index) => [id, index])),
 		};
 	}
 
@@ -51255,7 +51258,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function topicPlacementTrail(placement, id) {
 		const story = placement?.storyAt.get(id);
-		const node = placement?.nodeAt.get(id);
+		const node = placement?.nodeAt.get(id) ?? placement?.nodeAt.get(placement.redirects?.get(id));
 		const entry = story !== undefined ? placement.stories[story] : node !== undefined ? placement.nodes[node] : null;
 		if (!entry) return [];
 		const trail = [];

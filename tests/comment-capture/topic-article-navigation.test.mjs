@@ -342,6 +342,23 @@ test("an event's Topic Article opens from its address with its placement name", 
 	assert.deepEqual(app.errors, []);
 });
 
+test("an old topic address opens the topic or event that now holds it", async (t) => {
+	const old = "storyline:old-harbor-week";
+	const app = await openReader({
+		responses: [
+			{ match: (url) => url === placementURL, json: { ...placementFixture(), redirects: [[old, harborWeek.id], ["theme:gone", "theme:not-placed"]] } },
+			{ match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() },
+		],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base + "?topic=" + encodeURIComponent(old));
+	await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	assert.deepEqual(traffic(app).map(({ url }) => new URL(url).searchParams.get("id")), [harborWeek.id]);
+	assert(await waitFor(() => new URL(page.url()).searchParams.get("topic") === harborWeek.id, 3000), page.url());
+	assert.deepEqual(app.errors, []);
+});
+
 test("the placement file is kept with its ETag and revalidated after three hours", async (t) => {
 	const route = { match: (url) => url === placementURL, json: placementFixture(), headers: 'content-type: application/json\r\netag: W/"placement-v1-1"' };
 	const app = await openReader({

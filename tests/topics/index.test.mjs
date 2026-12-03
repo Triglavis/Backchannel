@@ -2111,6 +2111,24 @@ test("timeline parts the judge calls one occurrence share one entry, dated by it
   ]);
 });
 
+test("an old topic address and an absorbed event's address open the article of the topic and event that hold them now", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  await db.batch([
+    db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) VALUES ('theme:bridge', 'theme', NULL, 'us', 'River bridge', '', 1, 1)"),
+    db.prepare("UPDATE topic_nodes SET parent_id = 'theme:bridge' WHERE id = 'storyline:bridge'"),
+    db.prepare("INSERT INTO topic_node_redirects (from_id, to_id, created_at) VALUES ('theme:old-bridge', 'theme:bridge', 1)"),
+    db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+      "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', 1, '[\"story:bridge-detour\"]')"),
+  ]);
+  for (const [address, expected] of [["theme:old-bridge", "theme:bridge"], ["storyline:old-detour", "storyline:bridge"]]) {
+    let response;
+    for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request("/api/topics/article?id=" + encodeURIComponent(address));
+    assert.equal(response.status, 200, address);
+    assert.equal((await response.json()).topic.id, expected, address);
+  }
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("theme:never-existed"))).status, 404);
+});
+
 test("the refresh writes a multi-event topic's article ahead of readers and leaves a current one alone", async (t) => {
   let calls = 0;
   const { request, db } = await storylineFixture(t, { run: (...args) => { calls++; return bridgeInference(...args); } });

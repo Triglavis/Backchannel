@@ -468,6 +468,31 @@ async function nameEvents(env, events, headlinesOf, sizeOf, now, { limit = EVENT
   return { names, stats };
 }
 
+export function retiredTopicRedirects({ retired, previous, themeOf, absorbedInto }) {
+  const redirects = [];
+  for (const id of retired) {
+    const counts = new Map();
+    for (const event of previous.get(id) || []) {
+      const theme = themeOf.get(absorbedInto.get(event) || event);
+      if (theme && theme !== id) counts.set(theme, (counts.get(theme) || 0) + 1);
+    }
+    const best = [...counts].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1))[0];
+    if (best) redirects.push({ from: id, to: best[0] });
+  }
+  return redirects;
+}
+
+export function topicRedirectStatements(db, redirects, now) {
+  return [
+    ...redirects.flatMap(({ from, to }) => [
+      db.prepare("UPDATE topic_node_redirects SET to_id = ?1 WHERE to_id = ?2").bind(to, from),
+      db.prepare("INSERT INTO topic_node_redirects (from_id, to_id, created_at) VALUES (?1, ?2, ?3) " +
+        "ON CONFLICT(from_id) DO UPDATE SET to_id = excluded.to_id, created_at = excluded.created_at").bind(from, to, now),
+    ]),
+    db.prepare("DELETE FROM topic_node_redirects WHERE to_id NOT IN (SELECT id FROM topic_nodes) OR from_id IN (SELECT id FROM topic_nodes)"),
+  ];
+}
+
 export async function updateHierarchy(env, index, now, naming = {}, judging = {}, eventNaming = {}) {
   const db = env.TOPICS_DB;
   const stats = { assigned: 0, created: 0, retired: 0, backlog: 0 };
@@ -630,6 +655,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     carried.push(carriedIds[index]);
   });
   stats.mergedEvents = 0;
+  const absorbedInto = new Map();
   const partWrites = [];
   const partMoves = [];
   for (const cluster of clusters) {
@@ -646,6 +672,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     }
     partOwners.add(target);
     for (const id of rest) {
+      absorbedInto.set(id, target);
       for (const story of members.get(id) || []) {
         rows.get(story).storyline = target;
         changed.add(story);
@@ -736,6 +763,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     statements.push(db.prepare("UPDATE topic_nodes SET name = (SELECT value->>'name' FROM json_each(?1) WHERE value->>'id' = topic_nodes.id) " +
       "WHERE id IN (SELECT value->>'id' FROM json_each(?1))").bind(JSON.stringify(batch)));
   }
+  statements.push(...topicRedirectStatements(db, retiredTopicRedirects({ retired, previous, themeOf, absorbedInto }), now));
   if (retired.size) {
     statements.push(db.prepare("DELETE FROM topic_pair_judgments WHERE " +
       "(left_id NOT IN (SELECT id FROM topic_nodes) AND left_id NOT IN (SELECT part_id FROM topic_event_parts)) OR " +

@@ -24,7 +24,7 @@ function storyTerms(label, keys, titles) {
   return [...counts].sort((left, right) => right[1] - left[1]).slice(0, PLACEMENT_TERMS_PER_STORY).map(([term]) => term).join(" ");
 }
 
-export function buildPlacement({ index, nodes = [], parents = [], attachments = [], filings = [], titles = new Map(), generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
+export function buildPlacement({ index, nodes = [], parents = [], attachments = [], filings = [], titles = new Map(), redirects = [], generatedAt, maxBytes = PLACEMENT_MAX_BYTES }) {
   const interests = INTERESTS.map(({ id }) => id);
   if (!index) return JSON.stringify({ version: 1, generatedAt: null, interests, nodes: [], stories: [], pages: [] });
   const filed = new Map(filings.filter(({ interest }) => interests.includes(interest)).map((row) => [row.node_id, row]));
@@ -118,6 +118,7 @@ export function buildPlacement({ index, nodes = [], parents = [], attachments = 
       }),
       stories: kept.map(({ id, label, parent, interest, reliable: alone, terms }) => [id, label, at(parent), interest, alone ? 1 : 0, terms]),
       pages,
+      redirects: redirects.filter(({ from_id, to_id }) => from_id !== to_id && position.has(to_id)).map(({ from_id, to_id }) => [from_id, to_id]),
     });
   };
   const fits = (body) => utf8.encode(body).byteLength <= maxBytes;
