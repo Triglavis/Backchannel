@@ -52634,7 +52634,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function appTopicPhotoMedia({ group, media }, selection) {
-		if (selection.isCurrent) return selection.isCurrent() && media.isConnected ? media : null;
+		if (selection.isCurrent) return selection.isCurrent() && (selection.detached || media.isConnected) ? media : null;
 		const state = appState;
 		if (state?.listTopicPhotos !== selection || state.view !== selection.view) return null;
 		const heading = state.listTopic === group.id && state.ui.shadow.querySelector("#app-list-topic > .app-topic-media");
@@ -52652,6 +52652,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		photos.set(id, image);
 		job.media = appTopicPicture(job.group, selection);
 		media.replaceWith(job.media);
+		selection.onPhoto?.(job.group, image);
 		return true;
 	}
 
@@ -53308,7 +53309,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		appState.ui.shadow.getElementById("app-topics-tab")?.focus({ preventScroll: true });
 	}
 
-	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set(), trail = null } = {}) {
+	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set(), trail = null, cover = null } = {}) {
 		const root = body.getRootNode();
 		if (!root.getElementById("app-topic-reader-style")) {
 			const style = appTopicArticleNode("style");
@@ -53357,7 +53358,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const lead = photos.filter((photo) => photo !== inset);
 		const art = article.artwork;
 		if (art && !failedPhotos.has(art.url) && !photos.some((photo) => photo.url === art.url)) lead.push({ url: art.url, alt: art.subject, credit: art.credit, href: art.source });
-		if (lead.length) narrative.append(appTopicArticleFigure(lead, false, failedPhotos));
+		if (cover?.url && !failedPhotos.has(cover.url)) {
+			lead.unshift({ url: cover.url, alt: cover.subject || article.topic.label, credit: cover.publisher || cover.credit || cover.subject, href: cover.source });
+		}
+		const covers = lead.filter((photo, index) => lead.findIndex((other) => other.url === photo.url) === index);
+		if (covers.length) narrative.append(appTopicArticleFigure(covers, false, failedPhotos));
 		const hasBrief = article.sections.length || article.changes?.length;
 		if (hasBrief) {
 			const meta = [pluralize(references.size, "source")];
@@ -54041,6 +54046,25 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return article.sources.some(({ url }) => previews.get(url) === null);
 	}
 
+	function appTopicArticleCover(reading, article) {
+		const group = reading.group.rows.length ? reading.group :
+			{ ...reading.group, rows: article.sources.map(({ url, title }) => ({ story: { url, title } })) };
+		if (!reading.cover) {
+			const selection = reading.cover = { view: "all", index: sharedTopicCache?.index, detached: true,
+				isCurrent: () => appState?.topicArticle === reading, onPhoto: () => showAppTopicArticle(reading), ...appTopicPhotos([group]) };
+			const listed = appState.listTopicPhotos?.photos.get(group.id);
+			if (listed && appTopicPhotoAvailable(listed, selection.used)) {
+				selection.photos.set(group.id, listed);
+				selection.used.add(appTopicPhotoKey(listed));
+			}
+		}
+		if (!reading.coverHydrated && group.rows.length) {
+			reading.coverHydrated = true;
+			hydrateAppTopicPhotos([{ group, media: appTopicPicture(group, reading.cover) }], reading.cover).catch(console.error);
+		}
+		return reading.cover.photos.get(group.id) || null;
+	}
+
 	function showAppTopicArticle(reading) {
 		if (appState.topicArticle !== reading || !reading.local) return;
 		const body = appState.ui.shadow.getElementById("app-article-body");
@@ -54053,8 +54077,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const trail = topicPlacementTrail(reading.placement, sharedTopicCache?.index?.redirects?.get(trailId) || trailId)
 			.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(article.topic.label));
 		const followed = new Set(appState.topicIds || []);
+		const cover = appTopicArticleCover(reading, article);
 		const signature = JSON.stringify([article, pending, reading.retry, coverage.ids, coverage.available,
-			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size, trail, [...followed]]);
+			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size, trail, [...followed], cover?.url]);
 		if (signature === reading.painted) {
 			if (reading.discussionPanel) syncAppTopicDiscussions(reading, reading.discussionPanel.scroller, article);
 			return;
@@ -54067,6 +54092,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			retry: reading.retry ? () => fetchAppTopicArticle(reading) : null,
 			onOpenDiscussion: (entry, anchor) => openAppTopicDiscussion(reading, entry, anchor),
 			trail: appTopicTrail(trail, { followed }),
+			cover,
 		});
 		const control = appTopicExtraControl(coverage, extra, reading);
 		if (control) {

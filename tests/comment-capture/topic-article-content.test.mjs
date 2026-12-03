@@ -389,7 +389,7 @@ test("a topic illustrates its reporting with attributed publisher photos and qui
 	await app.page.getByRole("dialog", { name: issue.sources[0].title }).waitFor();
 });
 
-test("a missing publisher photo falls back to attributed topic artwork without loading a hidden source photo", async (t) => {
+test("a topic's attributed artwork leads its Topic Article without loading a hidden source photo", async (t) => {
 	const broken = "https://pictures.example.org/broken.jpg", hiddenImage = "https://pictures.example.org/hidden.jpg";
 	const artwork = { url: "https://upload.wikimedia.org/wikipedia/commons/1/11/Station.jpg",
 		source: "https://commons.wikimedia.org/wiki/File:Station.jpg", credit: "Chris Track · CC BY 4.0", subject: "Station signals" };
@@ -405,13 +405,37 @@ test("a missing publisher photo falls back to attributed topic artwork without l
 	await app.page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
 	const figure = app.page.locator("#app-article-body article .app-topic-narrative figure");
 	await app.page.locator(".app-topic-source-title").first().waitFor();
-	assert(await waitFor(() => seen.includes(broken)), "the public publisher photo is tried");
 	const image = figure.getByRole("img", { name: artwork.subject });
 	await image.waitFor();
 	assert(await waitFor(() => image.evaluate((el) => el.complete && el.naturalWidth > 0)));
 	assert.equal(await figure.locator("figcaption a").getAttribute("href"), artwork.source);
 	assert.match(await figure.locator("figcaption").innerText(), /Chris Track · CC BY 4\.0/);
 	assert(!seen.includes(hiddenImage));
+});
+
+test("a Topic Article's cover is the photo its topic card picks, falling back to the article's own photos", async (t) => {
+	const cardPhoto = "https://pictures.example.org/card.jpg", articlePhoto = "https://pictures.example.org/platform.jpg";
+	const now = Date.now();
+	const app = await openReader({
+		values: { "HNewhere:looks": { "framed.example.com/post/260": { image: cardPhoto, at: now }, "plain.example.org/post": { image: cardPhoto, at: now } } },
+		responses: [{ match: (url) => url === articleURL, json: { ...issue, images: [{ url: articlePhoto, alt: "Signal crews at the station", sourceId: "s2" }] } }],
+	});
+	t.after(() => app.browser.close());
+	let cardWorks = true;
+	await app.context.route("https://pictures.example.org/**", (route) => route.request().url() === cardPhoto && !cardWorks
+		? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/webp", path: testPhoto }));
+	await app.page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+	const cover = app.page.locator("#app-article-body article .app-topic-narrative figure").first();
+	const picture = cover.locator("img");
+	assert(await waitFor(() => picture.evaluate((node) => node.src), 7000).then(() => waitFor(async () => (await picture.getAttribute("src")) === cardPhoto, 7000)),
+		"the cover is the card's photo: " + await picture.getAttribute("src").catch(() => ""));
+	assert(await waitFor(() => picture.evaluate((node) => node.complete && node.naturalWidth > 0)));
+	assert.equal(await cover.locator("figcaption a").getAttribute("href"), issue.sources[0].url);
+	cardWorks = false;
+	await app.page.reload();
+	const fallback = app.page.locator("#app-article-body article .app-topic-narrative figure").first().locator("img");
+	assert(await waitFor(async () => (await fallback.getAttribute("src").catch(() => "")) === articlePhoto, 7000), "a failed card photo falls back to the article's photo");
+	assert.deepEqual(app.errors, []);
 });
 
 test("uncaptioned alternatives replace a failed lead without repeating it in the brief", async (t) => {
