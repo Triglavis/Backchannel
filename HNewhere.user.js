@@ -29085,6 +29085,17 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			send({ mode: target ? "comment" : "note", key: target?.key,
 				...(typeof draft === "string" ? { text: draft } : draft), confirmQuote });
 		};
+		field.addEventListener("click", (event) => {
+			if (!event.isTrusted || !field.isContentEditable || root.activeElement === field) return;
+			field.focus();
+			const point = root.caretPositionFromPoint?.(event.clientX, event.clientY);
+			const range = point ? root.createRange() : root.caretRangeFromPoint?.(event.clientX, event.clientY);
+			if (point) range.setStart(point.offsetNode, point.offset);
+			if (!range || !field.contains(range.startContainer)) return;
+			range.collapse(true);
+			root.getSelection().removeAllRanges();
+			root.getSelection().addRange(range);
+		});
 		note.onclick = (event) => { if (event.isTrusted) submit(null); };
 		comment.onclick = (event) => {
 			if (!event.isTrusted || !field.isContentEditable) return;

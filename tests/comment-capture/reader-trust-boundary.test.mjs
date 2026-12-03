@@ -483,6 +483,23 @@ test("The docked Sidebar saves a note without sending the draft to the publisher
 	}
 });
 
+test("a click opens the Sidebar composer even when the browser leaves focus where it was", async (t) => {
+	const app = await launchApp({
+		topHosts: [new URL(article.url).hostname], sharedStore: true, hasTouch: true, isMobile: true, viewport: { width: 393, height: 852 },
+		settings: { autoOpenSidebar: true, sources: { hn: true }, notepad: true, updateCheck: false },
+	});
+	t.after(() => app.browser.close());
+	app.page.setDefaultTimeout(5000);
+	await app.page.goto(article.url);
+	const editor = await sidebarComposer(app.page);
+	const field = editor.locator('.composer-text[contenteditable="true"][data-placeholder*="comment"]');
+	await field.waitFor();
+	await editor.evaluate(() => document.addEventListener("mousedown", (event) => event.preventDefault(), true));
+	await field.click();
+	assert(await waitFor(() => field.evaluate((node) => document.activeElement === node), 3000), "the clicked field has focus");
+	assert(await waitFor(() => editor.locator(".composer-actions").isVisible(), 3000), "the compact composer opens");
+});
+
 for (const responsive of [true, false]) test(`the phone Sidebar composer starts compact on a ${responsive ? "responsive" : "desktop-width"} page`, async (t) => {
 	const fixture = articleFor(article.url);
 	const html = responsive
