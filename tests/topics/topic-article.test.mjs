@@ -1170,18 +1170,41 @@ test("the requested draft needs a paragraph in every section, a sentence in ever
   assert.equal(paragraph.sentences.items.properties.evidence.minItems, 1);
 });
 
-test("each drafting attempt gets its own time limit", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+async function timedGeneration(t, delays) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse(now) });
   const thin = draft();
   thin.sections[0].paragraphs[0].sentences.pop();
   let requests = 0;
-  const ai = { run: () => new Promise((resolve) => setTimeout(() => resolve({ response: ++requests === 1 ? thin : draft() }), 15_000)) };
-  const pending = generate({ fetcher, ai });
-  for (let second = 0; second < 40; second++) {
+  const ai = { run: () => {
+    const delay = delays[requests];
+    const response = ++requests === 1 ? thin : draft();
+    return new Promise((resolve) => setTimeout(() => resolve({ response }), delay));
+  } };
+  let settledAt = null;
+  const pending = generate({ fetcher, ai }).then((result) => { settledAt = elapsed; return result; });
+  let elapsed = 0;
+  for (; elapsed < 40_000 && settledAt === null; elapsed += 1000) {
     await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(1000);
   }
-  const { status } = await pending;
+  return { ...(await pending), requests, settledAt };
+}
+
+test("a correction that fits in the time left still runs", async (t) => {
+  const { status, requests } = await timedGeneration(t, [8_000, 9_000]);
   assert.equal(requests, 2);
   assert.equal(status, "synthesis");
+});
+
+test("both drafting attempts share one time limit that fits in the Worker's background time", async (t) => {
+  const { status, requests, settledAt } = await timedGeneration(t, [15_000, 15_000]);
+  assert.equal(requests, 2);
+  assert.equal(status, "unavailable");
+  assert.ok(settledAt <= 21_000, "settles by the shared limit, not after a second full attempt: " + settledAt);
+});
+
+test("no correction starts when too little time is left to finish it", async (t) => {
+  const { status, requests } = await timedGeneration(t, [17_000, 1_000]);
+  assert.equal(requests, 1);
+  assert.equal(status, "rejected");
 });

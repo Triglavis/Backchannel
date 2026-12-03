@@ -3,7 +3,8 @@ import { compatibleStoryTitles, relatedStoryTitles } from "./grouping.mjs";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 export const ARTICLE_PIPELINE_VERSION = MODEL + ":report-v5.5";
-const SYNTHESIS_ATTEMPT_MS = 20_000;
+const SYNTHESIS_BUDGET_MS = 20_000;
+const SYNTHESIS_RETRY_MIN_MS = 4_000;
 const INLINE_REFERENCE = /\s*[([](?:\s*(?:sourceIds?|sources?|passageIds?|passages?)?\s*:?\s*[sp]\d+\s*[,;]?)+\s*[)\]]/gi;
 const MODEL_DATE = /\s*\b(?:on|as of|from|since)?\s*\b\d{4}-\d{2}-\d{2}\b/gi;
 export const MAX_ARTICLE_SOURCES = 12;
@@ -1082,9 +1083,12 @@ async function synthesize(topic, records, ai, generatedAt) {
   let timer;
   try {
     let first;
+    const deadline = Date.now() + SYNTHESIS_BUDGET_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
+      const remaining = deadline - Date.now();
+      if (attempt && remaining < SYNTHESIS_RETRY_MIN_MS) break;
       clearTimeout(timer);
-      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Article synthesis timed out")), SYNTHESIS_ATTEMPT_MS); });
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Article synthesis timed out")), remaining); });
       const result = await Promise.race([ai.run(MODEL, options), timeout]);
       let raw = parseDraft(result?.response);
       if (first && Array.isArray(raw?.sections)) raw = { sections: [...first.sections, ...raw.sections],
