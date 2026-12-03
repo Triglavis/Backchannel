@@ -2069,6 +2069,25 @@ test("a storyline article draws on its stories", async (t) => {
   if (response.status === 200) assert.equal((await response.json()).topic.id, "storyline:bridge");
 });
 
+test("a storyline article's timeline lists the events merged into it, dated and cited", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  const closed = Date.parse("2026-11-20T09:00:00Z"), detour = Date.parse("2026-11-21T15:00:00Z");
+  await db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+    "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', ?2, '[\"story:bridge-detour\"]'), " +
+    "('storyline:bridge', 'storyline:bridge', 'Council approves the river bridge repairs', ?1, '[\"story:bridge-repairs\"]')").bind(closed, detour).run();
+  const path = "/api/topics/article?id=" + encodeURIComponent("storyline:bridge");
+  let response;
+  for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request(path);
+  assert.equal(response.status, 200);
+  const article = await response.json();
+  assert.deepEqual(article.timeline.map(({ date, kind, text }) => [date, kind, text]), [
+    [new Date(closed).toISOString(), "event", "Council approves the river bridge repairs"],
+    [new Date(detour).toISOString(), "event", "Buses take a detour around the bridge"],
+  ]);
+  const urlOf = new Map(article.sources.map(({ id, url }) => [id, url]));
+  assert.deepEqual(article.timeline.map(({ sourceIds }) => sourceIds.map((id) => urlOf.get(id))), [[bridgeSources[0].url], [bridgeSources[1].url]]);
+});
+
 test("an unnamed storyline has no article", async (t) => {
   const { request } = await storylineFixture(t, { name: null });
   assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"))).status, 404);

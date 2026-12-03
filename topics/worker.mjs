@@ -7,7 +7,7 @@ import { ARTICLE_PIPELINE_VERSION, MAX_ARTICLE_SOURCES, articleDiscussionKey, ar
 import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
-import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, unpackVector, updateHierarchy } from "./hierarchy.mjs";
+import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, indexStories, unpackVector, updateHierarchy } from "./hierarchy.mjs";
 import { attachStories } from "./attach.mjs";
 import { buildCommentGrades, gradeComments, publishCommentGrades } from "./comments.mjs";
 import { fileEventInterests } from "./filing.mjs";
@@ -804,6 +804,20 @@ function keepStoredReporting(body, candidate) {
   return true;
 }
 
+async function partsTimeline(db, topicId, sources) {
+  const { results } = await db.prepare("SELECT name, first_seen, stories FROM topic_event_parts WHERE event_id = ?1 " +
+    "OR event_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1) ORDER BY first_seen, part_id").bind(topicId).all();
+  if (results.length < 2) return null;
+  const pagesOf = indexStories(await readPublishedTopics(db));
+  const sourceOf = new Map(sources.map(({ id, url }) => [canonicalURL(url)?.key, id]).filter(([key]) => key));
+  const timeline = [];
+  for (const { name, first_seen, stories } of results) {
+    const sourceIds = [...new Set(JSON.parse(stories).flatMap((story) => pagesOf.get(story) || []).map((key) => sourceOf.get(key)).filter(Boolean))];
+    if (name && sourceIds.length) timeline.push({ date: new Date(first_seen).toISOString(), kind: "event", text: name, sourceIds });
+  }
+  return timeline.length >= 2 ? timeline : null;
+}
+
 async function generateArticle(request, env, id, input, owner, claim) {
   const db = env.TOPICS_DB;
   let body = claim.body;
@@ -820,6 +834,7 @@ async function generateArticle(request, env, id, input, owner, claim) {
       ai: env.AI, fetcher: fetch, now, previous: previous && JSON.parse(previous), onStatus: (value) => { status = value; },
     });
     for (const source of article.sources) source.discussions = [];
+    if (/^(?:storyline|theme):/.test(input.topic.id)) article.timeline = await partsTimeline(db, input.topic.id, article.sources) || article.timeline;
     const content = JSON.stringify(article);
     const hasParagraphs = article.sections.some(({ paragraphs }) => paragraphs.length);
     if (article.sources.length && (hasParagraphs || article.method === "coverage") && utf8.encode(content).byteLength <= ARTICLE_BYTES) {
