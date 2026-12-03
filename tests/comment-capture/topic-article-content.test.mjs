@@ -577,6 +577,32 @@ test("a Collection topic gets a cited excerpt directly from its bookmarks", asyn
 	assert(!requests.some(({ url }) => url.startsWith(catalogURL + "/article")));
 });
 
+test("a Topic Article's timeline shows each day's date once", async () => {
+	const day = (date, text, sourceId) => ({ date, kind: "event", text, sourceIds: [sourceId] });
+	const timeline = [day("2026-11-16T09:00:00Z", "Crews began testing the control room.", "s1"),
+		day("2026-11-16T15:00:00Z", "Drivers checked the west signal.", "s2"), day("2026-11-17", "Crews completed the evening tests.", "s2")];
+	const app = await openReader({ responses: [{ match: (url) => url === articleURL, json: { ...issue, timeline } }] });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(7000);
+		await page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+		const events = page.locator("#app-article-body article").getByRole("list", { name: "Timeline" }).getByRole("listitem");
+		await events.nth(2).waitFor();
+		const rows = await events.evaluateAll((items) => items.map((item) => {
+			const time = item.querySelector("time"), box = time.getBoundingClientRect();
+			return { date: time.dateTime.slice(0, 10), label: time.getAttribute("aria-label"), shown: box.width > 2 && box.height > 2,
+				left: item.querySelector(".app-topic-event").getBoundingClientRect().left };
+		}));
+		assert.deepEqual(rows.filter(({ shown }) => shown).map(({ date }) => date), ["2026-11-16", "2026-11-17"]);
+		assert.deepEqual(rows.map(({ date }) => date), ["2026-11-16", "2026-11-16", "2026-11-17"]);
+		assert(rows.every(({ label }) => /Nov/.test(label)), JSON.stringify(rows));
+		assert.equal(new Set(rows.map(({ left }) => Math.round(left))).size, 1, JSON.stringify(rows));
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
 test("two claims citing the same article open their respective supporting passages, including after a repaint", async () => {
 	const first = { text: "Drivers checked the west signal first.", sourceIds: ["s1"],
 		citations: [{ sourceId: "s1", excerpt: "Testing started at the west signal." }] };

@@ -41948,6 +41948,8 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-chronology time { padding-top:.15em; color:var(--topic-secondary); font:600 .75em/1.25 var(--topic-sans); font-variant-numeric:tabular-nums; }
 .app-topic-chronology time b { display:block; color:var(--reader-ink); font-size:1.85em; }
 .app-topic-chronology time span { display:block; font-weight:400; }
+.app-topic-chronology .app-topic-event { grid-column:2; }
+.app-topic-chronology time.app-topic-same-day { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .app-topic-event { position:relative; padding:0 0 1.3em 1.1em; border-inline-start:1px solid var(--reader-rule); }
 .app-topic-event::before {
 	content:"";
@@ -53064,11 +53066,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const list = appTopicArticleNode("ol", "app-topic-chronology");
 		list.setAttribute("role", "list");
 		list.setAttribute("aria-label", "Timeline");
+		let previousDay = "";
 		for (const event of events) {
 			const item = appTopicArticleNode("li");
 			const date = appTopicArticleNode("time");
 			date.dateTime = event.date;
 			const day = event.date.slice(0, 10);
+			if (day === previousDay) date.className = "app-topic-same-day";
+			previousDay = day;
 			const month = new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
 			date.setAttribute("aria-label", readerDateText(event.date));
 			date.append(month, appTopicArticleNode("b", "", String(Number(day.slice(-2)))), appTopicArticleNode("span", "", day.slice(0, 4)));
