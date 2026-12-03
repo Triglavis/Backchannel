@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchApp, waitFor } from "./harness.mjs";
+import { COMMENT_TEXT, launchApp, waitFor } from "./harness.mjs";
 
 const catalogURL = "https://topics.backchnnl.app/api/topics";
 const testPhoto = fileURLToPath(new URL("../../site/src/shot-reader.webp", import.meta.url));
@@ -575,6 +575,35 @@ test("a Collection topic gets a cited excerpt directly from its bookmarks", asyn
 	assert(requests.some(({ url, anonymous }) => url === bookmarks[0].url && anonymous));
 	assert(!requests.some(({ url }) => url === bookmarks[2].url));
 	assert(!requests.some(({ url }) => url.startsWith(catalogURL + "/article")));
+});
+
+test("quoted text in a Topic Article's discussion is styled the same way whatever form the quote takes", async (t) => {
+	const quotes = [
+		"&gt; There is strong reporting that sales teams told the distributor how to route chips.<p>But sure, that is not literally diverting them.",
+		"<i>&gt; and I never received a briefing about her from the government</i><p>You can drive a truck through this.",
+		"\u201cThe distributor did not divert chips, to the best of my knowledge.\u201d<p>What a statement.",
+	];
+	quotes.forEach((text, k) => COMMENT_TEXT.set(9410 * 100 + k, text));
+	t.after(() => quotes.forEach((_text, k) => COMMENT_TEXT.delete(9410 * 100 + k)));
+	const app = await openReader({ extraStories: [{ id: 9410, url: issue.sources[0].url, title: issue.sources[0].discussions[0].title, comments: 3 }] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(8000);
+	await page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+	const comments = page.getByRole("list", { name: "Comments across discussions" });
+	await comments.getByText(/You can drive a truck/).waitFor();
+	const styled = await comments.evaluate((list) => [...list.querySelectorAll(".app-topic-comment-body")].map((body) => {
+		const quote = body.querySelector("blockquote, p.comment-quote-promoted");
+		if (!quote) return { missing: body.textContent.slice(0, 60) };
+		const style = getComputedStyle(quote), mark = getComputedStyle(quote, "::before");
+		return { text: quote.textContent.trim().slice(0, 12), fontStyle: style.fontStyle, color: style.color, indent: style.paddingLeft, mark: mark.content };
+	}));
+	assert.equal(styled.length, 3, JSON.stringify(styled));
+	assert(styled.every(({ missing }) => !missing), JSON.stringify(styled));
+	assert(styled.every(({ text }) => !text.startsWith(">")), JSON.stringify(styled));
+	assert.equal(new Set(styled.map(({ fontStyle, color, indent, mark }) => [fontStyle, color, indent, mark].join("|"))).size, 1, JSON.stringify(styled));
+	assert.equal(styled[0].fontStyle, "italic", JSON.stringify(styled));
+	assert.deepEqual(app.errors, []);
 });
 
 test("a Topic Article's timeline shows each day's date once", async () => {

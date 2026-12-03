@@ -27895,7 +27895,9 @@ ${CHROME_CSS}
 }
 
 .text blockquote,
-.text p.comment-quote-promoted {
+.text p.comment-quote-promoted,
+.app-topic-comment-body blockquote,
+.app-topic-comment-body p.comment-quote-promoted {
 	position:relative;
 	margin:8px 0;
 	padding-left:15px;
@@ -27904,7 +27906,9 @@ ${CHROME_CSS}
 }
 
 .text blockquote::before,
-.text p.comment-quote-promoted::before {
+.text p.comment-quote-promoted::before,
+.app-topic-comment-body blockquote::before,
+.app-topic-comment-body p.comment-quote-promoted::before {
 	content:"❛";
 	position:absolute;
 	left:0;
@@ -27915,11 +27919,11 @@ ${CHROME_CSS}
 	line-height:1.35;
 }
 
-.text blockquote p:first-child {
+:is(.text, .app-topic-comment-body) blockquote p:first-child {
 	margin-top:0;
 }
 
-.text blockquote p:last-child {
+:is(.text, .app-topic-comment-body) blockquote p:last-child {
 	margin-bottom:0;
 }
 
@@ -36993,6 +36997,15 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		range.insertNode(wrapper);
 		activateCommentQuoteElement(wrapper, onActivate);
 		return wrapper;
+	}
+
+	function promoteQuotedParagraphs(root) {
+		for (const paragraph of root.querySelectorAll(":scope > p")) {
+			const text = paragraph.textContent.trim();
+			if (text.length > 2 && /^[\u201c\u201e\u00ab"]/.test(text) && /[\u201d\u201c\u00bb"][.!?]?$/.test(text) && !/[\u201d\u00bb"]./.test(text.slice(1, -2))) {
+				paragraph.classList.add("comment-quote-promoted");
+			}
+		}
 	}
 
 	function promoteWholeParagraphQuote(wrapper) {
@@ -55384,7 +55397,12 @@ ${frontPageChooserHTML()}
 		meta.insertAdjacentHTML("beforeend", commentBylineActionsHTML(comment, entry.discussion, { topic: true }));
 		const body = appTopicArticleNode("div", "app-topic-comment-body");
 		if (comment.bodyHTML.length > 2600) body.textContent = textExcerpt(comment.bodyHTML, 2600);
-		else body.innerHTML = sanitizeHTML(comment.bodyHTML, { images: false });
+		else {
+			body.innerHTML = sanitizeHTML(comment.bodyHTML, { images: false });
+			foldQuoteBlocks(body);
+			wrapLooseCommentText(body);
+			promoteQuotedParagraphs(body);
+		}
 		main.append(meta, body);
 		if (!inFeed && getSource(entry.discussion.source)?.capabilities.vote) {
 			item.classList.add("comment-layout");
