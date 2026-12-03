@@ -1747,11 +1747,21 @@ test("the Sidebar's Collection rows match its Front Pages rows", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
-	const measure = (row) => row.evaluate((node) => {
-		const title = node.querySelector(".browse-title-link");
-		const style = getComputedStyle(title);
-		return { size: style.fontSize, weight: style.fontWeight, color: style.color, decoration: style.textDecorationLine, padding: getComputedStyle(node).padding };
-	});
+	const measure = async (row) => {
+		let found = null;
+		await waitFor(async () => {
+			found = await row.evaluate((node) => {
+				const title = node.querySelector(".browse-title-link");
+				const style = getComputedStyle(title);
+				return { size: style.fontSize, weight: style.fontWeight, color: style.color, decoration: style.textDecorationLine, padding: getComputedStyle(node).padding,
+					state: { connected: node.isConnected, root: node.getRootNode().nodeName, display: getComputedStyle(node).display, rows: node.parentElement?.children.length } };
+			}).catch((error) => ({ error: String(error).slice(0, 160) }));
+			return Boolean(found?.size);
+		}, 5000);
+		assert(found?.size, "a drawn row to measure: " + JSON.stringify(found));
+		const { state, ...styles } = found;
+		return styles;
+	};
 	const front = await measure(sidebarList(page).locator(".browse-row.is-unread").first());
 	await page.locator("#browse-tab-collection").click();
 	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
@@ -1833,7 +1843,7 @@ test("the Sidebar's Collection frame lays out at its final size while it loads",
 });
 
 for (const engine of ["webkit", "chromium"]) {
-	test(`the Sidebar's Collection frame follows the Sidebar's zoom without overflowing in ${engine}`, async (t) => {
+	test(`the Sidebar's Collection frame follows the Sidebar's zoom without overflowing in ${engine}`, { skip: (process.env.ENGINE || engine) !== engine }, async (t) => {
 		const app = await openSidebarHome({ engine });
 		t.after(() => app.browser.close());
 		const { page } = app;

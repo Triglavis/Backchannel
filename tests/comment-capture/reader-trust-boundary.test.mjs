@@ -514,7 +514,13 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	const bar = app.page.locator("#sidebar-discussion-compose");
 	const compact = await bar.boundingBox();
 	await tap(field);
-	await actions.waitFor();
+	if (!await waitFor(() => actions.isVisible(), 5000)) {
+		assert.fail("a tap opens the compact composer: " + JSON.stringify(await editor.evaluate(() => {
+			const box = document.querySelector(".compose-field");
+			return { active: document.activeElement?.className, documentFocus: document.hasFocus(), focusWithin: box?.matches(":focus-within"),
+				phone: document.body.classList.contains("is-phone") };
+		})));
+	}
 	assert.equal(await scale(), originalScale);
 	assert.equal(await actions.locator(".compose-send-note").innerText(), "Note");
 	assert.equal(await actions.locator(".compose-send-comment").innerText(), "Comment");
@@ -921,7 +927,7 @@ test("The Sidebar composer opens from a toggle at the column's bottom right and 
 	}
 });
 for (const engine of ["webkit", "chromium"]) {
-	test(`The Sidebar composer frame lays out while closed and follows the Sidebar's zoom in ${engine}`, async () => {
+	test(`The Sidebar composer frame lays out while closed and follows the Sidebar's zoom in ${engine}`, { skip: (process.env.ENGINE || engine) !== engine }, async () => {
 		const app = await launchApp({
 			engine, topHosts: [new URL(article.url).hostname], sharedStore: true,
 			settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
