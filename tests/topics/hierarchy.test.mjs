@@ -811,6 +811,15 @@ test("a refresh places its published stories", async (t) => {
   assert.deepEqual([...(await parents(db)).keys()], index.topics.map(({ id }) => id));
 });
 
+test("a refresh judges timeline occurrences and reports them", async (t) => {
+  mockOneStory(t);
+  const logs = t.mock.method(console, "log", () => {});
+  const { refresh } = await refreshService(t, pageAI());
+  assert.equal((await refresh()).status, 200);
+  const line = logs.mock.calls.map(({ arguments: [message, body] }) => message === "Topics refresh" && JSON.parse(body)).find(Boolean);
+  assert.deepEqual(line.occurrences, { pairs: 0, judged: 0, same: 0, unanswered: 0 });
+});
+
 test("a hierarchy failure still publishes the index", async (t) => {
   mockOneStory(t);
   const warnings = t.mock.method(console, "warn", () => {});

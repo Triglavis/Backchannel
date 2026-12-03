@@ -2088,6 +2088,29 @@ test("a storyline article's timeline lists the events merged into it, dated and 
   assert.deepEqual(article.timeline.map(({ sourceIds }) => sourceIds.map((id) => urlOf.get(id))), [[bridgeSources[0].url], [bridgeSources[1].url]]);
 });
 
+test("timeline parts the judge calls one occurrence share one entry, dated by its first report and named by its largest part", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  const closed = Date.parse("2026-11-20T09:00:00Z"), approved = Date.parse("2026-11-20T18:00:00Z"), detour = Date.parse("2026-11-21T15:00:00Z");
+  await db.batch([
+    db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+      "('storyline:bridge', 'storyline:bridge', 'Council approves the river bridge repairs', ?2, '[\"story:bridge-repairs\"]'), " +
+      "('storyline:bridge', 'storyline:early', 'River bridge repairs voted through', ?1, '[\"story:bridge-repairs\"]'), " +
+      "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', ?3, '[\"story:bridge-detour\"]')").bind(closed, approved, detour),
+    db.prepare("INSERT INTO topic_occurrence_judgments (left_id, right_id, verdict, attempts, judged_at) VALUES " +
+      "('storyline:bridge', 'storyline:early', 'same', 1, 1), ('storyline:early', 'storyline:bridge', 'same', 1, 1), " +
+      "('storyline:bridge', 'storyline:old-detour', 'different', 1, 1), ('storyline:old-detour', 'storyline:bridge', 'different', 1, 1)"),
+  ]);
+  const path = "/api/topics/article?id=" + encodeURIComponent("storyline:bridge");
+  let response;
+  for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request(path);
+  assert.equal(response.status, 200);
+  const article = await response.json();
+  assert.deepEqual(article.timeline.map(({ date, text }) => [date, text]), [
+    [new Date(closed).toISOString(), "River bridge repairs voted through"],
+    [new Date(detour).toISOString(), "Buses take a detour around the bridge"],
+  ]);
+});
+
 test("the refresh writes a multi-event topic's article ahead of readers and leaves a current one alone", async (t) => {
   let calls = 0;
   const { request, db } = await storylineFixture(t, { run: (...args) => { calls++; return bridgeInference(...args); } });

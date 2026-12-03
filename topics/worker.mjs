@@ -11,6 +11,7 @@ import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, indexStor
 import { attachStories } from "./attach.mjs";
 import { buildCommentGrades, gradeComments, publishCommentGrades } from "./comments.mjs";
 import { fileEventInterests } from "./filing.mjs";
+import { judgeOccurrences, occurrenceGroups } from "./occurrences.mjs";
 import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
@@ -347,6 +348,12 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Comment grade file unavailable", error.message);
     }
+    let occurrences = null;
+    try {
+      occurrences = await judgeOccurrences(env, published, now);
+    } catch (error) {
+      console.warn("Occurrence judging unavailable", error.message);
+    }
     let articles = null;
     try {
       articles = await pregenerateTopicArticles(env, now);
@@ -362,7 +369,7 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments, articles }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments, occurrences, articles }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
@@ -815,15 +822,24 @@ function keepStoredReporting(body, candidate) {
 }
 
 async function partsTimeline(db, topicId, sources) {
-  const { results } = await db.prepare("SELECT name, first_seen, stories FROM topic_event_parts WHERE event_id = ?1 " +
+  const { results } = await db.prepare("SELECT part_id, name, first_seen, stories FROM topic_event_parts WHERE event_id = ?1 " +
     "OR event_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1) ORDER BY first_seen, part_id").bind(topicId).all();
   if (results.length < 2) return null;
+  const { results: judged } = await db.prepare("SELECT left_id, right_id, verdict FROM topic_occurrence_judgments " +
+    "WHERE left_id IN (SELECT value FROM json_each(?1)) AND right_id IN (SELECT value FROM json_each(?1))")
+    .bind(JSON.stringify(results.map(({ part_id }) => part_id))).all();
+  const verdicts = new Map(judged.map(({ left_id, right_id, verdict }) => [left_id + " " + right_id, verdict]));
+  const parts = new Map(results.map((row) => [row.part_id, { ...row, stories: JSON.parse(row.stories) }]));
+  const groups = occurrenceGroups([...parts.values()].map(({ part_id, first_seen, stories }) => ({ id: part_id, first: first_seen, size: stories.length })),
+    (left, right) => verdicts.get(left + " " + right) || null);
   const pagesOf = indexStories(await readPublishedTopics(db));
   const sourceOf = new Map(sources.map(({ id, url }) => [canonicalURL(url)?.key, id]).filter(([key]) => key));
   const timeline = [];
-  for (const { name, first_seen, stories } of results) {
-    const sourceIds = [...new Set(JSON.parse(stories).flatMap((story) => pagesOf.get(story) || []).map((key) => sourceOf.get(key)).filter(Boolean))];
-    if (name && sourceIds.length) timeline.push({ date: new Date(first_seen).toISOString(), kind: "event", text: name, sourceIds });
+  for (const group of groups) {
+    const members = group.map((id) => parts.get(id));
+    const named = members.filter(({ name }) => name).toSorted((a, b) => b.stories.length - a.stories.length || a.first_seen - b.first_seen)[0];
+    const sourceIds = [...new Set(members.flatMap(({ stories }) => stories).flatMap((story) => pagesOf.get(story) || []).map((key) => sourceOf.get(key)).filter(Boolean))];
+    if (named && sourceIds.length) timeline.push({ date: new Date(members[0].first_seen).toISOString(), kind: "event", text: named.name, sourceIds });
   }
   return timeline.length >= 2 ? timeline : null;
 }
