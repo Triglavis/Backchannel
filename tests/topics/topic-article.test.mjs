@@ -1214,3 +1214,57 @@ test("a longer time limit lets a scheduled writer finish its correction", async 
   assert.equal(requests, 2);
   assert.equal(status, "synthesis");
 });
+
+const corrosion = "Harbor engineers closed the footbridge on Tuesday after an inspection found corrosion spreading through the steel supports beneath the eastern deck of the crossing.";
+const crossings = "The ferry operator added three evening crossings while the footbridge stays closed.";
+const tickets = "Commuters can ride the ferry free with a footbridge season ticket until repairs finish.";
+const twoPublishers = async (url) => html("<title>Harbor footbridge closure</title><article>" +
+  (url === bridge.url ? [corrosion] : [crossings, tickets]).map((part) => "<p>" + part + "</p>").join("") + "</article>");
+const cited = (text, sourceId, passage) => ({ text, evidence: [{ sourceId, passage }] });
+const closure = (bridgeSentence, ferrySentence) => ({ sections: [
+  { heading: "The closure", paragraphs: [{ sentences: [bridgeSentence] }] },
+  { heading: "Getting across", paragraphs: [{ sentences: [ferrySentence] }] },
+], events: [] });
+
+test("a passage range or list in one citation reads each passage as its own evidence", async () => {
+  const bridgeSentence = cited("Engineers shut the harbor footbridge after finding corrosion in the steel supports of the eastern deck.", "s1", "p1");
+  const ferryText = "The ferry added three evening crossings, and footbridge season tickets ride free until repairs finish.";
+  for (const passage of ["p1-p2", "p1, p2", "p1 and p2"]) {
+    const response = closure(bridgeSentence, cited(ferryText, "s2", passage));
+    const { article, status } = await generate({ fetcher: twoPublishers, ai: { run: async () => ({ response: structuredClone(response) }) } });
+    assert.equal(status, "synthesis", passage);
+    assert.deepEqual(article.sections.map(({ paragraphs }) => paragraphs[0].sourceIds), [["s1"], ["s2"]]);
+  }
+  const tooWide = closure(bridgeSentence, cited(ferryText, "s2", "p1-p4"));
+  assert.equal((await generate({ fetcher: twoPublishers, ai: { run: async () => ({ response: structuredClone(tooWide) }) } })).status, "rejected");
+});
+
+function copyingWriter(rewrite) {
+  const requests = [];
+  const ai = { run: async (model, options) => {
+    requests.push(options);
+    if (/repeats its cited passage word for word/.test(options.messages[0].content)) return { response: { sentences: [{ text: rewrite }] } };
+    return { response: closure(cited(corrosion, "s1", "p1"), cited("The ferry operator is running three more evening crossings during the closure.", "s2", "p1")) };
+  } };
+  return { ai, requests };
+}
+
+test("a sentence that copies its passage word for word is rewritten and kept", async () => {
+  const rewrite = "An inspection found corrosion in the eastern deck's steel supports, and engineers closed the footbridge on Tuesday.";
+  const { ai, requests } = copyingWriter(rewrite);
+  const { article, status } = await generate({ fetcher: twoPublishers, ai });
+  assert.equal(status, "synthesis");
+  assert.equal(requests.length, 2);
+  assert.equal(article.sections[0].paragraphs[0].text, rewrite);
+  assert.deepEqual(article.sections[0].paragraphs[0].sourceIds, ["s1"]);
+  const asked = JSON.parse(requests[1].messages[1].content);
+  assert.deepEqual(asked, { sentences: [{ text: corrosion, passages: [corrosion] }] });
+});
+
+test("a rewritten sentence must still be supported by its passage", async () => {
+  const { ai, requests } = copyingWriter("Engineers closed the footbridge for 40 days after finding corrosion in the eastern deck's steel supports.");
+  const { article, status } = await generate({ fetcher: twoPublishers, ai });
+  assert.equal(status, "rejected");
+  assert.ok(requests.some((options) => /word for word/.test(options.messages[0].content)));
+  assert.doesNotMatch(JSON.stringify(article.sections), /40 days/);
+});
