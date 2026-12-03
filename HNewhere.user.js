@@ -41890,9 +41890,9 @@ ${BOOKMARK_DIALOG_CSS}
 .app-topic-article .bc-reader-byline { margin:.55em 0 0; }
 .app-topic-trail { display:flex; flex-wrap:nowrap; align-items:center; gap:0 2px; min-width:0; margin:0 0 .45em; overflow:hidden; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); white-space:nowrap; }
 .app-topic-crumb, .app-topic-crumb-more { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
-.app-topic-trail > .app-topic-crumb { flex:0 1000 auto; min-width:1.5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-topic-trail > .app-topic-crumb { flex:0 1000000 auto; min-width:1.5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .app-topic-trail > .app-topic-crumb:first-child { flex-shrink:1; }
-.app-topic-trail > .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100; }
+.app-topic-trail > .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100000; }
 .app-topic-trail > :is(.app-topic-crumb-sep, .app-topic-crumb-more) { flex:none; }
 button:is(.app-topic-crumb, .app-topic-crumb-more):is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
 span.app-topic-crumb { cursor:default; }

@@ -1633,13 +1633,19 @@ test("a Topic Article's trail stays on one line in Reader", async (t) => {
 	await topicTrail(page).waitFor();
 	const fit = await topicTrail(page).evaluate((nav) => {
 		const crumbs = [...nav.querySelectorAll(":scope > .app-topic-crumb")];
+		const clipped = (crumb) => {
+			const text = document.createRange();
+			text.selectNodeContents(crumb);
+			const style = getComputedStyle(crumb);
+			return text.getBoundingClientRect().width - (crumb.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+		};
 		return { height: nav.getBoundingClientRect().height, line: crumbs[0].getBoundingClientRect().height, overflow: nav.scrollWidth - nav.clientWidth,
-			first: crumbs[0].scrollWidth - crumbs[0].clientWidth, last: crumbs.at(-1).scrollWidth - crumbs.at(-1).clientWidth };
+			first: clipped(crumbs[0]), last: clipped(crumbs.at(-1)) };
 	});
 	assert(fit.height <= fit.line + 1, JSON.stringify(fit));
 	assert(fit.overflow <= 1, JSON.stringify(fit));
-	assert.equal(fit.first, 0, JSON.stringify(fit));
-	assert(fit.last > 0, JSON.stringify(fit));
+	assert(fit.first < 1 / 64, "the first crumb keeps its whole label: " + JSON.stringify(fit));
+	assert(fit.last > 1, JSON.stringify(fit));
 	assert.deepEqual(app.errors, []);
 });
 
