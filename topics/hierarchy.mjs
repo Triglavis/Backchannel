@@ -142,6 +142,21 @@ export function topicClusters(items, sameStory = () => false) {
   }
   const members = sorted.map((_item, index) => [index]);
   const active = new Set(members.keys());
+  const join = (left, right) => {
+    members[left] = [...members[left], ...members[right]];
+    active.delete(right);
+    for (const other of active) {
+      if (other === left) continue;
+      sums[left * count + other] = sums[other * count + left] = sums[left * count + other] + sums[right * count + other];
+      links[left * count + other] = links[other * count + left] = links[left * count + other] + links[right * count + other];
+    }
+  };
+  const heads = new Map();
+  sorted.forEach((item, index) => {
+    const group = item.group ?? item.id;
+    if (heads.has(group)) join(heads.get(group), index);
+    else heads.set(group, index);
+  });
   for (;;) {
     let best = null;
     for (const left of active) for (const right of active) {
@@ -153,16 +168,9 @@ export function topicClusters(items, sameStory = () => false) {
       if (mean >= TOPIC_JOIN && (!best || mean > best.mean)) best = { left, right, mean };
     }
     if (!best) break;
-    const { left, right } = best;
-    members[left] = [...members[left], ...members[right]];
-    active.delete(right);
-    for (const other of active) {
-      if (other === left) continue;
-      sums[left * count + other] = sums[other * count + left] = sums[left * count + other] + sums[right * count + other];
-      links[left * count + other] = links[other * count + left] = links[left * count + other] + links[right * count + other];
-    }
+    join(best.left, best.right);
   }
-  return [...active].map((index) => members[index].toSorted((a, b) => a - b).map((position) => sorted[position].id))
+  return [...active].map((index) => [...new Set(members[index].map((position) => sorted[position].group ?? sorted[position].id))].sort())
     .sort((left, right) => (left[0] < right[0] ? -1 : 1));
 }
 
@@ -368,6 +376,7 @@ async function judgeTopicPairs(env, events, headlinesOf, now, { limit = TOPIC_JU
   const asks = [];
   for (let left = 0; left < events.length; left++) {
     for (let right = left + 1; right < events.length; right++) {
+      if (events[left].group && events[left].group === events[right].group) continue;
       const score = cosine(events[left].centroid, events[right].centroid);
       if (score < TOPIC_FLOOR || score >= TOPIC_SAME) continue;
       stats.pairs++;
@@ -471,7 +480,12 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, name, centroid, created_at FROM topic_nodes").all()).results
     .map((node) => [node.id, { id: node.id, level: node.level, parent: node.parent_id, interest: node.interest, name: node.name,
       centroid: unpackVector(node.centroid), createdAt: node.created_at }]));
-  const partOwners = new Set((await db.prepare("SELECT DISTINCT event_id FROM topic_event_parts").all()).results.map(({ event_id }) => event_id));
+  const savedParts = new Map();
+  for (const row of (await db.prepare("SELECT event_id, part_id, stories FROM topic_event_parts ORDER BY first_seen, part_id").all()).results) {
+    if (!savedParts.has(row.event_id)) savedParts.set(row.event_id, []);
+    savedParts.get(row.event_id).push({ part: row.part_id, stories: JSON.parse(row.stories) });
+  }
+  const partOwners = new Set(savedParts.keys());
   const removed = new Set();
   const renamed = [];
   const changed = new Set();
@@ -570,11 +584,31 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     .map((story) => ({ story, score: cosine(rows.get(story).centroid, nodes.get(id).centroid) }))
     .sort((left, right) => right.score - left.score || (left.story < right.story ? -1 : 1))
     .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
-  const judged = await judgeTopicPairs(env, storylines, (id) => rankedHeadlines(id).slice(0, TOPIC_JUDGE_HEADLINES), now, judging);
+  const units = storylines.flatMap(({ id }) => {
+    const own = members.get(id) || [];
+    const present = new Set(own);
+    const claimed = new Set();
+    const pieces = [];
+    for (const { part, stories: saved } of savedParts.get(id) || []) {
+      if (part === id) continue;
+      const list = saved.filter((story) => present.has(story) && !claimed.has(story));
+      list.forEach((story) => claimed.add(story));
+      if (list.length) pieces.push({ id: part, stories: list });
+    }
+    const rest = own.filter((story) => !claimed.has(story));
+    if (rest.length || !pieces.length) pieces.push({ id, stories: rest.length ? rest : own });
+    return pieces.map((piece) => ({ ...piece, group: id, centroid: centroid(piece.stories.map((story) => rows.get(story).centroid)) }));
+  });
+  const unitOf = new Map(units.map((unit) => [unit.id, unit]));
+  const unitHeadlines = (id) => unitOf.get(id).stories
+    .map((story) => ({ story, score: cosine(rows.get(story).centroid, unitOf.get(id).centroid) }))
+    .sort((left, right) => right.score - left.score || (left.story < right.story ? -1 : 1))
+    .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
+  const judged = await judgeTopicPairs(env, units, (id) => unitHeadlines(id).slice(0, TOPIC_JUDGE_HEADLINES), now, judging);
   stats.topicJudge = judged.stats;
   const size = (id) => (members.get(id) || []).length;
   const largest = (cluster) => cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1))[0];
-  const grouped = topicClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), judged.sameStory)
+  const grouped = topicClusters(units.map(({ id, group, centroid: center }) => ({ id, group, vector: center })), judged.sameStory)
     .filter((cluster) => cluster.length > 1 || nodes.get(cluster[0]).parent);
   const taken = new Set();
   const carriedIds = grouped.map((cluster) => {
@@ -688,8 +722,6 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   if (retired.size) {
     statements.push(db.prepare("DELETE FROM topic_event_parts WHERE event_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
     statements.push(db.prepare("DELETE FROM topic_nodes WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
-    statements.push(db.prepare("DELETE FROM topic_pair_judgments WHERE left_id IN (SELECT value FROM json_each(?1)) OR right_id IN (SELECT value FROM json_each(?1))")
-      .bind(JSON.stringify([...retired])));
     statements.push(db.prepare("DELETE FROM topic_event_names WHERE node_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
   }
   const nodeWrites = [...nodes.values()].filter(({ changed: dirty }) => dirty).map(({ id, level, parent, interest, centroid: center }) =>
@@ -703,6 +735,11 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   for (const batch of batches(renames, ROW_BATCH)) {
     statements.push(db.prepare("UPDATE topic_nodes SET name = (SELECT value->>'name' FROM json_each(?1) WHERE value->>'id' = topic_nodes.id) " +
       "WHERE id IN (SELECT value->>'id' FROM json_each(?1))").bind(JSON.stringify(batch)));
+  }
+  if (retired.size) {
+    statements.push(db.prepare("DELETE FROM topic_pair_judgments WHERE " +
+      "(left_id NOT IN (SELECT id FROM topic_nodes) AND left_id NOT IN (SELECT part_id FROM topic_event_parts)) OR " +
+      "(right_id NOT IN (SELECT id FROM topic_nodes) AND right_id NOT IN (SELECT part_id FROM topic_event_parts))"));
   }
   if (statements.length) await db.batch(statements);
   stats.created = [...nodes.values()].filter(({ created }) => created).length;

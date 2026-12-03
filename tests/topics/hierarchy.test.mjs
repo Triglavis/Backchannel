@@ -290,7 +290,7 @@ test("events the judge calls one developing story share a topic, asked once in e
   assert.match(first, /^<event_a>\n- (Huang tells lawmakers|White House downplays)/);
   assert.equal(second.split("\n</event_a>\n")[0].replace("<event_a>\n", ""), first.split("\n</event_a>\n")[1].replace("<event_b>\n", "").replace("\n</event_b>", ""));
   assert.deepEqual([ai.asked[0].model, ai.asked[0].max_tokens, ai.asked[0].temperature], [TOPIC_JUDGE_MODEL, 800, 0]);
-  assert.deepEqual(await judgments(db), [], "the absorbed event's verdicts go with it");
+  assert.deepEqual((await judgments(db)).map(({ verdict }) => verdict), ["same", "same"], "the absorbed event's verdicts stay with its part");
   await updateHierarchy(env, publish([...hearing, ...response]), NOW + 1);
   assert.equal(ai.asked.length, 2);
 });
@@ -595,6 +595,51 @@ test("parts move with their event when a larger event absorbs it", async (t) => 
   for (const group of [first, second, larger]) assert.equal(saved.filter(({ stories }) => group.every(({ id }) => stories.includes(id))).length, 1);
 });
 
+test("a topic is compared with another event by the events merged into it, not by their blended center", async (t) => {
+  const db = await database(t);
+  const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
+  const response = named("NR", 45, "White House downplays Huang affair risk");
+  const crypto = named("NQ", 70, "Anthropic says AI could crack internet encryption");
+  await embed(db, [...hearing, ...response, ...crypto]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW);
+  const event = await storylineOf(db, hearing);
+  assert.equal(await storylineOf(db, response), event);
+  await updateHierarchy(env, publish([...hearing, ...response, ...crypto]), NOW + 1);
+  assert.notEqual(await storylineOf(db, crypto), event);
+  assert.equal(await themeOf(db, crypto), null);
+  assert.equal((await parts(db)).length, 2);
+});
+
+test("two parts of one event are never judged against each other", async (t) => {
+  const db = await database(t);
+  const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  await embed(db, [...hearing, ...response]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW);
+  await db.prepare("DELETE FROM topic_pair_judgments").run();
+  env.AI = topicAI("same");
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW + 1);
+  assert.equal(env.AI.asked.length, 0);
+});
+
+test("an absorbed event's verdicts are kept while it is a part and dropped once its event is gone", async (t) => {
+  const db = await database(t);
+  const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  const other = named("NO", 90, "Harbor council restores the seawall after storms");
+  await embed(db, [...hearing, ...response, ...other]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  await updateHierarchy(env, publish([...hearing, ...response, ...other]), NOW);
+  const event = await storylineOf(db, hearing);
+  const kept = await judgments(db);
+  assert.equal(kept.length, 2);
+  assert.ok(kept.every(({ left_id, right_id }) => [left_id, right_id].includes(event)));
+  await updateHierarchy(env, publish(other), NOW + 1);
+  assert.deepEqual(await judgments(db), []);
+});
+
 test("parts of a retired event are dropped", async (t) => {
   const db = await database(t);
   const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
@@ -613,8 +658,8 @@ test("a merged topic keeps its id when two new events join it in one refresh", a
   const pair = (id, extra, label) => [1, 2].map((n) => story(id + n, 0, { extra, label: label + " " + n }));
   const hearing = [...pair("NH", {}, "Huang tells lawmakers he did not know about the spy"), story("NH3", 0, { label: "Huang testifies about the spy affair" })];
   const response = pair("NR", { 2: 0.84 }, "White House downplays Huang affair risk");
-  const later = pair("NL", { 1: 0.84 }, "Commerce secretary to testify on the Huang affair");
-  const another = pair("NK", { 3: 0.84 }, "Senators question Nvidia board over Huang's return");
+  const later = pair("NL", { 1: 0.7, 2: 0.35 }, "Commerce secretary to testify on the Huang affair");
+  const another = pair("NK", { 3: 0.7, 2: 0.35 }, "Senators question Nvidia board over Huang's return");
   await embed(db, [...hearing, ...response, ...later, ...another]);
   const env = { TOPICS_DB: db, AI: topicAI("same") };
   await updateHierarchy(env, publish([...hearing, ...response]), NOW);
