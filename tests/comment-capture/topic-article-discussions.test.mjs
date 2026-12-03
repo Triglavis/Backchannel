@@ -1830,7 +1830,7 @@ test("a read-only source offers a note-only message bar and saves directly to it
 	await aside.getByText("No comments yet.", { exact: true }).waitFor();
 	const draft = aside.getByRole("textbox", { name: /Keep a note/ });
 	await openComposer(page);
-	assert(await draft.isVisible(), "a note can be written in the mixed feed once its composer opens");
+	assert(await waitFor(() => draft.isVisible(), 3000), "a note can be written in the mixed feed once its composer opens");
 	await fillComposer(draft, "An observation from the port community");
 	assert.equal(await aside.getByRole("button", { name: "Add a comment", exact: true }).isVisible(), false);
 	await aside.getByRole("button", { name: "Keep a note" }).click();

@@ -2053,6 +2053,7 @@ test("a direct topic link opens its group in the current view", async () => {
 		assert.equal(await page.locator("#app-list-topic").isVisible(), false);
 		await page.locator("#app-article-body .app-topic-article").getByRole("heading", { name: coverageTopic.label, exact: true }).waitFor();
 		await loadHiddenLinks(page).waitFor();
+		assert(await waitFor(() => app.requests.some(({ url }) => url === topicArticleURL(coverageTopic.id)), 5000), "the published article is requested");
 		expectTopicRequests(app, [catalogURL, topicArticleURL(coverageTopic.id)]);
 		assert.deepEqual(app.errors, []);
 	} finally {
