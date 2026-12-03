@@ -468,9 +468,10 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   const redirects = index.redirects || {};
   const rows = new Map((await db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all()).results
     .map((row) => [row.story_id, { stored: row.story_id, storyline: row.storyline_id, interest: row.interest, centroid: null }]));
-  const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, name, centroid FROM topic_nodes").all()).results
+  const nodes = new Map((await db.prepare("SELECT id, level, parent_id, interest, name, centroid, created_at FROM topic_nodes").all()).results
     .map((node) => [node.id, { id: node.id, level: node.level, parent: node.parent_id, interest: node.interest, name: node.name,
-      centroid: unpackVector(node.centroid) }]));
+      centroid: unpackVector(node.centroid), createdAt: node.created_at }]));
+  const partOwners = new Set((await db.prepare("SELECT DISTINCT event_id FROM topic_event_parts").all()).results.map(({ event_id }) => event_id));
   const removed = new Set();
   const renamed = [];
   const changed = new Set();
@@ -583,10 +584,20 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   });
   stats.mergedEvents = 0;
   const size = (id) => (members.get(id) || []).length;
+  const partWrites = [];
+  const partMoves = [];
   for (const cluster of clusters) {
     if (cluster.length < 2) continue;
     const [target, ...rest] = cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1));
     const stories = cluster.flatMap((id) => members.get(id) || []);
+    const savePart = (id) => partWrites.push({ event: target, part: id, name: nodes.get(id).name || eventName(rankedHeadlines(id)),
+      first: nodes.get(id).createdAt ?? now, stories: members.get(id) || [] });
+    if (!partOwners.has(target)) savePart(target);
+    for (const id of rest) {
+      if (partOwners.has(id)) partMoves.push({ from: id, to: target });
+      else savePart(id);
+    }
+    partOwners.add(target);
     for (const id of rest) {
       for (const story of members.get(id) || []) {
         rows.get(story).storyline = target;
@@ -655,7 +666,14 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
       "ON CONFLICT(story_id) DO UPDATE SET storyline_id = excluded.storyline_id, interest = excluded.interest, " +
       "centroid = excluded.centroid, updated_at = excluded.updated_at").bind(now, JSON.stringify(batch)));
   }
+  for (const batch of batches(partWrites, ROW_BATCH)) {
+    statements.push(db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) " +
+      "SELECT value->>'event', value->>'part', value->>'name', value->>'first', value->'stories' FROM json_each(?) WHERE true " +
+      "ON CONFLICT(event_id, part_id) DO NOTHING").bind(JSON.stringify(batch)));
+  }
+  for (const { from, to } of partMoves) statements.push(db.prepare("UPDATE topic_event_parts SET event_id = ? WHERE event_id = ?").bind(to, from));
   if (retired.size) {
+    statements.push(db.prepare("DELETE FROM topic_event_parts WHERE event_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
     statements.push(db.prepare("DELETE FROM topic_nodes WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...retired])));
     statements.push(db.prepare("DELETE FROM topic_pair_judgments WHERE left_id IN (SELECT value FROM json_each(?1)) OR right_id IN (SELECT value FROM json_each(?1))")
       .bind(JSON.stringify([...retired])));
