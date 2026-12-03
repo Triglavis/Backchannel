@@ -2,7 +2,10 @@ import { canonicalURL, publisherArticleKey, usableTopicTitle } from "./feeds.mjs
 import { compatibleStoryTitles, relatedStoryTitles } from "./grouping.mjs";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-export const ARTICLE_PIPELINE_VERSION = MODEL + ":report-v5.4";
+export const ARTICLE_PIPELINE_VERSION = MODEL + ":report-v5.5";
+const SYNTHESIS_ATTEMPT_MS = 20_000;
+const INLINE_REFERENCE = /\s*[([](?:\s*(?:sourceIds?|sources?|passageIds?|passages?)?\s*:?\s*[sp]\d+\s*[,;]?)+\s*[)\]]/gi;
+const MODEL_DATE = /\s*\b(?:on|as of|from|since)?\s*\b\d{4}-\d{2}-\d{2}\b/gi;
 export const MAX_ARTICLE_SOURCES = 12;
 const MAX_FETCHED_SOURCES = 8;
 const MAX_HTML_BYTES = 768 * 1024;
@@ -782,7 +785,7 @@ const textSchema = { type: "string" };
 const arrayOf = (items) => ({ type: "array", items });
 const objectOf = (properties) => ({ type: "object", properties, required: Object.keys(properties) });
 const evidenceSchema = arrayOf(objectOf({ sourceId: textSchema, passage: textSchema }));
-const pointSchema = { text: textSchema, evidence: evidenceSchema };
+const pointSchema = { text: textSchema, evidence: { ...evidenceSchema, minItems: 1 } };
 const schema = objectOf({
   sections: arrayOf(objectOf({ heading: textSchema, paragraphs: arrayOf(objectOf({ sentences: arrayOf(objectOf(pointSchema)) })) })),
   events: arrayOf(objectOf({ date: textSchema, ...pointSchema })),
@@ -890,8 +893,19 @@ function citationExcerpt(original, claim) {
   return plain(best, 220);
 }
 
+function inlineEvidence(text) {
+  const evidence = [];
+  for (const marker of text.match(INLINE_REFERENCE) || []) {
+    for (const [, source, passage] of marker.matchAll(/s(\d+)\s*,?\s*(?:passage(?:Id)?\s*:?\s*)?p(\d+)/gi)) evidence.push({ sourceId: "s" + source, passage: "p" + passage });
+  }
+  return evidence;
+}
+
 function supportedPoint(point, records, issue = {}) {
-  let text = modelText(point?.text, 440);
+  const written = String(point?.text || "");
+  if (Array.isArray(point?.evidence) && !point.evidence.length) point = { ...point, evidence: inlineEvidence(written) };
+  const cleaned = written.replace(INLINE_REFERENCE, "").replace(MODEL_DATE, "").replace(/\s+([.,;])/g, "$1").replace(/^[\s,;:]+/, "");
+  let text = modelText(cleaned.charAt(0).toUpperCase() + cleaned.slice(1), 440);
   if (!text || !Array.isArray(point.evidence) || !point.evidence.length || point.evidence.length > 4) return null;
   const context = [...records.values()].flatMap(({ parts }) => parts);
   const target = pendingOwnership(text, context);
@@ -996,9 +1010,8 @@ function acceptedDraft(draft, eligible, generatedAt, issue) {
       const paragraphIssue = {};
       const sentences = paragraph.sentences.map((sentence) => supportedPoint(sentence, records, paragraphIssue));
       if (sentences.some((sentence) => !sentence) || !sentences.some((sentence) => sentence.hasPassage)) {
-        if (paragraphIssue.ownership && (sections.length || paragraphs.length)) continue;
         Object.assign(issue, paragraphIssue);
-        return null;
+        continue;
       }
       for (const { market } of sentences) if (market) {
         if (markets.some((previous) => sameMarket(previous, market))) {
@@ -1056,16 +1069,22 @@ async function synthesize(topic, records, ai, generatedAt) {
     .slice(0, 1).map(([passage]) => ({ sourceId: id, passage })));
   const system = pending.length ? INSTRUCTIONS +
     " The material identifies an agreement awaiting completion. Lead with the agreement and its terms, using the pending-transaction passage. Do not describe the sale as completed or include the target among the buyer's current holdings." : INSTRUCTIONS;
+  const sectionItems = schema.properties.sections.items;
+  const paragraphs = sectionItems.properties.paragraphs;
+  const sentences = paragraphs.items.properties.sentences;
+  const filledSection = { ...sectionItems, properties: { ...sectionItems.properties, paragraphs: { ...paragraphs, minItems: 1, maxItems: 3,
+    items: { ...paragraphs.items, properties: { ...paragraphs.items.properties, sentences: { ...sentences, minItems: 1, maxItems: 3 } } } } } };
   const requiredSections = { ...schema, properties: { ...schema.properties,
-    sections: { ...schema.properties.sections, minItems: Math.min(2, documents.length), maxItems: 3 } } };
+    sections: { ...schema.properties.sections, items: filledSection, minItems: Math.min(2, documents.length), maxItems: 3 } } };
   const options = { messages: [{ role: "system", content: system },
     { role: "user", content: JSON.stringify({ topic: topic.label, asOf: generatedAt.slice(0, 10), documents, ...(pending.length ? { pending } : {}) }) }],
   max_tokens: 2100, temperature: 0.25, response_format: { type: "json_schema", json_schema: requiredSections } };
   let timer;
   try {
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Article synthesis timed out")), 20_000); });
     let first;
     for (let attempt = 0; attempt < 2; attempt++) {
+      clearTimeout(timer);
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Article synthesis timed out")), SYNTHESIS_ATTEMPT_MS); });
       const result = await Promise.race([ai.run(MODEL, options), timeout]);
       let raw = parseDraft(result?.response);
       if (first && Array.isArray(raw?.sections)) raw = { sections: [...first.sections, ...raw.sections],

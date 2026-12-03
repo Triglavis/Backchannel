@@ -1119,3 +1119,69 @@ test("accepted briefs preserve their reporting and include an omitted independen
     assert(!(await generate([opening, background], three, getPage)).some((p) => p.text.includes(response)));
   });
 });
+
+test("an unsupported paragraph is dropped while the draft's supported paragraphs stand", async () => {
+  const mixed = draft();
+  mixed.sections[0].paragraphs = [
+    { sentences: [point("The eastern deck needs replacing before the harbor footbridge can reopen.", "s1", bridgeDeck)] },
+    { sentences: [point("The mayor bought beachfront property.", "s1", bridgeDeck)] },
+  ];
+  mixed.sections.push({ heading: "The ferry", paragraphs: [{ sentences: [point("The ferry is keeping evening service through the footbridge repairs.", "s2", ferryHours)] }] });
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: mixed }) } });
+  assert.equal(status, "synthesis");
+  assert.deepEqual(article.sections.map(({ heading, paragraphs }) => [heading, paragraphs.map(({ text }) => text)]), [
+    ["Repairs and the crossing", ["The eastern deck needs replacing before the harbor footbridge can reopen."]],
+    ["The ferry", ["The ferry is keeping evening service through the footbridge repairs."]],
+  ]);
+  assert.doesNotMatch(JSON.stringify(article.sections), /beachfront/);
+});
+
+test("citations written into a sentence are read as its evidence and taken out of its text", async () => {
+  const inline = draft();
+  inline.sections[0].paragraphs[0].sentences = [
+    { text: "The eastern deck needs replacing before the harbor footbridge can reopen (s1, p1).", evidence: [] },
+    { text: "The ferry is keeping evening service through the footbridge repairs (sourceId: s2, passageId: p1; s2, p1).", evidence: [] },
+  ];
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: inline }) } });
+  assert.equal(status, "synthesis");
+  assert.equal(article.sections[0].paragraphs[0].text,
+    "The eastern deck needs replacing before the harbor footbridge can reopen. The ferry is keeping evening service through the footbridge repairs.");
+  assert.deepEqual(article.sections[0].paragraphs[0].sourceIds, ["s1", "s2"]);
+});
+
+test("a date the model writes in ISO form is taken out of the sentence", async () => {
+  const dated = draft();
+  const [first, second] = dated.sections[0].paragraphs[0].sentences;
+  first.text = "The eastern deck needs replacing before the harbor footbridge can reopen on 2026-11-25.";
+  second.text = "On 2026-11-21, the ferry is keeping evening service through the footbridge repairs.";
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: dated }) } });
+  assert.equal(status, "synthesis");
+  assert.equal(article.sections[0].paragraphs[0].text,
+    "The eastern deck needs replacing before the harbor footbridge can reopen. The ferry is keeping evening service through the footbridge repairs.");
+});
+
+test("the requested draft needs a paragraph in every section, a sentence in every paragraph and evidence for every sentence", async () => {
+  let schema;
+  await generate({ fetcher, ai: { run: async (_, input) => { schema = input.response_format.json_schema; return { response: draft() }; } } });
+  const section = schema.properties.sections.items.properties;
+  const paragraph = section.paragraphs.items.properties;
+  assert.deepEqual([section.paragraphs.minItems, section.paragraphs.maxItems], [1, 3]);
+  assert.deepEqual([paragraph.sentences.minItems, paragraph.sentences.maxItems], [1, 3]);
+  assert.equal(paragraph.sentences.items.properties.evidence.minItems, 1);
+});
+
+test("each drafting attempt gets its own time limit", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const thin = draft();
+  thin.sections[0].paragraphs[0].sentences.pop();
+  let requests = 0;
+  const ai = { run: () => new Promise((resolve) => setTimeout(() => resolve({ response: ++requests === 1 ? thin : draft() }), 15_000)) };
+  const pending = generate({ fetcher, ai });
+  for (let second = 0; second < 40; second++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  const { status } = await pending;
+  assert.equal(requests, 2);
+  assert.equal(status, "synthesis");
+});
