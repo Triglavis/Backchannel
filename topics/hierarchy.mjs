@@ -571,9 +571,40 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
   const judged = await judgeTopicPairs(env, storylines, (id) => rankedHeadlines(id).slice(0, TOPIC_JUDGE_HEADLINES), now, judging);
   stats.topicJudge = judged.stats;
-  const clusters = topicClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), judged.sameStory)
-    .filter((cluster) => cluster.length > 1);
-  const carried = carryThemeIds(previous, clusters);
+  const grouped = topicClusters(storylines.map(({ id, centroid: center }) => ({ id, vector: center })), judged.sameStory)
+    .filter((cluster) => cluster.length > 1 || nodes.get(cluster[0]).parent);
+  const carriedIds = carryThemeIds(previous, grouped);
+  const clusters = [];
+  const carried = [];
+  grouped.forEach((cluster, index) => {
+    if (cluster.length < 2 && !carriedIds[index]) return;
+    clusters.push(cluster);
+    carried.push(carriedIds[index]);
+  });
+  stats.mergedEvents = 0;
+  const size = (id) => (members.get(id) || []).length;
+  for (const cluster of clusters) {
+    if (cluster.length < 2) continue;
+    const [target, ...rest] = cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1));
+    const stories = cluster.flatMap((id) => members.get(id) || []);
+    for (const id of rest) {
+      for (const story of members.get(id) || []) {
+        rows.get(story).storyline = target;
+        changed.add(story);
+      }
+      members.delete(id);
+      nodes.delete(id);
+      retired.add(id);
+    }
+    members.set(target, stories);
+    const node = nodes.get(target);
+    node.centroid = centroid(stories.map((story) => rows.get(story).centroid));
+    node.interest = majorityInterest(stories.map((story) => rows.get(story).interest), node.centroid, interests);
+    node.changed = true;
+    cluster.splice(0, cluster.length, target);
+    stats.mergedEvents += rest.length;
+  }
+  const current = storylines.filter(({ id }) => nodes.has(id));
   const themeOf = new Map();
   clusters.forEach((cluster, index) => {
     const id = carried[index] || "theme:" + crypto.randomUUID();
@@ -584,7 +615,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     theme.changed = true;
     for (const member of cluster) themeOf.set(member, id);
   });
-  for (const node of storylines) {
+  for (const node of current) {
     const parent = themeOf.get(node.id) || null;
     if (parent === node.parent) continue;
     node.parent = parent;
@@ -597,7 +628,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     retired.add(node.id);
   }
 
-  const written = await nameEvents(env, storylines, (id) => rankedHeadlines(id).slice(0, EVENT_NAME_HEADLINES), (id) => (members.get(id) || []).length, now, eventNaming);
+  const written = await nameEvents(env, current, (id) => rankedHeadlines(id).slice(0, EVENT_NAME_HEADLINES), (id) => (members.get(id) || []).length, now, eventNaming);
   stats.eventNames = written.stats;
   const renames = [];
   for (const node of nodes.values()) {

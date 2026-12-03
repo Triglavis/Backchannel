@@ -189,18 +189,18 @@ test("an unrelated story stays alone", async (t) => {
   assert.ok(INTERESTS.some(({ id }) => id === rows.get(S1.id).interest));
 });
 
-test("related storylines share a theme", async (t) => {
+test("related storylines merge into one event under their topic", async (t) => {
   const db = await database(t);
   await embed(db, [S1, S2, S5, S6]);
   await updateHierarchy({ TOPICS_DB: db, AI: seedAI() }, publish([S6, S5, S2, S1]), NOW);
   const rows = await parents(db);
-  assert.notEqual(rows.get(S1.id).storyline_id, rows.get(S5.id).storyline_id);
+  assert.equal(rows.get(S1.id).storyline_id, rows.get(S5.id).storyline_id);
   const all = await nodes(db);
   const storylines = all.filter(({ level }) => level === "storyline");
   const themes = all.filter(({ level }) => level === "theme");
-  assert.equal(storylines.length, 2);
+  assert.equal(storylines.length, 1);
   assert.equal(themes.length, 1);
-  assert.ok(storylines.every(({ parent_id }) => parent_id === themes[0].id));
+  assert.equal(storylines[0].parent_id, themes[0].id);
 });
 
 test("a story near a storyline's centroid but far from one of its stories stays out", async (t) => {
@@ -219,9 +219,9 @@ test("a story near a storyline's centroid but far from one of its stories stays 
 
 const THEME_PAIR = [story("T1a", 0), story("T1b", 0), story("T2a", 45), story("T2b", 45)];
 
-test("a storyline near a theme's centroid but far from one of its storylines stays out", async (t) => {
+test("a storyline near a merged event that the judge calls a different story stays out", async (t) => {
   const db = await database(t);
-  const env = { TOPICS_DB: db, AI: seedAI() };
+  const env = { TOPICS_DB: db, AI: topicAI((user) => /T3a|T3b/.test(user) ? "different" : "same") };
   const above = [story("T3a", 22.5, { extra: { 2: 1.091 } }), story("T3b", 22.5, { extra: { 2: 1.091 } })];
   await embed(db, [...THEME_PAIR, ...above]);
   await updateHierarchy(env, publish(THEME_PAIR), NOW);
@@ -234,22 +234,7 @@ test("a storyline near a theme's centroid but far from one of its storylines sta
   assert.equal(rows.get(above[1].id).storyline_id, added);
   const all = await nodes(db);
   assert.equal(all.find(({ id }) => id === added).parent_id, null);
-  assert.equal(all.filter(({ parent_id }) => parent_id === theme.id).length, 2);
-});
-
-test("a storyline that drifts away from its theme leaves it", async (t) => {
-  const db = await database(t);
-  const env = { TOPICS_DB: db, AI: seedAI() };
-  const drift = story("T2c", 70);
-  await embed(db, [...THEME_PAIR, drift]);
-  await updateHierarchy(env, publish(THEME_PAIR), NOW);
-  assert.equal((await nodes(db)).filter(({ level }) => level === "theme").length, 1);
-  await updateHierarchy(env, publish([drift, ...THEME_PAIR]), NOW + 1);
-  const rows = await parents(db);
-  assert.equal(rows.get(drift.id).storyline_id, rows.get("story:T2a").storyline_id);
-  const all = await nodes(db);
-  assert.deepEqual(all.filter(({ level }) => level === "theme"), []);
-  assert.ok(all.every(({ parent_id }) => parent_id === null));
+  assert.equal(all.filter(({ parent_id }) => parent_id === theme.id).length, 1);
 });
 
 const named = (id, angle, label) => [story(id + "1", angle, { label: label + " one" }), story(id + "2", angle, { label: label + " two" })];
@@ -305,7 +290,7 @@ test("events the judge calls one developing story share a topic, asked once in e
   assert.match(first, /^<event_a>\n- (Huang tells lawmakers|White House downplays)/);
   assert.equal(second.split("\n</event_a>\n")[0].replace("<event_a>\n", ""), first.split("\n</event_a>\n")[1].replace("<event_b>\n", "").replace("\n</event_b>", ""));
   assert.deepEqual([ai.asked[0].model, ai.asked[0].max_tokens, ai.asked[0].temperature], [TOPIC_JUDGE_MODEL, 800, 0]);
-  assert.deepEqual((await judgments(db)).map(({ verdict, attempts }) => [verdict, attempts]), [["same", 1], ["same", 1]]);
+  assert.deepEqual(await judgments(db), [], "the absorbed event's verdicts go with it");
   await updateHierarchy(env, publish([...hearing, ...response]), NOW + 1);
   assert.equal(ai.asked.length, 2);
 });
@@ -382,7 +367,7 @@ test("judgments of retired events are dropped", async (t) => {
   const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
   const response = named("NR", 40, "White House downplays Huang affair risk");
   await embed(db, [...hearing, ...response]);
-  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  const env = { TOPICS_DB: db, AI: topicAI("different") };
   await updateHierarchy(env, publish([...hearing, ...response]), NOW);
   assert.equal((await judgments(db)).length, 2);
   await updateHierarchy(env, publish(hearing), NOW + 1);
@@ -503,6 +488,59 @@ test("names of retired events are dropped", async (t) => {
   assert.equal((await db.prepare("SELECT count(*) AS n FROM topic_event_names").first()).n, 1);
 });
 
+async function storylineOf(db, stories) {
+  return (await parents(db)).get(stories[0].id).storyline_id;
+}
+
+async function topics(db) {
+  return (await db.prepare("SELECT id FROM topic_nodes WHERE level = 'theme' ORDER BY id").all()).results.map(({ id }) => id);
+}
+
+test("events in one topic merge into its largest event, and the topic stays", async (t) => {
+  const db = await database(t);
+  const hearing = [...named("NH", 0, "Huang tells lawmakers he did not know about the spy"), story("NH3", 0, { label: "Huang testifies about the spy affair" })];
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  await embed(db, [...hearing, ...response]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  const result = await updateHierarchy(env, publish([...hearing, ...response]), NOW);
+  const event = await storylineOf(db, hearing);
+  for (const item of [...hearing, ...response]) assert.equal(await storylineOf(db, [item]), event, item.id + " is in the merged event");
+  const all = await nodes(db);
+  assert.deepEqual(all.filter(({ level }) => level === "storyline").map(({ id }) => id), [event]);
+  const [topic] = await topics(db);
+  assert.ok(topic);
+  assert.equal(all.find(({ id }) => id === event).parent_id, topic);
+  assert.equal(result.mergedEvents, 1);
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW + 1);
+  assert.deepEqual(await topics(db), [topic], "the topic keeps its id with one event left");
+  assert.equal(await storylineOf(db, response), event);
+});
+
+test("a new event in a merged topic merges into it on a later refresh", async (t) => {
+  const db = await database(t);
+  const hearing = [...named("NH", 0, "Huang tells lawmakers he did not know about the spy"), story("NH3", 0, { label: "Huang testifies about the spy affair" })];
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  const later = named("NL", -25, "Commerce secretary to testify on the Huang affair");
+  await embed(db, [...hearing, ...response, ...later]);
+  const env = { TOPICS_DB: db, AI: topicAI("same") };
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW);
+  const event = await storylineOf(db, hearing);
+  const [topic] = await topics(db);
+  await updateHierarchy(env, publish([...hearing, ...response, ...later]), NOW + 1);
+  assert.equal(await storylineOf(db, later), event);
+  assert.deepEqual(await topics(db), [topic]);
+});
+
+test("a lone event never starts a topic of its own", async (t) => {
+  const db = await database(t);
+  const hearing = named("NH", 0, "Huang tells lawmakers he did not know about the spy");
+  const response = named("NR", 40, "White House downplays Huang affair risk");
+  await embed(db, [...hearing, ...response]);
+  await updateHierarchy({ TOPICS_DB: db, AI: topicAI("different") }, publish([...hearing, ...response]), NOW);
+  assert.deepEqual(await topics(db), []);
+  assert.notEqual(await storylineOf(db, hearing), await storylineOf(db, response));
+});
+
 test("theme ids carry to the cluster that overlaps most", () => {
   const previous = new Map([["theme:a", ["L1", "L2"]], ["theme:b", ["L3", "L4", "L5", "L6"]]]);
   assert.deepEqual(carryThemeIds(previous, [["L1", "L2", "L7"], ["L3", "L4", "L5"], ["L6", "L8"]]), ["theme:a", "theme:b", null]);
@@ -516,23 +554,6 @@ async function themeOf(db, stories) {
   const line = (await parents(db)).get(stories[0].id).storyline_id;
   return (await nodes(db)).find(({ id }) => id === line).parent_id;
 }
-
-test("themes are rebuilt from all events each refresh", async (t) => {
-  const db = await database(t);
-  const env = { TOPICS_DB: db, AI: seedAI() };
-  const [A, B, C, D] = [pairAt("RA", 0), pairAt("RB", 45), pairAt("RC", 45, { 2: 0.839 }), pairAt("RD", 45, { 2: 0.252, 3: 0.8 })];
-  await embed(db, [...A, ...B, ...C, ...D]);
-  await updateHierarchy(env, publish([...A, ...B]), NOW);
-  const [first] = (await nodes(db)).filter(({ level }) => level === "theme");
-  assert.ok(first);
-  await updateHierarchy(env, publish([...A, ...B, ...C, ...D]), NOW + 1);
-  const shared = await themeOf(db, B);
-  assert.ok(shared);
-  assert.equal(await themeOf(db, C), shared);
-  assert.equal(await themeOf(db, D), shared);
-  assert.equal(await themeOf(db, A), null);
-  assert.ok(!(await nodes(db)).some(({ id }) => id === first.id));
-});
 
 test("a theme that gains an event keeps its id and name", async (t) => {
   const db = await database(t);
@@ -577,11 +598,11 @@ test("a storyline with no stories in the index is retired", async (t) => {
   const env = { TOPICS_DB: db, AI: seedAI() };
   await embed(db, [S1, S2, S4, S5, S6]);
   await updateHierarchy(env, publish([S6, S5, S2, S1]), NOW);
-  assert.equal((await nodes(db)).length, 3);
+  assert.equal((await nodes(db)).length, 2);
   const result = await updateHierarchy(env, publish([S4]), NOW + 1);
   assert.deepEqual(await nodes(db), []);
   assert.deepEqual([...(await parents(db)).keys()], [S4.id]);
-  assert.equal(result.retired, 3);
+  assert.equal(result.retired, 2);
 });
 
 test("the backlog is bounded", async (t) => {
