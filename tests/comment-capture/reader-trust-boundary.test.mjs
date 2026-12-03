@@ -503,7 +503,7 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	const scale = () => app.page.evaluate(() => visualViewport.scale);
 	const originalScale = await scale();
 	const tap = async (control) => {
-		// Playwright's Firefox tap focuses the composer frame but not the field inside it; its click does.
+		// Firefox gets a mouse click, so a failure's recorded events include mousedown and click.
 		if (app.browser.browserType().name() === "firefox") return control.click();
 		if (originalScale === 1 || app.browser.browserType().name() !== "webkit") return control.tap();
 		// The WebKit test driver takes viewport pixels for taps on zoomed pages.
@@ -515,12 +515,22 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	assert(await actions.isHidden());
 	const bar = app.page.locator("#sidebar-discussion-compose");
 	const compact = await bar.boundingBox();
+	await editor.evaluate(() => {
+		const events = window.__composerEvents = [];
+		const start = performance.now();
+		const note = (kind, target) => events.length < 40 && events.push(kind + ":" + (target?.className || target?.nodeName || "window") + "@" + Math.round(performance.now() - start));
+		for (const kind of ["pointerdown", "mousedown", "focusin", "focusout", "click"]) document.addEventListener(kind, (event) => note(kind, event.target), true);
+		window.addEventListener("blur", () => note("window-blur"));
+		window.addEventListener("message", () => note("message"), true);
+		document.querySelector(".composer-text").dataset.tapProbe = "before";
+	});
 	await tap(field);
 	if (!await waitFor(() => actions.isVisible(), 5000)) {
 		assert.fail("a tap opens the compact composer: " + JSON.stringify(await editor.evaluate(() => {
 			const box = document.querySelector(".compose-field");
 			return { active: document.activeElement?.className, documentFocus: document.hasFocus(), focusWithin: box?.matches(":focus-within"),
-				phone: document.body.classList.contains("is-phone") };
+				phone: document.body.classList.contains("is-phone"), sameField: document.querySelector(".composer-text")?.dataset.tapProbe === "before",
+				events: window.__composerEvents };
 		})));
 	}
 	assert.equal(await scale(), originalScale);
