@@ -115,6 +115,13 @@ function webURL(value) {
   return null;
 }
 
+const utf8 = new TextEncoder();
+
+export async function fingerprint(value) {
+  const bytes = await crypto.subtle.digest("SHA-256", utf8.encode(value));
+  return Array.from(new Uint8Array(bytes).subarray(0, 16), (part) => part.toString(16).padStart(2, "0")).join("");
+}
+
 export function canonicalURL(value) {
   const url = webURL(value);
   if (!url) return null;
@@ -161,13 +168,24 @@ function articleSlugWords(url) {
   }
 }
 
+const SHARE_PARAMETERS = [
+  [/(?:^|\.)substack\.com$/, /^r$/],
+  [/(?:^|\.)(?:youtube\.com|youtu\.be)$/, /^(?!v$)/i],
+  [/(?:^|\.)spotify\.com$/, /^si$/i],
+  [/(?:^|\.)wsj\.com$/, /^st$/i],
+  [/(?:^|\.)theatlantic\.com$/, /^gift$/i],
+  [/(?:^|\.)chicagotribune\.com$/, /^mrfcid$/i],
+  [/(?:^|\.)cnbc\.com$/, /^__source$/i],
+];
+
 export function publisherArticleKey(value) {
   const url = webURL(value);
   if (!url) return "";
   const host = url.hostname.replace(/^www\./, "");
-  if ((host !== "nytimes.com" && host !== "theguardian.com") || articleSlugWords(url.href).size < 3) return "";
+  const share = SHARE_PARAMETERS.find(([pattern]) => pattern.test(host))?.[1];
+  if (!share && ((host !== "nytimes.com" && host !== "theguardian.com") || articleSlugWords(url.href).size < 3)) return "";
   for (const key of new Set(url.searchParams.keys())) {
-    if ((host === "nytimes.com" && /^(?:smid|unlocked_article_code)$/i.test(key)) ||
+    if (share?.test(key) || (host === "nytimes.com" && /^(?:smid|unlocked_article_code|rsrc|emc|nl|nlt)$/i.test(key)) ||
       (host === "theguardian.com" && key.toLowerCase() === "cmp" &&
         url.searchParams.getAll(key).every((value) => /^share[_-]/i.test(value)))) url.searchParams.delete(key);
   }

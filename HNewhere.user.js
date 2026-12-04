@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Backchannel
 // @namespace    https://github.com/twalichiewicz/HNewhere
-// @version      1.6.20.3
+// @version      1.6.21
 // @license      GPL-3.0-or-later
 // @copyright    2026 Triglavis LLC
 // @updateURL    https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
@@ -6364,7 +6364,7 @@ ${links.join("\n")}
 		};
 
 		const band = (running) =>
-			(stories || []).filter((story) => live.has(story.key) === running);
+			(stories || []).filter((story) => !story.related && live.has(story.key) === running);
 		const groups = [];
 
 		for (const running of [true, false]) {
@@ -6373,6 +6373,11 @@ ${links.join("\n")}
 			if (own.length) {
 				groups.push({ live: running, sources: bySource(own) });
 			}
+		}
+
+		const related = (stories || []).filter((story) => story.related);
+		if (related.length) {
+			groups.push({ live: false, sources: [{ id: "related", label: "Related discussions", stories: related.sort((a, b) => (b.commentCount ?? 0) - (a.commentCount ?? 0)) }] });
 		}
 
 		return groups;
@@ -8848,7 +8853,6 @@ ${
 		},
 	});
 
-
 	registerSource({
 		id: "bsky",
 		origins: ["bsky.app"],
@@ -9664,8 +9668,6 @@ button {
 		}
 
 		const field = shadow.querySelector("textarea");
-
-
 
 		shadow.querySelector(".cancel").onclick = () => closeNoteComposer();
 		shadow.querySelector(".save").onclick = () => {
@@ -11129,7 +11131,8 @@ button {
 	}
 
 	function rememberRedditPage(stories, readers, batch) {
-		const reddit = stories.flatMap((story, index) => story.source === "reddit" ? [{ story, reader: readers[index] }] : []);
+		if (!appState && currentSidebarTopic()) return;
+		const reddit = stories.flatMap((story, index) => story.source === "reddit" && !story.related ? [{ story, reader: readers[index] }] : []);
 		const refreshed = reddit.filter(({ story, reader }) => !reader.empty && threadCache.get(story.key)?.at >= batch?.created).map(({ story }) => story.key);
 		if (!batch?.connected || batch.cancelled || !refreshed.length || !reddit.every(({ story, reader }) => reader.empty || threadCache.has(story.key))) return;
 		const page = openPageKey();
@@ -11959,6 +11962,21 @@ button {
 		return [...new Set(messages)].join(" ");
 	}
 
+	function frontPageLastSyncedAt(feedStates, view = "all") {
+		const relevant = view.startsWith("topic:")
+			? feedStates.filter((feed) => feed.topic === view.slice(6))
+			: view.startsWith("source:")
+				? feedStates.filter((feed) => feed.source === view.slice(7))
+				: feedStates;
+		return relevant.reduce((latest, feed) => Math.max(latest, feed.lastSuccessAt || 0), 0);
+	}
+
+	function lastSyncedText(button) {
+		const view = button?.id === "browse-home-sync" ? sidebarUI?.browseHome?.view : appState?.view;
+		const at = frontPageLastSyncedAt(button?._feedStates || [], view || "all");
+		return at ? `Last synced ${timeAgo(at / 1000)}` : "";
+	}
+
 	function frontPageViewUnavailable(feedStates, view) {
 		const relevant = view.startsWith("topic:") ? feedStates.filter((feed) => feed.topic === view.slice(6)) : feedStates;
 		return relevant.length > 0 && relevant.every((feed) => feed.status !== "ok" && feed.status !== "window");
@@ -12535,6 +12553,29 @@ button {
 			/\.(local|internal|test|localhost|lan|invalid|example)$/.test(hostname) ||
 			hostname.endsWith(".home.arpa")
 		);
+	}
+
+	function looksLikeSignInOrApp(doc = document) {
+		const words = (text) => (String(text || "").match(/[\p{L}\p{N}]+/gu) || []).length;
+		const visible = (node) => {
+			const box = node.getBoundingClientRect();
+			if (!box.width || !box.height || box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight * 3) return false;
+			const style = getComputedStyle(node);
+			return style.visibility !== "hidden" && style.display !== "none" && Number(style.opacity) > 0;
+		};
+		if (doc.querySelector("article") || /article/i.test(doc.querySelector('meta[property="og:type"]')?.content || "") ||
+			[...doc.querySelectorAll('script[type="application/ld+json"]')].some((script) =>
+				/"@type"\s*:\s*(?:\[[^\]]*)?"(?:News|Blog|Tech|Scholarly|Report)?(?:Article|Posting)"/.test(script.textContent))) return false;
+		let prose = 0;
+		for (const paragraph of [...doc.querySelectorAll("p")].slice(0, 400)) {
+			if ((paragraph.textContent || "").length < 60) continue;
+			const count = words(paragraph.innerText ?? paragraph.textContent);
+			if (count >= 20) prose += count;
+			if (prose >= 150) return false;
+		}
+		if ([...doc.querySelectorAll('input[type="password"]')].some(visible)) return true;
+		if (prose >= 80) return false;
+		return Boolean(doc.querySelector('[role="application"], [contenteditable="true"], [contenteditable=""]'));
 	}
 
 	function isHiddenSite(url = location.href) {
@@ -13808,7 +13849,7 @@ html[data-backchannel-installed] .chin {
 			color: readableInk(parseHexColor(background)),
 			boxShadow: style.boxShadow,
 		});
-		button.title = style.title;
+		if (!button.dataset.hnewhereRelated) button.title = style.title;
 	}
 
 	function applyButtonMobileStyle(button) {
@@ -14318,6 +14359,8 @@ html[data-backchannel-installed] .chin {
 		frontPageLoads.clear();
 		frontPageJobs.clear();
 		sharedTopicCache = null;
+		topicPlacementCache = null;
+		commentGradesCache = null;
 		wikiTopicPhotos = undefined;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
@@ -16460,7 +16503,7 @@ html[data-backchannel-installed] .chin {
 			refreshSidebarSubtitle(ui);
 
 			const picking = Boolean(ui.body?.querySelector(".source-picker"));
-			const stranded = on && !sidebarHasDiscussion && !picking;
+			const stranded = on && !sidebarHasDiscussion && !picking && !currentSidebarTopic();
 
 			toggle.disabled = panel.classList.contains("queue-only") || stranded;
 			toggle.title = stranded
@@ -16472,7 +16515,7 @@ html[data-backchannel-installed] .chin {
 					: browseLabel();
 
 			if (!on) {
-				setWordmarkLocation(ui, sidebarHasDiscussion ? "Discussion" : "");
+				setWordmarkLocation(ui, sidebarHasDiscussion || currentSidebarTopic() ? "Discussion" : "", { elsewhere: Boolean(currentSidebarTopic() && !sidebarTopicView.alert) });
 			}
 
 			if (on) {
@@ -18853,6 +18896,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		clearSidebarDiscussionControls(ui);
 		resetFilterBanner();
 		body.replaceChildren();
+		mountSidebarTopicHead(ui);
 
 		const message = document.createElement("div");
 		message.className = appState ? "browse-empty no-discussion app-discussion-empty" : "browse-empty no-discussion";
@@ -18877,6 +18921,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			.then(loadOpenCollectedDocument)
 			.then(() => paintCollectionTag(ui, [], new Map()))
 			.catch(console.error);
+		if (!appState && !currentSidebarTopic()) offerRelatedEvent(ui);
 	}
 
 	const PANEL_ENTER_MS = 180;
@@ -19245,14 +19290,16 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function sidebarHomeChromeHTML() {
+		const interestsTab = `<button id="browse-tab-interests" class="browse-tab browse-home-tab" data-browse-view="interests" type="button" role="tab" aria-label="Interests" aria-selected="false" aria-controls="browse-list" tabindex="-1">${browseTabContents("Interests", APP_INTERESTS_ICON)}</button>`;
 		const tabs = APP_VIEWS.map(({ id, label, icon }) => {
 			const current = id === "all";
 			return `<button id="browse-tab-${id}" class="browse-tab browse-home-tab${current ? " is-current" : ""}" data-browse-view="${id}" type="button" role="tab" aria-label="${label}" aria-selected="${current}" aria-controls="browse-list" tabindex="${current ? 0 : -1}"${current ? "" : " hidden"}>${browseTabContents(label, icon)}</button>`;
 		}).join("");
 
 		return `<div class="browse-home-toolbar">
-<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}</nav></div>
+<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}${interestsTab}</nav></div>
 <div id="browse-home-filters" class="is-collapsed" hidden><div class="browse-home-filter-section"><div class="browse-home-scroll" role="group" aria-label="Front\u00a0Pages"></div></div></div>
+<div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button></div>
 </div>
 <div id="browse-home-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="browse-home-search" class="app-search-input" type="search" placeholder="Search Backchannel" aria-label="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false"><button id="browse-home-search-close" class="app-search-close" type="button">Cancel</button></div><div id="browse-home-search-results" class="app-search-results"></div></div>`;
 	}
@@ -19332,7 +19379,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		paintSidebarSyncButton(ui);
 
 		for (const button of ui.shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
-			const matches = button.dataset.browseView === view || (button.dataset.browseView === "all" && frontPageViewIsFiltered(view));
+			const matches = button.dataset.browseView === view || (button.dataset.browseView === "interests" && frontPageViewIsFiltered(view));
 			const current = matches && !state.searchOpen;
 
 			button.classList.toggle("is-current", current);
@@ -19342,11 +19389,12 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		}
 
 		const filters = ui.shadow.getElementById("browse-home-filters");
-		const visible = !filters.hidden && !state.searchOpen && appViewIsFrontPage(view);
+		const visible = !filters.hidden && !state.searchOpen && frontPageViewIsFiltered(view);
 
 		filters.classList.toggle("is-collapsed", !visible);
 		filters.setAttribute("aria-hidden", String(!visible));
 		filters.inert = !visible;
+		paintSidebarTopicTabs(ui);
 	}
 
 	function renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines) {
@@ -19368,7 +19416,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			button.dataset.browseView = key;
 			button.setAttribute("aria-pressed", String(view === key));
 			button.innerHTML = browseTabContents(name, icon, count);
-			button.onclick = () => renderBrowseView(ui, { view: ui.browseHome.view === key ? "all" : key }).catch(console.error);
+			button.onclick = () => renderBrowseView(ui, { view: key }).catch(console.error);
 			return button;
 		});
 		scroller.replaceChildren(...buttons);
@@ -19381,6 +19429,16 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			restore.focus({ preventScroll: true });
 			restore.scrollIntoView({ block: "nearest", inline: "nearest" });
 		}
+	}
+
+	function sidebarInterestFilters(settings) {
+		const filters = followedFrontPageInterests(settings).map((id) => ({ view: "topic:" + id, label: appViewLabel("topic:" + id), mark: TOPIC_ICONS[id] }));
+		if (frontPageHasHeadlines(settings)) filters.unshift(APP_HEADLINES);
+		for (const id of new Set(frontPageFeedsForView(settings).map((feed) => feed.source))) {
+			const label = appViewLabel("source:" + id);
+			filters.push({ view: "source:" + id, label, mark: APP_SOURCE_ICONS[id] || `<span class="rail-monogram" aria-hidden="true">${escapeHTML(label.slice(0, 2))}</span>` });
+		}
+		return filters;
 	}
 
 	function setBrowseSearchOpen(ui, open, { restoreFocus = true, restoreScroll = true } = {}) {
@@ -19500,6 +19558,21 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const list = shadow.querySelector("#browse-list");
 		const search = shadow.querySelector("#browse-home-search");
 		const toggle = shadow.querySelector("#browse-home-search-toggle");
+		const linkView = shadow.getElementById("app-list-view");
+		if (linkView) {
+			linkView.onclick = (event) => {
+				const tab = event.target.closest('[role="tab"]');
+				if (tab) setSidebarTopicsMode(ui, tab.id === "app-topics-tab");
+			};
+			linkView.onkeydown = (event) => {
+				if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+				event.preventDefault();
+				const topicsMode = event.key === "Home" || (event.key === "ArrowLeft" ? true : event.key === "ArrowRight" ? false : !state.topicsMode);
+				const wanted = event.key === "End" ? false : topicsMode;
+				setSidebarTopicsMode(ui, wanted);
+				shadow.getElementById(wanted ? "app-topics-tab" : "app-all-links-tab")?.focus();
+			};
+		}
 
 		for (const button of shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
 			button.onclick = () => {
@@ -19598,6 +19671,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const settings = await loadSettings();
 		if (!isCurrent() || browseTab !== "front") return;
 		const state = ui.browseHome;
+		if (state && state.topicsMode === undefined) state.topicsMode = (await load(APP_TOPICS_MODE_KEY, false)) === true;
+		if (!isCurrent() || browseTab !== "front") return;
 		const sourceIds = [...new Set(frontPageFeedsForView(settings).map((feed) => feed.source))];
 		const topicIds = followedFrontPageInterests(settings);
 		const hasHeadlines = frontPageHasHeadlines(settings);
@@ -19616,6 +19691,8 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		let paintRevision = 0;
 		const paint = async ({ rows: allRows, sources, topics, feedStates = [], pending = false }, defaultList) => {
 			const revision = ++paintRevision;
+			const syncButton = ui.shadow.querySelector("#browse-home-sync");
+			if (syncButton) syncButton._feedStates = feedStates;
 			const [queued, hiddenKeys, seen] = await metadata();
 
 			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) {
@@ -19624,11 +19701,21 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 			const queuedKeys = new Set(queued.map(queueKey));
 			const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-			const rows = settings.hiddenTopics.length
-				? (await readerFrontPageTopics(candidates, readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys), settings.hiddenTopics)).rows
-				: candidates;
+			const topicsMode = Boolean(state?.topicsMode);
+			const coverage = state || settings.hiddenTopics.length ? readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys) : null;
+			const { rows, groups = [] } = settings.hiddenTopics.length || topicsMode
+				? await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics, topicsMode)
+				: { rows: candidates };
 			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) return;
 			const shown = appViewRows(rows, view, seen || {}, unread);
+			const paintCurrent = () => isCurrent() && browseTab === "front" && revision === paintRevision;
+			const projection = state && topicsMode && shown.length
+				? appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows) : null;
+			if (projection) await applyAppTopicVisits(projection, paintCurrent);
+			if (!paintCurrent()) return;
+			const topicCards = projection?.topics?.length
+				? rankFrontPageTopics(unread ? appUnreadTopics(projection.topics, { topicArticle: null, unreadTopic: null, visitedTopics: new Set() }) : projection.topics)
+				: [];
 			const filteredEmpty = !shown.length && rows !== candidates && appViewRows(candidates, view, seen || {}, unread).length > 0;
 			const failureText = frontPageFailureText(feedStates, view);
 
@@ -19655,7 +19742,17 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				list.append(notice);
 			}
 
-			shown.forEach((row, index) => {
+			if (state) {
+				if (topicsMode) paintSidebarTopicTabs(ui, Boolean(projection?.topics?.length));
+				else if (shown.length > 1) {
+					paintSidebarTopicTabs(ui, false);
+					readerFrontPageTopicGroups(rows, coverage, { includeStories: true })
+						.then((local) => { if (paintCurrent()) paintSidebarTopicTabs(ui, appTopicProjection(shown, local).topics.length > 0); })
+						.catch(() => {});
+				} else paintSidebarTopicTabs(ui, false);
+			}
+			if (topicCards.length) paintSidebarTopicCards(ui, list, topicCards, paintCurrent);
+			(projection?.topics?.length ? projection.rows : shown).forEach((row, index) => {
 				const element = renderBrowseRow(row.story, list, state ? 0 : index + 1, {
 						also: row.also,
 						queuedKeys,
@@ -19686,10 +19783,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 					counts.topics[view.slice("topic:".length)] = shown.filter((row) => rowIsUnread(row, state.seen)).length;
 				}
 
-				const badge = ui.shadow.querySelector("#browse-tab-all .rail-badge");
-				const count = state.unreadViews.has("all") ? counts.unread : counts.all;
-				badge.textContent = count ? compactCount(count) : "";
-
 				renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines);
 			}
 		};
@@ -19715,7 +19808,9 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		if (state) {
 			const previous = state.view;
 
-			state.view = options.view || (browseTab === "front" ? state.frontView : browseTab) || "all";
+			const wanted = options.view === "interests" ? state.interestView || sidebarInterestFilters(await loadSettings())[0]?.view || "all" : options.view;
+			state.view = wanted || (browseTab === "front" ? state.frontView : browseTab) || "all";
+			if (frontPageViewIsFiltered(state.view)) state.interestView = state.view;
 			browseTab = appViewIsFrontPage(state.view) ? "front" : state.view;
 			if (browseTab === "front") state.frontView = state.view;
 			sequence = ++state.sequence;
@@ -19734,7 +19829,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		const isCurrent = () => !state || (state.sequence === sequence && isBrowsing(ui));
 
-		if (sidebarHasDiscussion) {
+		if (sidebarHasDiscussion || currentSidebarTopic()) {
 			setWordmarkLocation(ui, "Discussion", { elsewhere: true });
 		} else {
 			setWordmarkLocation(ui, "");
@@ -19789,6 +19884,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const root = document.documentElement;
 		root.classList.toggle(darkClass, theme.dark);
 		for (const [name, value] of theme.accent) root.style.setProperty(name, value);
+		if ("zoom" in theme) root.style.zoom = theme.zoom > 0 && theme.zoom !== 1 ? String(theme.zoom) : "";
 	}
 
 	function sidebarSavedListFrame(connectKey, readyKey, css, darkClass) {
@@ -19797,7 +19893,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			style.textContent = css;
 			document.head.append(style);
 		}
-		const list = document.getElementById("app-list-body");
+		const list = document.getElementById("browse-list");
 		const menu = document.getElementById("app-row-menu");
 		let port;
 		let opener;
@@ -19808,7 +19904,10 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			port = event.ports[0];
 			port.onmessage = ({ data }) => {
 				if (data.theme) paintSidebarFrameTheme(data.theme, darkClass);
-				if (typeof data.html === "string") list.innerHTML = data.html;
+				if (typeof data.html === "string") {
+					list.innerHTML = data.html;
+					port.postMessage({ painted: true });
+				}
 			};
 			port.postMessage(readyKey);
 		});
@@ -19877,7 +19976,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function sidebarSavedListDocument(label, connectKey, readyKey) {
-		const css = `${documentThemeCSS()}${CHROME_CSS}${STORY_TEXT_CSS}${APP_ICON_CSS}${READER_LIST_CSS}
+		const css = `${documentThemeCSS()}${CHROME_CSS}${STORY_TEXT_CSS}${APP_ICON_CSS}${READER_LIST_CSS}${SIDEBAR_HOME_CSS}
 html {overscroll-behavior:contain;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
 body {margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--app-ui-font);}
 .browse-main {overflow-wrap:anywhere;}
@@ -19886,7 +19985,7 @@ body {margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--app-ui
 		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>${escapeHTML(label)}</title><body><main id="app-list-body" class="reader-list" aria-label="${escapeHTML(label)}"></main><div id="app-row-menu" class="dropdown" role="menu" aria-label="Link actions" hidden></div>
+<title>${escapeHTML(label)}</title><body class="browse-home"><main id="browse-list" class="reader-list" aria-label="${escapeHTML(label)}"></main><div id="app-row-menu" class="dropdown" role="menu" aria-label="Link actions" hidden></div>
 <script>"use strict";
 ${adoptStyle.toString()}
 ${paintSidebarFrameTheme.toString()}
@@ -19897,6 +19996,7 @@ ${paintSidebarFrameTheme.toString()}
 	function sidebarSavedRowsHTML(entries, queue) {
 		if (!entries.length) return `<p class="browse-empty">${queue ? "Nothing queued yet." : "No saved pages yet."}</p>`;
 		const tags = new Set();
+		const grouped = !queue && entries[0]?.fresh && !entries.at(-1).fresh;
 		const rows = entries.map((entry, index) => {
 			const url = readerURL(entry.url)?.href || "";
 			const link = (label, attributes) => `<a class="dropdown-item" ${attributes} href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
@@ -19918,7 +20018,9 @@ ${paintSidebarFrameTheme.toString()}
 			row.insertAdjacentHTML("beforeend", `<button class="browse-more app-head-icon" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu">${MORE_ICON}</button>
 <template>${url ? link("Open", `role="menuitem" ${open}`) + link("Open in new tab", 'role="menuitem"') : ""}
 ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", "Mark as seen") : ""}</template>`);
-			return row.outerHTML;
+			const section = grouped && (index === 0 || (!entry.fresh && entries[index - 1].fresh))
+				? `<h2 class="reader-collection-section">${entry.fresh ? "New discussion activity" : "Saved pages"}</h2>` : "";
+			return section + row.outerHTML;
 		});
 		if (queue && entries.some(({ readAt }) => readAt)) rows.push('<button class="browse-nav-link browse-clear-read" type="button" data-action="clear">Clear read</button>');
 		return rows.join("");
@@ -19939,7 +20041,15 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		const readyKey = sidebarFrameKey();
 		const host = document.createElement("div");
 		host.className = "sidebar-saved-list";
-		host.hidden = true;
+		host.dataset.loading = "";
+		const panel = ui.shadow.getElementById("panel");
+		const followZoom = () => {
+			const zoom = Number(panel?.style.zoom) || 1;
+			host.style.zoom = zoom === 1 ? "" : String(1 / zoom);
+			return zoom;
+		};
+		const frameTheme = () => ({ ...sidebarFrameTheme(ui.shadow), zoom: followZoom() });
+		followZoom();
 		const root = host.attachShadow({ mode: "closed" });
 		const frame = document.createElement("iframe");
 		frame.title = label;
@@ -19953,7 +20063,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		status.textContent = `Loading ${label}…`;
 		status.setAttribute("role", "status");
 		let port;
-		const themeObserver = new MutationObserver(() => port?.postMessage({ theme: sidebarFrameTheme(ui.shadow) }));
+		const themeObserver = new MutationObserver(() => port?.postMessage({ theme: frameTheme() }));
 		const timeout = window.setTimeout(() => {
 			if (!isCurrent() || !host.isConnected) return;
 			closeSidebarSavedList(ui);
@@ -19986,10 +20096,14 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 					if (data !== readyKey) return;
 					ready = true;
 					window.clearTimeout(timeout);
-					connection.postMessage({ html: sidebarSavedRowsHTML(entries, queue), theme: sidebarFrameTheme(ui.shadow) });
+					connection.postMessage({ html: sidebarSavedRowsHTML(entries, queue), theme: frameTheme() });
 					themeObserver.observe(ui.shadow.host, { attributeFilter: ["class", "style"] });
+					if (panel) themeObserver.observe(panel, { attributeFilter: ["style"] });
+					return;
+				}
+				if (data?.painted) {
 					status.remove();
-					host.hidden = false;
+					delete host.dataset.loading;
 					return;
 				}
 				const entry = Number.isInteger(data?.index) ? entries[data.index] : null;
@@ -20491,6 +20605,10 @@ ${frontPageChooserHTML()}
 			destroyFloatingButton(button);
 			openSidebarFromButton([], { browseOnly: true }).catch(console.error);
 		};
+
+		findPageRelatedEvent().then((related) => {
+			if (related && button.isConnected && button.id === "hn-submit-button" && !button.dataset.hnewhereRelated) markRelatedButton(button, related);
+		}).catch(console.error);
 
 		return button;
 	}
@@ -24903,7 +25021,7 @@ ${privateContent ? collectionSettingsHTML() : sidebarPrivateSettingsHTML("collec
 <div class="settings-section-hint">Where Backchannel looks for discussions and links for Front\u00a0Pages. <a href="${escapeHTML(REPO_URL)}#what-exactly-is-the-script-doing-with-my-information" target="_blank" rel="noopener noreferrer">How each source works</a></div>
 <div class="sources-grid">${sourceListHTML({ idPrefix: "setting-source-", cells: true, help: true })}</div>
 <div class="sources-subhead">Front\u00a0Pages</div>
-<div class="sources-subhint">Choose what opens in All\u00a0Front\u00a0Pages. Links come from your enabled sources.</div>
+<div class="sources-subhint">Choose what opens in Front\u00a0Pages. Links come from your enabled sources.</div>
 ${frontPageChooserHTML()}
 <div class="appearance-row settings-sync-schedule">
 <div class="appearance-row-text"><div id="setting-source-refresh-label" class="appearance-row-label">Sync schedule</div><div id="setting-source-refresh-hint" class="appearance-row-hint">Determine how often sources should automatically sync.</div></div>
@@ -27777,7 +27895,9 @@ ${CHROME_CSS}
 }
 
 .text blockquote,
-.text p.comment-quote-promoted {
+.text p.comment-quote-promoted,
+.app-topic-comment-body blockquote,
+.app-topic-comment-body p.comment-quote-promoted {
 	position:relative;
 	margin:8px 0;
 	padding-left:15px;
@@ -27786,7 +27906,9 @@ ${CHROME_CSS}
 }
 
 .text blockquote::before,
-.text p.comment-quote-promoted::before {
+.text p.comment-quote-promoted::before,
+.app-topic-comment-body blockquote::before,
+.app-topic-comment-body p.comment-quote-promoted::before {
 	content:"❛";
 	position:absolute;
 	left:0;
@@ -27797,11 +27919,11 @@ ${CHROME_CSS}
 	line-height:1.35;
 }
 
-.text blockquote p:first-child {
+:is(.text, .app-topic-comment-body) blockquote p:first-child {
 	margin-top:0;
 }
 
-.text blockquote p:last-child {
+:is(.text, .app-topic-comment-body) blockquote p:last-child {
 	margin-bottom:0;
 }
 
@@ -27905,6 +28027,7 @@ ${COMPOSER_CSS}
 }
 
 .sidebar-compose-bar {
+	position:relative;
 	flex:none;
 	padding:3px 8px max(3px, calc(env(safe-area-inset-bottom, 0px) - 2px));
 	border-top:1px solid var(--border-soft);
@@ -27917,6 +28040,106 @@ ${COMPOSER_CSS}
 
 .sidebar-compose-bar [hidden] {
 	display:none;
+}
+
+.sidebar-compose-bar > [data-loading] {
+	position:absolute;
+	left:0;
+	right:0;
+	top:0;
+	visibility:hidden;
+}
+
+.compose-area {
+	position:relative;
+	flex:none;
+}
+
+.compose-area:not([data-open]) > .compose-minimize,
+.compose-area[data-open] > .compose-toggle,
+.compose-area:has(> :is(.sidebar-compose-bar[hidden], .app-compose-bar:empty, .app-compose-bar[hidden])) > :is(.compose-toggle, .compose-minimize),
+#panel.browsing .compose-area,
+#panel.topic-view .compose-area > :is(.compose-toggle, .compose-minimize) {
+	display:none;
+}
+
+.compose-area:not([data-open]) > .sidebar-compose-bar:not([hidden]) {
+	position:absolute;
+	left:0;
+	right:0;
+	bottom:0;
+	visibility:hidden;
+	pointer-events:none;
+}
+
+@media (min-width:701px) {
+	.compose-area:not([data-open]) > .app-compose-bar {
+		display:none;
+	}
+}
+
+@media (max-width:700px) {
+	#app .compose-area {
+		position:static;
+	}
+
+	#app .compose-area > :is(.compose-toggle, .compose-minimize) {
+		display:none;
+	}
+}
+
+.compose-area > .compose-toggle {
+	position:absolute;
+	right:14px;
+	bottom:calc(14px + env(safe-area-inset-bottom, 0px));
+	z-index:6;
+	display:grid;
+	place-items:center;
+	padding:0;
+	border:0;
+	border-radius:50%;
+	box-sizing:border-box;
+	width:24px;
+	height:24px;
+	background:var(--accent);
+	color:var(--accent-ink, #fff);
+	box-shadow:0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
+	cursor:pointer;
+}
+
+.compose-area > .compose-toggle svg {
+	width:16px;
+	height:16px;
+}
+
+#app .compose-area > .compose-toggle.app-head-icon {
+	border:0;
+	border-radius:50%;
+	background:var(--accent);
+	color:var(--accent-ink, #fff);
+}
+
+.compose-area > .compose-minimize {
+	position:absolute;
+	top:-6px;
+	left:6px;
+	z-index:7;
+	display:grid;
+	place-items:center;
+	width:22px;
+	height:22px;
+	padding:0;
+	border:1px solid var(--surface-border);
+	border-radius:50%;
+	background:var(--surface);
+	color:var(--text);
+	box-shadow:0 2px 6px rgba(0,0,0,.18);
+	cursor:pointer;
+}
+
+.compose-area > .compose-minimize svg {
+	width:12px;
+	height:12px;
 }
 
 #comment-toggle.is-open {
@@ -27979,7 +28202,7 @@ ${appMode ? `<div class="browse-tabs" role="tablist">
 </div>
 ${appMode ? "" : '<div id="next-up" class="next-up hidden"></div>'}
 </div>
-${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>'}
+${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>', appMode ? "app-discussion-compose" : "sidebar-discussion-compose")}
 
 		</div>${appMode ? "</div>" + appChinHTML() + "</div>" : settingsModalHTML()}
 `;
@@ -28184,6 +28407,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 				clearArticleAnnotations();
 				sidebarUI?.sidebarComposer?.dispose();
 				sidebarUI = null;
+				sidebarTopicView = null;
 			}
 		};
 
@@ -28218,6 +28442,8 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			.forEach((button) => destroyFloatingButton(button));
 
 		sidebar = host;
+		wireIconTips(shadow);
+		wireComposeArea(shadow.querySelector("#app-compose-area, #sidebar-compose-area"));
 
 		const ui = {
 			shadow,
@@ -28233,6 +28459,10 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 		if (browseToggle) {
 			browseToggle.onclick = (event) => {
 				const browsing = isBrowsing(ui);
+				if (!browsing && currentSidebarTopic() && !sidebarTopicView.alert && event.target?.closest?.(".wordmark-where")) {
+					closeSidebarTopic(ui).catch(console.error);
+					return;
+				}
 				const where = shadow.querySelector(".wordmark-where");
 				const target = browsing ? where && where.clientWidth < where.scrollWidth ? ".wordmark-root, .wordmark-where" : ".wordmark-where" : ".wordmark-root";
 
@@ -28536,6 +28766,7 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 
 		return stories.filter(
 			(story) =>
+				!story.related &&
 				getSource(story.source)?.capabilities.reply &&
 				(!filtered || filtered.has(story.key)),
 		);
@@ -28858,6 +29089,17 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			send({ mode: target ? "comment" : "note", key: target?.key,
 				...(typeof draft === "string" ? { text: draft } : draft), confirmQuote });
 		};
+		field.addEventListener("click", (event) => {
+			if (!event.isTrusted || !field.isContentEditable || root.activeElement === field) return;
+			field.focus();
+			const point = root.caretPositionFromPoint?.(event.clientX, event.clientY);
+			const range = point ? root.createRange() : root.caretRangeFromPoint?.(event.clientX, event.clientY);
+			if (point) range.setStart(point.offsetNode, point.offset);
+			if (!range || !field.contains(range.startContainer)) return;
+			range.collapse(true);
+			root.getSelection().removeAllRanges();
+			root.getSelection().addRange(range);
+		});
 		note.onclick = (event) => { if (event.isTrusted) submit(null); };
 		comment.onclick = (event) => {
 			if (!event.isTrusted || !field.isContentEditable) return;
@@ -28891,7 +29133,6 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			syncComposeSendable(box);
 		};
 	}
-
 
 	const PHONE_COMPOSER_FIELD_CSS = `
 		--composer-field-padding:4px 5px;
@@ -28991,15 +29232,20 @@ ${appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : 
 			if (port || !event.isTrusted || event.source !== parent || event.data !== connectKey || !event.ports.length ||
 				(parentOrigin && event.origin !== parentOrigin)) return;
 			port = event.ports[0];
-			port.onmessage = ({ data }) => receive(data);
 			const receive = wireSidebarComposerClient(document, (data) => port.postMessage(data));
 			const box = document.querySelector(".compose-box");
 			const menu = box.querySelector(".compose-targets");
-			const size = new ResizeObserver(() => requestAnimationFrame(() => {
+			const measure = () => setTimeout(() => {
+				const zoom = Number(document.documentElement.style.zoom) || 1;
 				const above = menu.offsetHeight ? box.getBoundingClientRect().top - menu.getBoundingClientRect().top + 8 : 0;
-				document.body.style.paddingTop = Math.max(2, Math.ceil(above)) + "px";
-				port.postMessage({ height: document.body.offsetHeight });
-			}));
+				document.body.style.paddingTop = Math.max(2, Math.ceil(above / zoom)) + "px";
+				port.postMessage({ height: document.body.getBoundingClientRect().height });
+			});
+			port.onmessage = ({ data }) => {
+				receive(data);
+				if (data?.options) measure();
+			};
+			const size = new ResizeObserver(measure);
 			size.observe(document.body);
 			size.observe(menu);
 			port.postMessage(readyKey);
@@ -29148,7 +29394,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		previous?.dispose();
 
 		const host = document.createElement("div");
-		host.hidden = true;
+		host.dataset.loading = "";
+		const panel = bar.closest("#panel");
+		const panelZoom = () => Number(panel?.style.zoom) || 1;
+		let frameZoom = panelZoom();
+		host.style.zoom = frameZoom === 1 ? "" : String(1 / frameZoom);
 		const root = host.attachShadow({ mode: "closed" });
 		const status = document.createElement("div");
 		status.className = "settings-option-hint";
@@ -29169,11 +29419,14 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			article, targets, canNote,
 			update() {
 				viewportScale = visual?.scale || 1;
-				activePort?.postMessage({ options: sidebarComposerOptions(composer, sidebarFrameTheme(ui.shadow), phone.matches, viewportScale) });
+				frameZoom = panelZoom();
+				host.style.zoom = frameZoom === 1 ? "" : String(1 / frameZoom);
+				activePort?.postMessage({ options: sidebarComposerOptions(composer, { ...sidebarFrameTheme(ui.shadow), zoom: frameZoom }, phone.matches, viewportScale) });
 			},
 			dispose() {
 				disposed = true;
 				themeObserver.disconnect();
+				zoomObserver.disconnect();
 				phone.removeEventListener("change", composer.update);
 				visual?.removeEventListener("resize", updateScale);
 				stopFrame?.();
@@ -29182,6 +29435,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 		const themeObserver = new MutationObserver(composer.update);
 		themeObserver.observe(ui.shadow.host, { attributeFilter: ["class", "style"] });
+		const zoomObserver = new MutationObserver(() => {
+			if (panelZoom() !== frameZoom) composer.update();
+		});
+		if (panel) zoomObserver.observe(panel, { attributeFilter: ["style"] });
 		const updateScale = () => {
 			if (phone.matches && (visual.scale || 1) !== viewportScale) composer.update();
 		};
@@ -29290,14 +29547,13 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					if (data !== readyKey) return;
 					activePort = port;
 					window.clearTimeout(timeout);
-					host.hidden = false;
+					delete host.dataset.loading;
 					status.remove();
 					composer.update();
 					return;
 				}
 				if (Number.isFinite(data?.height)) {
-					const panel = bar.closest("#panel");
-					const room = panel.clientHeight - panel.querySelector(":scope > header").offsetHeight - 16;
+					const room = (panel.clientHeight - panel.querySelector(":scope > header").offsetHeight - 16) * frameZoom;
 					frame.height = String(Math.max(34, Math.min(room, Math.ceil(data.height))));
 					return;
 				}
@@ -29786,6 +30042,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				if (draft && !composeFieldText(textarea)) {
 					setComposeFieldDraft(textarea, draft);
 					onRestored?.();
+					textarea.dispatchEvent(new CustomEvent("hnewhere-draft-restored", { bubbles: true }));
 				}
 			})
 			.catch(console.error);
@@ -30480,7 +30737,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		${commentBylineActionsHTML(comment, discussion, { permalink })}
 
-      </div>`, `
+      </div>${parentKey === null && discussion.related ? `<div class="meta comment-related">Related: ${escapeHTML(discussion.relatedTitle || discussion.title || "")}</div>` : ""}`, `
       <div class="comment-content">
        	<div class="text">
         		${sanitizeHTML(comment.bodyHTML, { images: commentImagesPreference }) || ""}
@@ -30939,25 +31196,76 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				}
 				rootKeys = rankedRoots.get(story.key);
 			}
+			if (best) rootKeys = await substantiveRootsFirst(thread, rootKeys, story);
 			return { discussionKey: story.key, rootKeys, story, thread, seenTime: seenTimes.get(story.key) || 0 };
 		}));
 		const entries = blendRoots(groups, options);
-		if (!best) return entries;
+		if (!best) return entries.filter((entry) => !groups.find((group) => group.discussionKey === entry.discussionKey)?.story.related);
 
 		const sources = new Map(stories.map((story) => [story.key, story.source]));
+		const related = new Set(stories.filter((story) => story.related).map((story) => story.key));
 		const ranks = new Map();
-		return entries.map((entry) => {
-			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread]);
+		return placeRelatedRoots(entries.map((entry) => {
+			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread, related.has(entry.discussionKey)]);
 			const rank = ranks.get(bucket) || 0;
 			ranks.set(bucket, rank + 1);
 			return { ...entry, sourceRank: rank };
-		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank);
+		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank), stories, threads);
 	}
 
-	function createDiscussionStream(ui, { arrival = true, onThreadsLoaded = null, refresh = false, settings = null, operation = null, replace = false } = {}) {
+	async function substantiveRootsFirst(thread, keys, story) {
+		if (!thread?.getComment || keys.length < 2) return keys;
+		const head = keys.slice(0, 10);
+		const graded = story?.source === "hn" ? (await loadCommentGrades().catch(() => null))?.threads.get(Number(parseSourceKey(story.key)?.id)) : null;
+		const low = await Promise.all(head.map(async (key) => {
+			const comment = await Promise.resolve(thread.getComment(key)).catch(() => null);
+			if (!comment || comment.deleted) return false;
+			const html = String(comment.bodyHTML || "");
+			const length = html.replace(/<[^>]*>/g, "").trim().length;
+			if (length < 200 && graded?.react.has(Number(parseSourceKey(key)?.id))) return true;
+			return length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
+		}));
+		if (!low.some(Boolean)) return keys;
+		return [...head.filter((_key, index) => !low[index]), ...head.filter((_key, index) => low[index]), ...keys.slice(10)];
+	}
+
+	async function placeRelatedRoots(entries, stories, threads) {
+		const related = new Map(stories.map((story, index) => [story.key, story.related ? threads[index] : null]).filter(([, thread]) => thread));
+		if (!related.size) return entries;
+		const chosen = [];
+		for (const [index, entry] of entries.entries()) {
+			if (!related.has(entry.discussionKey) || chosen.length >= 3) continue;
+			const comment = await related.get(entry.discussionKey).getComment(entry.key);
+			const text = String(comment?.bodyHTML || "").replace(/<[^>]*>/g, "").trim();
+			if (comment && !comment.deleted && ((comment.replyKeys?.length || 0) >= 3 || text.length >= 280)) chosen.push({ entry, index });
+		}
+		const result = entries.filter((entry) => !related.has(entry.discussionKey));
+		chosen.forEach(({ entry, index }, rank) => {
+			const minimum = rank ? 5 * rank : 1;
+			if (result.length < minimum) return;
+			const natural = entries.slice(0, index).filter((other) => !related.has(other.discussionKey)).length;
+			result.splice(Math.max(natural + rank, minimum), 0, entry);
+		});
+		return result;
+	}
+
+	async function withRelatedDiscussions(rows) {
+		if (appState || !rows.length) return rows;
+		let timer;
+		const related = await Promise.race([findPageRelatedEvent(), new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1500); })]);
+		clearTimeout(timer);
+		if (!related || related.page !== openPageKey()) return rows;
+		const own = new Set(rows.map((story) => story.key));
+		const extra = related.discussions.filter((discussion) => !own.has(discussion.key))
+			.map((discussion) => ({ ...discussion, related: true, relatedTitle: discussion.title }));
+		return extra.length ? [...rows, ...extra] : rows;
+	}
+
+	function createDiscussionStream(ui, { arrival = true, onThreadsLoaded = null, refresh = false, settings = null, operation = null, replace = false, cacheKey = null } = {}) {
 		const run = ++discussionStreamRun;
 		const opened = appState?.open;
 		const page = openPageKey();
+		const cached = cacheKey || page;
 		const current = () => run === discussionStreamRun && sidebarUI === ui && openPageKey() === page && (!appState || appState.open === opened);
 		const stories = new Map();
 		const readers = new Map();
@@ -31075,7 +31383,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			if (!painted && !readers.size && !ui.body.querySelector(".discussion-loading") && !canReconcileDiscussion(ui) && stories.size) prepareDiscussionStream([...stories.values()], ui, settings);
 			updateProgress();
 		};
-		for (const story of discussionViewCache.get(page) || []) {
+		for (const story of discussionViewCache.get(cached) || []) {
 			if (replace) break;
 			if (settings && !enabledSourceIds(settings, registeredSourceIds()).includes(story.source)) continue;
 			const cached = threadCache.get(story.key);
@@ -31102,8 +31410,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					for (const key of stories.keys()) if (!keys.has(key)) { stories.delete(key); readers.delete(key); removed = true; }
 					for (const entry of renderedComments) if (!keys.has(entry.discussionKey)) entry.element?.remove();
 					renderedComments = renderedComments.filter((entry) => keys.has(entry.discussionKey));
-					discussionViewCache.delete(page);
-					discussionViewCache.set(page, rows);
+					discussionViewCache.delete(cached);
+					discussionViewCache.set(cached, rows);
 					while (discussionViewCache.size > THREAD_CACHE_MAX) discussionViewCache.delete(discussionViewCache.keys().next().value);
 					if (removed) { revision++; await paint(); }
 				}
@@ -31133,10 +31441,17 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}
 	}
 
+	function keepDiscussionLoading(ui) {
+		const waiting = ui.body.querySelector(":scope > .discussion-loading") || discussionLoading();
+		for (const child of [...ui.body.childNodes]) if (child !== waiting) child.remove();
+		if (!waiting.isConnected) ui.body.append(waiting);
+		return waiting;
+	}
+
 	function prepareDiscussionStream(stories, ui, settings) {
 		const menuState = captureDiscussionMenu(ui);
-		const waiting = discussionLoading();
-		ui.body.replaceChildren(waiting);
+		const waiting = keepDiscussionLoading(ui);
+		mountSidebarTopicHead(ui);
 		renderedFor = openPageKey();
 		renderedDiscussions = stories;
 		renderedComments = [];
@@ -31186,18 +31501,16 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		clearArticleAnnotations();
 		clearCommentFilter({ animate: false });
 		activeCommentFilter = selection;
-		setWordmarkLocation(ui, "Discussion");
+		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && currentSidebarTopic() && !sidebarTopicView.alert) });
 		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
-		ui.body.innerHTML = "";
+		const waiting = keepDiscussionLoading(ui);
+		mountSidebarTopicHead(ui);
 
 		if (kept && !bar) {
-			ui.body.appendChild(kept._hnewhereDock.home());
+			ui.body.insertBefore(kept._hnewhereDock.home(), waiting);
 		}
-
-		const waiting = discussionLoading();
-		ui.body.appendChild(waiting);
 
 		setSidebarRestingSubtitle(ui, "");
 
@@ -31411,6 +31724,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		syncLiveBookends();
 
 		for (const [index, story] of stories.entries()) {
+			if (story.related) continue;
 			mountMoreReplies(threads[index].rootMore, threads[index], comments, story, {
 				seenTime: seenTimes.get(story.key) || 0,
 				collapsedKeys,
@@ -31757,12 +32071,13 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 	}
 
 	function renderDiscussionControls(ui, stories, { sort = "best", loadStatus = new Map(), newCommentsFirst, onSortChange } = {}) {
+		if (!appState) mountExtendedDiscussionLink(ui, stories);
 		const control = commentSortControl("comment-sort", onSortChange);
 		control.paint(sort, newCommentsFirst);
 		ui.shadow.querySelector("#app-discussion-sort, #sidebar-discussion-sort")?.replaceChildren(control.element);
 
 		stories = discussionChoices(stories);
-		const total = stories.reduce((sum, story) => sum + story.commentCount, 0);
+		const total = stories.filter((story) => !story.related).reduce((sum, story) => sum + story.commentCount, 0);
 		const view = appState?.open || ui.body;
 		const sourceState = view.sourceMenuState ||= { expanded: new Map() };
 		if (!stories.length && !loadStatus.size) {
@@ -32071,7 +32386,7 @@ href="${escapeHTML(href)}" target="_blank" rel="noopener" title="${linkTitle}"${
 		};
 		const section = (source, live, rows) => {
 			const accordion = getSource(source.id)?.hasSubsources;
-			if (!accordion && source.stories.length === 1) return rows;
+			if (!accordion && source.stories.length === 1 && source.id !== "related") return rows;
 
 			const key = (live ? "live:" : "other:") + source.id;
 			const list = id + "-" + escapeHTML(key);
@@ -32584,7 +32899,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 			setSidebarStage(ui, "comments");
 
-			await stream.finish(loaded);
+			await stream.finish(await withRelatedDiscussions(loaded));
 		} catch (e) {
 			operation?.record("render", { status: "unavailable" });
 			console.error(e);
@@ -36684,6 +36999,15 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		return wrapper;
 	}
 
+	function promoteQuotedParagraphs(root) {
+		for (const paragraph of root.querySelectorAll(":scope > p")) {
+			const text = paragraph.textContent.trim();
+			if (text.length > 2 && /^[\u201c\u201e\u00ab"]/.test(text) && /[\u201d\u201c\u00bb"][.!?]?$/.test(text) && !/[\u201d\u00bb"]./.test(text.slice(1, -2))) {
+				paragraph.classList.add("comment-quote-promoted");
+			}
+		}
+	}
+
 	function promoteWholeParagraphQuote(wrapper) {
 		const paragraph = wrapper?.closest("p");
 
@@ -37164,6 +37488,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 	function teardownSurfaces() {
 		clearArticleAnnotations();
+		sidebarTopicView = null;
 
 		for (const id of [
 			BUTTON_PENDING_ID,
@@ -37524,6 +37849,11 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 	}
 
 	async function syncDiscussions(ui, stories, onThreadsLoaded = null, { found: alreadyFound = null, refresh = true, redditReady = null } = {}) {
+		const topic = appState ? null : currentSidebarTopic();
+		if (topic) {
+			if (topic.discussions.length) await renderDiscussions(topic.discussions, ui, { cacheKey: "topic:" + topic.id, refresh: true });
+			return;
+		}
 		const operation = beginSyncOperation("discussion", { redditReady });
 		setSidebarStage(ui, "discussion");
 		try {
@@ -37534,7 +37864,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			stream.offer(stories);
 			const found = alreadyFound || await discoverAll(pageAddresses(), settings, { force: !sharedRefreshSince, saved: stories, onPartial: stream.offer, operation });
 			const next = disambiguateLabels(dedupeDiscussions([...found, ...stories]).sort(compareStoriesByDiscussion));
-			await stream.finish(next);
+			await stream.finish(await withRelatedDiscussions(next));
 			if (!next.length && stream.current()) {
 				renderedDiscussions = [];
 				sidebarHasDiscussion = false;
@@ -37675,7 +38005,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			if (!current()) return;
 			for (let index = 0; index < nextStories.length; index++) {
 				const story = nextStories[index];
-				if (!retained.has(story.key)) syncMoreReplies(threads[index]?.rootMore, threads[index], comments, story, {
+				if (!retained.has(story.key) && !story.related) syncMoreReplies(threads[index]?.rootMore, threads[index], comments, story, {
 					seenTime: seenTimes.get(story.key) || 0, collapsedKeys, generation, parentKey: null,
 					sorting: { sort: settings.commentSort, unreadFirst: settings.newCommentsFirst },
 				});
@@ -39061,7 +39391,6 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 		border-radius:14px;
 	}
 
-
 	.app-settings-body {
 		flex-direction:column;
 	}
@@ -39137,6 +39466,26 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	margin-top:-4px;
 	background:inherit;
 	transform:rotate(45deg);
+}
+
+.app-tip.icon-tip {
+	position:fixed;
+	z-index:2147483647;
+	transform:none;
+	text-align:left;
+	letter-spacing:normal;
+	text-transform:none;
+}
+
+.app-tip.icon-tip::before {
+	top:-4px;
+	left:var(--tip-arrow, 50%);
+	margin:0 0 0 -4px;
+}
+
+.app-tip.icon-tip.is-above::before {
+	top:auto;
+	bottom:-4px;
 }
 
 .app-tip.is-flipped::before {
@@ -39681,6 +40030,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	display:none !important;
 }
 
+.reader-collection-section { margin:0; padding:10px 12px 4px; color:var(--muted); font-size:11px; font-weight:600; }
 `;
 
 	const SEARCH_CSS = `
@@ -39801,6 +40151,252 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	align-self:center;
 }
 
+`;
+
+	const TOPIC_TABS_CSS = `
+#app-list-view {
+	display:flex;
+	flex:0 0 auto;
+	gap:16px;
+	padding:0 12px;
+	border-bottom:1px solid var(--border-soft);
+}
+
+#app-list-view[hidden] { display:none; }
+
+#app-list-view button {
+	min-height:30px;
+	margin:0 0 -1px;
+	padding:0 2px;
+	border:0;
+	border-bottom:2px solid transparent;
+	background:none;
+	color:var(--muted);
+	font:600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	white-space:nowrap;
+	cursor:pointer;
+}
+
+#app-list-view button:hover { color:var(--text); }
+#app-list-view button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--accent); }
+#app-list-view button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+`;
+
+	const TOPIC_CARD_CSS = `
+.app-topic-meta { color:var(--muted); font-size:11px; }
+.app-topic-more { min-height:36px; padding:6px 0; }
+.app-topic-more-status { color:var(--muted); }
+.app-topic-list-row {
+	position:relative;
+	border-bottom:1px solid var(--border-soft);
+}
+
+.app-topic-row {
+	display:flex;
+	align-items:center;
+	gap:10px;
+	box-sizing:border-box;
+	width:100%;
+	min-height:52px;
+	padding:8px 44px 8px 12px;
+	border:0;
+	background:none;
+	color:var(--text);
+	text-align:left;
+	font:inherit;
+	cursor:pointer;
+}
+
+@media (hover: hover) {
+	.app-topic-list-row:hover { background:var(--hover-tint); }
+}
+.app-topic-list-row:has(> .app-topic-row[aria-current]) { background:var(--open-row); }
+.app-topic-row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.app-topic-row:not(.is-unread) .app-topic-name { color:var(--muted); }
+.app-topic-media {
+	display:block;
+	flex:none;
+	position:relative;
+	width:54px;
+	height:44px;
+	border-radius:6px;
+	overflow:hidden;
+	background:var(--hover-tint);
+}
+.app-topic-row .app-topic-media { overflow:visible; }
+
+.app-topic-icon {
+	display:grid;
+	place-items:center;
+	flex:none;
+	width:24px;
+	height:24px;
+	border-radius:5px;
+	background:var(--hover-tint);
+	color:var(--text);
+	background:color-mix(in srgb, hsl(var(--topic-icon-hue) 58% 52%) 15%, var(--surface));
+	color:color-mix(in srgb, hsl(var(--topic-icon-hue) 65% 48%) 45%, var(--text));
+}
+
+.app-topic-icon > svg { width:18px; height:18px; }
+.app-topic-media > .app-topic-icon {
+	width:100%;
+	height:100%;
+	border-radius:inherit;
+}
+.app-topic-media > .app-topic-icon > svg { width:26px; height:26px; }
+.app-topic-header > .app-topic-media { width:24px; height:24px; }
+.app-topic-header > .app-topic-media svg { width:18px; height:18px; }
+
+.app-topic-picture {
+	display:block;
+	position:absolute;
+	inset:0;
+	width:100%;
+	height:100%;
+	border-radius:inherit;
+	object-fit:cover;
+	opacity:0;
+}
+
+.app-topic-picture[data-loaded] { opacity:1; }
+.app-topic-media:has(> .app-topic-picture[data-loaded]) > .app-topic-icon { visibility:hidden; }
+.app-topic-picture[src*="/Flag_of_" i] { object-fit:contain; }
+.app-topic-picture[src*="screenshot" i] { object-position:center bottom; }
+.app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
+.app-topic-meta { display:flex; align-items:center; flex-wrap:wrap; }
+.app-topic-stat { display:inline-flex; align-items:center; gap:4px; }
+.app-topic-stat :is(svg, .app-people) { flex:none; width:13px; height:13px; }
+.app-topic-stat .app-people::after { -webkit-mask-size:13px 13px; mask-size:13px 13px; }
+.app-topic-stat-sep { padding:0 6px; }
+.app-topic-stat-unit { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+
+@media (pointer:coarse) {
+	.app-topic-row { padding-inline-start:16px; }
+}
+`;
+
+	const INTEREST_CARD_CSS = `
+.app-interest-cards {
+	display:grid;
+	gap:12px;
+	padding:6px 16px 20px;
+}
+
+.app-interest-card {
+	--rail-glyph:#fff;
+	--rail-knock:oklch(44% .09 var(--interest-hue, 150));
+	position:relative;
+	display:block;
+	width:100%;
+	height:136px;
+	padding:0;
+	overflow:hidden;
+	border:0;
+	border-radius:14px;
+	background:var(--accent);
+	background:oklch(44% .09 var(--interest-hue, 150));
+	color:#fff;
+	font:inherit;
+	text-align:start;
+	cursor:pointer;
+	isolation:isolate;
+}
+
+.app-interest-card:focus-visible {
+	outline:2px solid var(--accent);
+	outline-offset:2px;
+}
+
+.app-interest-art {
+	position:absolute;
+	inset:0;
+	display:flex;
+	align-items:center;
+	justify-content:flex-end;
+	padding-inline-end:20px;
+	opacity:.2;
+}
+
+.app-interest-art svg {
+	width:104px;
+	height:104px;
+}
+
+.app-interest-art .rail-hn {
+	transform:scale(4);
+	transform-origin:right center;
+}
+
+.app-interest-card .app-topic-media {
+	position:absolute;
+	inset:0;
+	width:auto;
+	height:auto;
+	border-radius:0;
+	background:none;
+}
+
+.app-interest-card .app-topic-icon {
+	display:none;
+}
+
+.app-interest-card .app-topic-picture:not([data-loaded]) {
+	opacity:0;
+}
+
+.app-interest-scrim {
+	position:absolute;
+	inset:0;
+	background:linear-gradient(to top, rgb(0 0 0 / .72), rgb(0 0 0 / .28) 55%, rgb(0 0 0 / 0));
+}
+
+.app-interest-card:not(:has(.app-topic-picture[data-loaded])) .app-interest-scrim {
+	display:none;
+}
+
+.app-interest-overlay {
+	position:absolute;
+	inset:auto 0 0;
+	display:grid;
+	gap:4px;
+	padding:12px 14px 13px;
+}
+
+.app-interest-eyebrow {
+	display:flex;
+	align-items:center;
+	gap:6px;
+	font-size:11px;
+	font-weight:700;
+	letter-spacing:.06em;
+	text-transform:uppercase;
+}
+
+.app-interest-eyebrow svg {
+	width:14px;
+	height:14px;
+}
+
+.app-interest-eyebrow .rail-hn {
+	min-width:0;
+	height:12px;
+	padding:0 2px;
+	border-radius:3px;
+	font-size:7px;
+}
+
+.app-interest-headline {
+	display:-webkit-box;
+	overflow:hidden;
+	font-size:18px;
+	font-weight:700;
+	line-height:1.22;
+	text-wrap:balance;
+	text-shadow:0 1px 2px rgb(0 0 0 / .25);
+	-webkit-box-orient:vertical;
+	-webkit-line-clamp:2;
+}
 `;
 
 	const SIDEBAR_HOME_CSS = `
@@ -39976,8 +40572,10 @@ ${SEARCH_CSS}
 	overscroll-behavior:contain;
 }
 
-.browse-home #browse-list:has(.sidebar-saved-list:not([hidden])) { padding:0; }
+.browse-home #browse-list:has(.sidebar-saved-list:not([data-loading])) { padding:0; }
+.browse-home #browse-list:has(.sidebar-saved-list[data-loading]) { position:relative; }
 .sidebar-saved-list { height:100%; }
+.sidebar-saved-list[data-loading] { position:absolute; inset:0; visibility:hidden; }
 
 .browse-home .browse-row {
 	position:relative;
@@ -40006,6 +40604,10 @@ ${SEARCH_CSS}
 
 .browse-home .browse-row:not(.is-unread) .browse-title-link {
 	color:var(--muted);
+}
+
+.browse-home .reader-collection-row:not(.is-unread) .browse-title-link {
+	color:var(--text);
 }
 
 .browse-home .browse-site {
@@ -40114,9 +40716,9 @@ ${SEARCH_CSS}
 #browse-home-search-toggle {
 	flex:0 0 auto;
 	box-sizing:border-box;
-	width:40px;
+	width:36px;
 	height:36px;
-	padding:9px 12px;
+	padding:9px 10px;
 	border-bottom:2px solid transparent;
 	border-radius:0;
 }
@@ -40132,9 +40734,9 @@ ${SEARCH_CSS}
 	flex:1 1 auto;
 	min-width:0;
 	align-items:center;
-	gap:2px;
+	gap:0;
 	margin:0;
-	padding:0 8px 0 0;
+	padding:0;
 	overflow-x:auto;
 	scrollbar-width:none;
 	background:transparent;
@@ -40157,7 +40759,7 @@ ${SEARCH_CSS}
 	min-width:40px;
 	min-height:36px;
 	margin:0;
-	padding:9px 12px;
+	padding:9px 8px;
 	border:0;
 	border-bottom:2px solid transparent;
 	background:none;
@@ -40270,8 +40872,24 @@ ${SEARCH_CSS}
 	margin:0;
 	padding:12px;
 }
-`;
 
+${TOPIC_TABS_CSS}
+${TOPIC_CARD_CSS}
+.browse-home #app-list-view { border-bottom:0; }
+.sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
+.sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
+.sidebar-topic > .sidebar-topic-alert { margin:-6px 0 6px; }
+.sidebar-topic-alert a { color:var(--text); text-decoration:none; }
+.sidebar-topic-alert a:is(:hover, :focus-visible) { text-decoration:underline; }
+.sidebar-topic h3 a { color:inherit; text-decoration:none; }
+.sidebar-topic h3 a:is(:hover, :focus-visible) { text-decoration:underline; }
+#panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
+#panel.topic-view .sidebar-extended-link { display:none; }
+#comments-content > .no-discussion { margin:0; padding:12px; }
+#sidebar-discussion-tools .sidebar-extended-link { display:inline-block; width:auto; height:auto; margin:0 auto 0 4px; padding:2px 0; border:0; border-radius:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
+#sidebar-discussion-tools .sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
+.comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
+`;
 
 	const APP_CSS = `
 ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (_, state = "") => "#panel.app-docked" + state)}
@@ -40555,6 +41173,12 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	--rail-knock:var(--rail-bg);
 }
 
+#app-rail #app-rail-interests {
+	display:none;
+}
+
+${INTEREST_CARD_CSS}
+
 #app-rail .rail-button.rail-empty {
 	display:none;
 }
@@ -40828,32 +41452,7 @@ ${TIP_CSS}
 	margin-left:auto;
 }
 
-#app-list-view {
-	display:flex;
-	flex:0 0 auto;
-	gap:16px;
-	padding:0 12px;
-	border-bottom:1px solid var(--border-soft);
-}
-
-#app-list-view[hidden] { display:none; }
-
-#app-list-view button {
-	min-height:30px;
-	margin:0 0 -1px;
-	padding:0 2px;
-	border:0;
-	border-bottom:2px solid transparent;
-	background:none;
-	color:var(--muted);
-	font:600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-	white-space:nowrap;
-	cursor:pointer;
-}
-
-#app-list-view button:hover { color:var(--text); }
-#app-list-view button[aria-selected="true"] { border-bottom-color:var(--accent); color:var(--accent); }
-#app-list-view button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+${TOPIC_TABS_CSS}
 
 ${APP_ICON_CSS}
 ${DISCUSSION_TOOLS_CSS}
@@ -41313,6 +41912,15 @@ ${BOOKMARK_DIALOG_CSS}
 	font:normal .77em/1.45 var(--topic-sans);
 }
 .app-topic-article .bc-reader-byline { margin:.55em 0 0; }
+.app-topic-trail { display:flex; flex-wrap:nowrap; align-items:center; gap:0 2px; min-width:0; margin:0 0 .45em; overflow:hidden; border:0; color:var(--topic-secondary); font:normal .75em/1.45 var(--topic-sans); white-space:nowrap; }
+.app-topic-crumb, .app-topic-crumb-more { padding:1px 2px; border:0; background:none; color:inherit; font:inherit; text-decoration:none; cursor:pointer; }
+.app-topic-trail > .app-topic-crumb { flex:0 1000000 auto; min-width:1.5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-topic-trail > .app-topic-crumb:first-child { flex-shrink:1; }
+.app-topic-trail > .app-topic-crumb:nth-last-child(2):not(:first-child) { flex-shrink:100000; }
+.app-topic-trail > :is(.app-topic-crumb-sep, .app-topic-crumb-more) { flex:none; }
+button:is(.app-topic-crumb, .app-topic-crumb-more):is(:hover, :focus-visible) { color:var(--reader-link); text-decoration:underline; }
+span.app-topic-crumb { cursor:default; }
+.app-topic-crumb-sep { padding:0 1px; }
 .app-topic-illustration { margin:0 0 1.45em; }
 .app-topic-brief-section .app-topic-illustration { margin:1em 0 0; }
 .app-topic-illustration img { display:block; width:100%; height:auto; max-height:min(48dvh, 23em); object-fit:contain; }
@@ -41353,6 +41961,8 @@ ${BOOKMARK_DIALOG_CSS}
 .app-topic-chronology time { padding-top:.15em; color:var(--topic-secondary); font:600 .75em/1.25 var(--topic-sans); font-variant-numeric:tabular-nums; }
 .app-topic-chronology time b { display:block; color:var(--reader-ink); font-size:1.85em; }
 .app-topic-chronology time span { display:block; font-weight:400; }
+.app-topic-chronology .app-topic-event { grid-column:2; }
+.app-topic-chronology time.app-topic-same-day { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .app-topic-event { position:relative; padding:0 0 1.3em 1.1em; border-inline-start:1px solid var(--reader-rule); }
 .app-topic-event::before {
 	content:"";
@@ -41450,6 +42060,12 @@ ${BOOKMARK_DIALOG_CSS}
 	font-family:var(--app-ui-font);
 }
 .app-topic-thread-detail[data-focused] .app-topic-thread-more { display:none; }
+@media (min-width:701px) {
+	.app-topic-discussions .compose-area { position:sticky; z-index:3; bottom:8px; margin:auto 0 0; }
+	.app-topic-discussions .compose-area > .app-compose-bar { position:static; margin:0; }
+	.app-topic-discussions .compose-area > .compose-toggle { right:10px; bottom:-2px; }
+	.app-topic-thread-detail:has(> .compose-area) { padding-bottom:0; }
+}
 .app-topic-discussions .app-compose-bar .compose-field { box-shadow:0 3px 12px #0002; }
 .app-topic-discussions .app-compose-bar .composer-text { min-width:0; }
 .app-topic-discussions .composer-text { --composer-placeholder-color:var(--topic-secondary); }
@@ -41584,92 +42200,7 @@ ${BOOKMARK_DIALOG_CSS}
 	-webkit-line-clamp:3;
 	overflow:hidden;
 }
-.app-topic-meta { color:var(--muted); font-size:11px; }
-.app-topic-more { min-height:36px; padding:6px 0; }
-.app-topic-more-status { color:var(--muted); }
-.app-topic-list-row {
-	position:relative;
-	border-bottom:1px solid var(--border-soft);
-}
-
-.app-topic-row {
-	display:flex;
-	align-items:center;
-	gap:10px;
-	box-sizing:border-box;
-	width:100%;
-	min-height:52px;
-	padding:8px 44px 8px 12px;
-	border:0;
-	background:none;
-	color:var(--text);
-	text-align:left;
-	font:inherit;
-	cursor:pointer;
-}
-
-@media (hover: hover) {
-	.app-topic-list-row:hover { background:var(--hover-tint); }
-}
-.app-topic-list-row:has(> .app-topic-row[aria-current]) { background:var(--open-row); }
-.app-topic-row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.app-topic-row:not(.is-unread) .app-topic-name { color:var(--muted); }
-.app-topic-media {
-	display:block;
-	flex:none;
-	position:relative;
-	width:54px;
-	height:44px;
-	border-radius:6px;
-	overflow:hidden;
-	background:var(--hover-tint);
-}
-.app-topic-row .app-topic-media { overflow:visible; }
-
-.app-topic-icon {
-	display:grid;
-	place-items:center;
-	flex:none;
-	width:24px;
-	height:24px;
-	border-radius:5px;
-	background:var(--hover-tint);
-	color:var(--text);
-	background:color-mix(in srgb, hsl(var(--topic-icon-hue) 58% 52%) 15%, var(--surface));
-	color:color-mix(in srgb, hsl(var(--topic-icon-hue) 65% 48%) 45%, var(--text));
-}
-
-.app-topic-icon > svg { width:18px; height:18px; }
-.app-topic-media > .app-topic-icon {
-	width:100%;
-	height:100%;
-	border-radius:inherit;
-}
-.app-topic-media > .app-topic-icon > svg { width:26px; height:26px; }
-.app-topic-header > .app-topic-media { width:24px; height:24px; }
-.app-topic-header > .app-topic-media svg { width:18px; height:18px; }
-
-.app-topic-picture {
-	display:block;
-	position:absolute;
-	inset:0;
-	width:100%;
-	height:100%;
-	border-radius:inherit;
-	object-fit:cover;
-	opacity:0;
-}
-
-.app-topic-picture[data-loaded] { opacity:1; }
-.app-topic-media:has(> .app-topic-picture[data-loaded]) > .app-topic-icon { visibility:hidden; }
-.app-topic-picture[src*="/Flag_of_" i] { object-fit:contain; }
-.app-topic-picture[src*="screenshot" i] { object-position:center bottom; }
-.app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
-.app-topic-meta { display:block; }
-
-@media (pointer:coarse) {
-	.app-topic-row { padding-inline-start:16px; }
-}
+${TOPIC_CARD_CSS}
 
 .app-selection-bar {
 	--selection-bar-surface:#fff;
@@ -41801,7 +42332,6 @@ ${BOOKMARK_DIALOG_CSS}
 #app-list-body > .reader-collection-empty:only-child { flex-direction:column; }
 #app-list-body .reader-collection-empty p { margin:0 0 6px; }
 
-.reader-collection-section { margin:0; padding:10px 12px 4px; color:var(--muted); font-size:11px; font-weight:600; }
 .reader-saved-quotes { padding-right:12px; }
 .reader-saved-quotes summary { cursor:pointer; font-weight:600; }
 #app .app-collection-filter[data-filtered] { color:var(--accent); }
@@ -42396,7 +42926,6 @@ header .item-action-link {
 #app-bar-back,
 #app-search,
 #app-list-heading,
-#app-list-tags,
 #app-next {
 	display:none !important;
 }
@@ -43074,6 +43603,10 @@ header .item-action-link {
 		background:var(--hover-tint);
 	}
 
+	#app-rail #app-rail-interests:not([hidden]) {
+		display:flex;
+	}
+
 	#app-rail #app-rail-search {
 		display:none;
 	}
@@ -43172,59 +43705,9 @@ header .item-action-link {
 		font-size:16px;
 	}
 
-	#app-list-tags:not([hidden]) {
-		display:flex !important;
-		gap:6px;
-		padding:8px 16px 10px;
-		overflow-x:auto;
-		scrollbar-width:none;
-	}
-
-	#app-list-tags::-webkit-scrollbar {
-		display:none;
-	}
-
-	#app-list-tags .front-page-topic {
-		flex:0 0 auto;
-	}
-
-	@media (pointer: coarse) {
-		#app-list-tags .front-page-topic {
-			gap:6px;
-			height:32px;
-			padding:0 12px 0 10px;
-			border-radius:16px;
-			font-size:13px;
-		}
-	}
-
 	#app-list-body > .browse-empty:only-child {
 		position:static;
 		min-height:50vh;
-	}
-
-	#app-list-tags .rail-hn {
-		min-width:0;
-		height:13px;
-		padding:0 2px;
-		border-radius:3px;
-		background:var(--accent);
-		color:var(--accent-ink);
-		font-size:7px;
-	}
-
-	#app-list-tags [aria-pressed="true"] .rail-hn {
-		background:var(--accent-ink);
-		color:var(--accent);
-	}
-
-	#app-list-tags .rail-monogram {
-		color:var(--accent);
-		font-size:9px;
-	}
-
-	#app-list-tags [aria-pressed="true"] .rail-monogram {
-		color:inherit;
 	}
 
 	#app[data-searching] #app-rail,
@@ -43634,6 +44117,8 @@ header .item-action-link {
 	const APP_ICON = (paths) =>
 		`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${paths}</svg>`;
 
+	const APP_INTERESTS_ICON = APP_ICON('<g fill="currentColor"><path d="M8 1.4a4.8 4.8 0 0 0-4.8 4.8c0 1.6.8 2.8 1.7 3.8.6.7.9 1.2.9 1.7h4.4c0-.5.3-1 .9-1.7.9-1 1.7-2.2 1.7-3.8A4.8 4.8 0 0 0 8 1.4z"/><rect x="5.8" y="12.4" width="4.4" height="1.15" rx=".58"/><rect x="6.4" y="14.15" width="3.2" height="1.1" rx=".55"/></g><path d="M5.4 6.3a2.6 2.6 0 0 1 2.3-2.6" fill="none" stroke-width="1.1" stroke-linecap="round" style="stroke:var(--rail-knock, #fff)"/>');
+
 	const APP_HEADLINES = {
 		view: "top-stories",
 		label: "Headlines",
@@ -43649,7 +44134,7 @@ header .item-action-link {
 	const APP_VIEWS = [
 		{
 			id: "all",
-			label: "All\u00a0Front\u00a0Pages",
+			label: "Front\u00a0Pages",
 			icon: APP_ICON('<path fill="currentColor" fill-rule="evenodd" d="M2.5 2.5h9a1 1 0 0 1 1 1V5h1a1 1 0 0 1 1 1v6.2a1.8 1.8 0 0 1-1.8 1.8H3.3a1.8 1.8 0 0 1-1.8-1.8V3.5a1 1 0 0 1 1-1zm10 4v5.7a.5.5 0 0 0 1 0V6.5zM4 4.5v3h6v-3zm0 4.5v1.2h6V9zm0 2.3v1.2h6v-1.2z"/>'),
 		},
 		{
@@ -46243,10 +46728,11 @@ ${readerMenuHTML()}
 <button id="app-search" class="app-stack-button" type="button" aria-label="Search the list" aria-expanded="false" aria-controls="app-search-page" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
 <div id="app-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="app-search-input" class="app-search-input" type="search" placeholder="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search Backchannel"><button id="app-search-close" class="app-search-close" type="button">Cancel</button></div><div id="app-search-results" class="app-search-results"></div></div>
 <nav id="app-rail" aria-label="Views">
-<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutTip("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
+<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutName("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
 <div class="rail-rule" aria-hidden="true"></div>
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
 ${APP_VIEWS.map((view) => appRailButtonHTML(view.id, view.label, view.icon, { disabled: true })).join("\n")}
+<button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
 <div id="app-rail-rule" class="rail-rule" aria-hidden="true"></div>
 <div id="app-rail-sources"></div>
 <div class="rail-spacer"></div>
@@ -46272,10 +46758,9 @@ ${listViewControls}
 <div id="app-list-pull" class="app-list-pull" aria-hidden="true"></div>
 <div id="app-list-heading" class="app-list-heading"><button id="app-list-heading-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="app-list-heading-text"></span></button><span class="app-pane-actions">${frontPageUnreadFilterHTML("app-heading-unread-filter", "app-list-body")}${collectionFilterHTML()}</span></div>
 <div id="app-list-view" role="tablist" aria-label="Link view" hidden>
-<button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
 <button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="app-list-body" tabindex="-1">By topic</button>
+<button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
 </div>
-<div id="app-list-tags" class="app-list-tags" role="group" aria-label="Filters" hidden></div>
 <div id="app-list-topic" class="app-topic-header" hidden>
 <button id="app-list-topic-back" class="app-head-icon app-byline-icon" type="button" aria-label="Back to topics" title="Back to topics">${APP_BACK_ICON}</button>
 <button type="button" class="app-topic-summary" id="app-list-topic-article" aria-label="Read topic\u00a0article"><strong id="app-list-topic-title"></strong><span id="app-list-topic-count" class="app-topic-meta"></span></button>
@@ -46291,7 +46776,7 @@ ${readingListShareHTML()}
 <div class="toast-viewport">${TOAST_HTML}</div>
 <div id="app-reading">
 <section id="app-article" aria-label="Article">
-<div class="app-pane-head"><button id="app-toggle-list" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Front\u00a0Pages" title="${escapeHTML(appShortcutTip("front-pages"))}">${APP_LIST_TOGGLE_ICON}</button><span class="app-pane-middle"><span id="app-article-actions" class="app-article-actions" hidden></span><button id="app-view-toggle" class="app-head-icon app-article-disc app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutTip("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
+<div class="app-pane-head"><button id="app-toggle-list" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Front\u00a0Pages" title="${escapeHTML(appShortcutName("front-pages"))}">${APP_LIST_TOGGLE_ICON}</button><span class="app-pane-middle"><span id="app-article-actions" class="app-article-actions" hidden></span><button id="app-view-toggle" class="app-head-icon app-article-disc app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutName("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
 <div id="app-article-scroll">
 <div id="app-article-body" class="app-article-body" data-mode="empty"><div class="app-article-note">Pick an article to read it here, with what people said about it beside it.</div></div>
 <nav id="app-article-coverage" class="app-article-nav" aria-labelledby="app-article-coverage-title" hidden><h2 id="app-article-coverage-title">Related coverage</h2><ul></ul></nav>
@@ -46429,7 +46914,12 @@ ${readingListShareHTML()}
 		await refreshAppSources({ startup: true });
 		if (linkedTopic && appState.topicArticleIntent === linkedTopic) {
 			const index = await loadSharedTopicIndex();
-			const topic = index?.topics.get(linkedTopic) || index?.topics.get(index.redirects?.get(linkedTopic));
+			let topic = index?.topics.get(linkedTopic) || index?.topics.get(index.redirects?.get(linkedTopic));
+			if (!topic) {
+				const placement = await loadTopicPlacement();
+				const node = placement?.nodes[placement.nodeAt.get(linkedTopic) ?? placement.nodeAt.get(placement.redirects.get(linkedTopic))];
+				if (node) topic = { id: node.id, kind: node.level, label: node.name };
+			}
 			if (topic && appState.topicArticleIntent === linkedTopic) {
 				const group = { ...topic, rows: [], extraRows: [] };
 				openAppTopicArticle(group, { standalone: true });
@@ -46461,6 +46951,7 @@ ${readingListShareHTML()}
 		const allLinksTab = shadow.getElementById("app-all-links-tab");
 		const topicsTab = shadow.getElementById("app-topics-tab");
 		allLinksTab.onclick = () => setAppTopicsMode(false);
+		shadow.getElementById("app-rail-interests").onclick = () => chooseAppView("interests");
 		topicsTab.onclick = () => setAppTopicsMode(true);
 		shadow.getElementById("app-list-view").addEventListener("keydown", (event) => {
 			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -46490,14 +46981,6 @@ ${readingListShareHTML()}
 		for (const button of rail.querySelectorAll("[data-app-view]:disabled")) {
 			button.disabled = false;
 		}
-
-		shadow.querySelector("#app-list-tags").addEventListener("click", (event) => {
-			const chip = event.target?.closest?.("[data-app-view]");
-
-			if (chip) {
-				chooseAppView(chip.dataset.appView === appState?.view ? "all" : chip.dataset.appView);
-			}
-		});
 
 		shadow.querySelector("#app-mark-read").onclick = () => {
 			markAppViewRead().catch(console.error);
@@ -46844,7 +47327,8 @@ ${readingListShareHTML()}
 
 		let phoneStage = null;
 
-		window.matchMedia("(max-width: 700px)").addEventListener("change", () => {
+		window.matchMedia("(max-width: 700px)").addEventListener("change", (event) => {
+			if (!event.matches && appState?.view === "interests") chooseAppView("all");
 			setAppSearchOpen(false);
 			settleAppList();
 			setAppViewMenuOpen(false);
@@ -47243,11 +47727,10 @@ ${readingListShareHTML()}
 			showAppTip(focused);
 		});
 
-		const pills = shadow.querySelector("#app-list-tags");
 		let fit = "";
 
 		const refit = new ResizeObserver(() => {
-			const next = appIsPhone() ? `p${pills.clientWidth}` : `d${section.clientHeight}`;
+			const next = appIsPhone() ? "p" : `d${section.clientHeight}`;
 
 			if (appState?.ui.shadow === shadow && next !== fit) {
 				fit = next;
@@ -47259,7 +47742,6 @@ ${readingListShareHTML()}
 		});
 
 		refit.observe(section);
-		refit.observe(pills);
 		rail.addEventListener("scroll", hideAppTip);
 		rail.addEventListener("click", hideAppTip);
 
@@ -47584,12 +48066,6 @@ ${readingListShareHTML()}
 
 		appState.railOrder = order;
 		appState.railOrderRevision = (appState.railOrderRevision || 0) + 1;
-		const tags = appState.ui.shadow.querySelector("#app-list-tags");
-		const chips = new Map([...tags.children].map((chip) => [chip.dataset.appView, chip]));
-
-		for (const view of visible) {
-			if (chips.has(view)) tags.append(chips.get(view));
-		}
 		appRailOrderSave = appRailOrderSave.catch(console.error).then(() => save(STORAGE.appRailOrder, order));
 		appRailOrderSave.catch(console.error);
 	}
@@ -47755,12 +48231,8 @@ ${readingListShareHTML()}
 		if (state.hasHeadlines) filters.unshift(APP_HEADLINES);
 		holder._cancelReorder?.();
 
-		state.ui.shadow.querySelector("#app-list-tags").innerHTML = filters
-			.map(
-				(filter) =>
-					`<button type="button" class="front-page-topic" data-app-view="${escapeHTML(filter.view)}" aria-pressed="false">${filter.mark}<span>${escapeHTML(filter.label)}</span></button>`,
-			)
-			.join("");
+		state.railMenuFilters = filters;
+		state.ui.shadow.getElementById("app-rail-interests").hidden = !filters.length;
 
 		holder.innerHTML = filters.map((filter) => appRailButtonHTML(filter.view, filter.label, filter.railMark ?? filter.mark, { reorderable: filter !== APP_HEADLINES })).join("");
 
@@ -48204,12 +48676,14 @@ ${readingListShareHTML()}
 		closeAppRowMenu();
 		const { view, bulk, ui: { shadow } } = appState;
 		menu.setAttribute("aria-label", appViewLabel(view));
-		const items = appViewIsFrontPage(view) ? [
+		const synced = lastSyncedText(shadow.getElementById("app-list-sync"));
+		const frontPage = appViewIsFrontPage(view);
+		const items = frontPage || view === "interests" ? [
+			...(synced ? [{ heading: synced }] : []),
 			{ label: "Sync", run: () => shadow.getElementById("app-list-sync").click() },
-			{ rule: true },
-			{ label: "Mark all as read", run: () => markAppViewRead().catch(console.error) },
+			...(frontPage ? [{ rule: true }, { label: "Mark all as read", run: () => markAppViewRead().catch(console.error) }] : []),
 		] : [];
-		items.push({
+		if (view !== "interests") items.push({
 			id: "app-menu-select-links",
 			label: bulk ? "Stop selecting" : "Select links",
 			disabled: !appListCanSelect(shadow),
@@ -48371,10 +48845,12 @@ ${readingListShareHTML()}
 		shadow?.querySelector("#app-list-heading-button")?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-collection-filter[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('#app-list-body .browse-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 	}
 
 	function appViewLabel(view) {
 		if (view === APP_HEADLINES.view) return APP_HEADLINES.label;
+		if (view === "interests") return "Interests";
 
 		if (view.startsWith("source:")) {
 			const id = view.slice("source:".length);
@@ -48399,21 +48875,21 @@ ${readingListShareHTML()}
 		const search = state.ui.shadow.querySelector("#app-rail-search");
 
 		const filtered = frontPageViewIsFiltered(state.view);
-		const tags = state.ui.shadow.querySelector("#app-list-tags");
 
 		for (const button of state.ui.shadow.querySelectorAll("#app-rail [data-app-view]")) {
 			const current =
 				!searching &&
-				(button.dataset.appView === state.view || (filtered && appIsPhone() && button.dataset.appView === "all"));
+				button.dataset.appView === state.view;
 
 			button.classList.toggle("is-current", current);
 			button.setAttribute("aria-pressed", String(current));
 		}
 
-		tags.hidden = !tags.children.length || !appViewIsFrontPage(state.view);
-
-		for (const chip of tags.children) {
-			chip.setAttribute("aria-pressed", String(chip.dataset.appView === state.view));
+		const interests = state.ui.shadow.getElementById("app-rail-interests");
+		if (interests) {
+			const current = !searching && (filtered || state.view === "interests");
+			interests.classList.toggle("is-current", current);
+			interests.setAttribute("aria-pressed", String(current));
 		}
 
 		search.classList.toggle("is-current", searching);
@@ -48442,8 +48918,8 @@ ${readingListShareHTML()}
 
 	function revealAppFilter() {
 		const state = appState;
-		const phone = appIsPhone();
-		const container = state.ui.shadow.querySelector(phone ? "#app-list-tags" : "#app-rail-sources");
+		if (appIsPhone()) return true;
+		const container = state.ui.shadow.querySelector("#app-rail-sources");
 		const control = [...container.querySelectorAll("[data-app-view]")].find((each) => each.dataset.appView === state.view);
 
 		if (!control) {
@@ -48457,9 +48933,7 @@ ${readingListShareHTML()}
 		const style = getComputedStyle(container);
 		const frame = container.getBoundingClientRect();
 		const box = control.getBoundingClientRect();
-		const [start, end, scroll, before, after] = phone
-			? ["left", "right", "scrollLeft", style.paddingLeft, style.paddingRight]
-			: ["top", "bottom", "scrollTop", style.scrollPaddingTop, style.scrollPaddingBottom];
+		const [start, end, scroll, before, after] = ["top", "bottom", "scrollTop", style.scrollPaddingTop, style.scrollPaddingBottom];
 		const early = frame[start] + (parseFloat(before) || 0) - box[start];
 		const late = box[end] - (frame[end] - (parseFloat(after) || 0));
 
@@ -48521,6 +48995,175 @@ ${readingListShareHTML()}
 		tip.classList.toggle("is-flipped", flip);
 		tip.style.left = `${Math.round((flip ? box.left - 10 - tip.offsetWidth : box.right + 10) - frame.left)}px`;
 		tip.style.top = `${Math.round(box.top + box.height / 2 - frame.top)}px`;
+	}
+
+	const ICON_TIP_TARGETS = 'button, [role="button"]';
+
+	function iconTipText(button) {
+		return (button.dataset.tip || button.getAttribute("title") || button._tipTitle || button.getAttribute("aria-label") || "").trim();
+	}
+
+	function iconTipHint(button) {
+		return button.matches("#app-list-sync, #browse-home-sync") ? lastSyncedText(button) : "";
+	}
+
+	function wantsIconTip(button) {
+		return Boolean(
+			button &&
+				!button.closest('#app-rail, .app-tip, [role="menu"], [role="listbox"]') &&
+				!button.matches('[role^="menuitem"], [role="tab"], .source-help, .settings-tooltip-anchor, [aria-expanded="true"]') &&
+				iconTipText(button) &&
+				((button.innerText || "").trim().length <= 2 || parseFloat(getComputedStyle(button).fontSize) === 0),
+		);
+	}
+
+	const COMPOSE_TOGGLE_ICON = APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>');
+	const COMPOSE_MINIMIZE_ICON = APP_ICON('<rect x="3.5" y="7.25" width="9" height="1.5" rx=".75" fill="currentColor"/>');
+
+	function composeAreaHTML(prefix, bar, barID) {
+		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle${prefix.startsWith("app") ? " app-head-icon" : ""}" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${barID}">${COMPOSE_TOGGLE_ICON}</button></div>`;
+	}
+
+	function composeAreaAround(prefix, bar) {
+		const template = document.createElement("template");
+		template.innerHTML = composeAreaHTML(prefix, "", bar.id);
+		const area = template.content.firstElementChild;
+		area.querySelector(":scope > .compose-minimize").after(bar);
+		wireComposeArea(area);
+		return area;
+	}
+
+	function wireComposeArea(area) {
+		if (!area) return;
+		const bar = area.querySelector(":scope > :is(.app-compose-bar, .sidebar-compose-bar)");
+		const toggle = area.querySelector(":scope > .compose-toggle");
+		const minimize = area.querySelector(":scope > .compose-minimize");
+		const shown = [{ opacity: 0, transform: "translateY(10px) scale(.97)", transformOrigin: "100% 100%" }, { opacity: 1, transform: "none", transformOrigin: "100% 100%" }];
+		const motion = (frames, duration, easing) => matchMedia("(prefers-reduced-motion: reduce)").matches || !bar.animate
+			? Promise.resolve()
+			: bar.animate(frames, { duration, easing }).finished.catch(() => {});
+		const open = (focus) => {
+			area.dataset.open = "";
+			toggle.setAttribute("aria-expanded", "true");
+			motion(shown, 200, "ease-out");
+			if (focus) (bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
+		};
+		toggle.onclick = () => open(true);
+		area.addEventListener("hnewhere-draft-restored", () => {
+			if (!("open" in area.dataset)) open(false);
+		});
+		minimize.onclick = async () => {
+			await motion([...shown].reverse(), 150, "ease-in");
+			delete area.dataset.open;
+			toggle.setAttribute("aria-expanded", "false");
+			toggle.focus({ preventScroll: true });
+		};
+	}
+
+	function wireIconTips(shadow) {
+		const base = shadow.getElementById("app") || shadow.getElementById("panel");
+		if (!base) return;
+		const tip = document.createElement("div");
+		tip.className = "app-tip icon-tip";
+		tip.setAttribute("role", "tooltip");
+		tip.hidden = true;
+		base.append(tip);
+		let current = null;
+		let suppressed = null;
+		let watch = 0;
+
+		const borrowTitle = (button) => {
+			if (!button.hasAttribute("title")) return;
+			button._tipTitle = button.getAttribute("title");
+			button.removeAttribute("title");
+			if (!button.hasAttribute("aria-label") && !button.hasAttribute("aria-labelledby") && !button.textContent.trim()) {
+				button._tipLabel = button._tipTitle;
+				button.setAttribute("aria-label", button._tipLabel);
+			}
+		};
+
+		const hide = () => {
+			clearInterval(watch);
+			if (current) {
+				if (!current.hasAttribute("title") && current._tipTitle != null) current.setAttribute("title", current._tipTitle);
+				if (current._tipLabel != null && current.getAttribute("aria-label") === current._tipLabel) current.removeAttribute("aria-label");
+				delete current._tipTitle;
+				delete current._tipLabel;
+			}
+			current = null;
+			tip.hidden = true;
+		};
+
+		const show = (button, pointer) => {
+			const label = iconTipText(button);
+			if (!label) return;
+			hide();
+			current = button;
+			if (pointer) borrowTitle(button);
+			watch = setInterval(() => current && !current.isConnected && hide(), 300);
+			const layer = button.closest("dialog") || base;
+			if (tip.parentNode !== layer) layer.append(tip);
+			tip.textContent = label;
+			const hint = iconTipHint(button);
+			if (hint) {
+				const line = document.createElement("span");
+				line.textContent = hint;
+				tip.append("\n", line);
+			}
+			tip.hidden = false;
+			tip.style.left = "0px";
+			tip.style.top = "0px";
+			const origin = tip.getBoundingClientRect();
+			tip.style.left = "100px";
+			const scale = (tip.getBoundingClientRect().left - origin.left) / 100 || 1;
+			const box = button.getBoundingClientRect();
+			const bounds = (button.closest("dialog") || button.closest("#panel") || base).getBoundingClientRect();
+			const minX = Math.max(bounds.left, 0) + 6;
+			const maxX = Math.min(bounds.right, window.innerWidth) - 6;
+			const above = box.bottom + 8 + origin.height > Math.min(bounds.bottom, window.innerHeight) - 4;
+			const left = Math.max(minX, Math.min(box.left + box.width / 2 - origin.width / 2, maxX - origin.width));
+			const top = above ? box.top - 8 - origin.height : box.bottom + 8;
+			tip.classList.toggle("is-above", above);
+			tip.style.setProperty("--tip-arrow", `${Math.round((box.left + box.width / 2 - left) / scale)}px`);
+			tip.style.left = `${Math.round((left - origin.left) / scale)}px`;
+			tip.style.top = `${Math.round((top - origin.top) / scale)}px`;
+		};
+
+		shadow.addEventListener("pointerover", (event) => {
+			if (event.pointerType === "touch") return;
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (button && button === current) {
+				if (current._tipTitle == null) borrowTitle(current);
+				return;
+			}
+			if (button === suppressed) return;
+			if (wantsIconTip(button)) show(button, true);
+			else hide();
+		});
+		shadow.addEventListener("pointerout", (event) => {
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (!button || button.contains(event.relatedTarget)) return;
+			if (button === suppressed) suppressed = null;
+			if (button === current) hide();
+		});
+		shadow.addEventListener(
+			"pointerdown",
+			() => {
+				suppressed = current;
+				hide();
+			},
+			true,
+		);
+		shadow.addEventListener("focusin", (event) => {
+			const button = event.target.closest?.(ICON_TIP_TARGETS);
+			if (button !== current && wantsIconTip(button) && button.matches(":focus-visible")) show(button, false);
+		});
+		shadow.addEventListener("focusout", (event) => {
+			if (current && current === event.target && !current.matches(":hover")) hide();
+		});
+		shadow.addEventListener("keydown", (event) => event.key === "Escape" && hide(), true);
+		shadow.addEventListener("scroll", hide, true);
+		shadow.addEventListener("click", () => current?.getAttribute("aria-expanded") === "true" && hide());
 	}
 
 	function applyAppListWidth(app, width) {
@@ -49236,11 +49879,8 @@ ${readingListShareHTML()}
 		return [binding.mod && "Ctrl", binding.alt && "Alt", shifted && "Shift", key].filter(Boolean).join("+");
 	}
 
-	function appShortcutTip(id) {
-		const label = APP_SHORTCUTS.find((action) => action.id === id).label;
-		const first = appShortcuts.enabled ? appShortcuts.bindings[id][0] : null;
-
-		return first ? `${label}  ${appShortcutLabel(first)}` : label;
+	function appShortcutName(id) {
+		return APP_SHORTCUTS.find((action) => action.id === id).label;
 	}
 
 	function paintAppShortcutTips() {
@@ -49250,10 +49890,10 @@ ${readingListShareHTML()}
 			return;
 		}
 
-		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutTip("search");
-		shadow.querySelector("#app-toggle-list").title = appShortcutTip("front-pages");
-		shadow.querySelector("#app-toggle-discussion").title = appShortcutTip("discussion");
-		shadow.querySelector("#app-bar-discussion").title = appShortcutTip("discussion");
+		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutName("search");
+		shadow.querySelector("#app-toggle-list").title = appShortcutName("front-pages");
+		shadow.querySelector("#app-toggle-discussion").title = appShortcutName("discussion");
+		shadow.querySelector("#app-bar-discussion").title = appShortcutName("discussion");
 	}
 
 	const APP_RECORD_IGNORES = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock", "Hyper", "Super", "Symbol", "SymbolLock", "Dead", "Unidentified", "Process"]);
@@ -50039,12 +50679,36 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const SHARED_TOPIC_FALLBACK_URL = "https://backchannel-topics.triglavis-llc.workers.dev/api/topics";
 	const SHARED_TOPIC_CACHE_REVISION = 13;
 	const SHARED_TOPIC_CACHE_MS = 3 * 60 * 60 * 1000;
+	const SHARED_TOPIC_NEXT_HEADER = "x-topics-next-update";
 	const SHARED_TOPIC_MAX_LINKS = 4000;
 	const TOPIC_INDEX_DB = "backchannel-topic-index";
 	const TOPIC_INDEX_STORE = "index";
 	const TOPIC_INDEX_RECORD = "current";
+	const TOPIC_PLACEMENT_URL = SHARED_TOPIC_INDEX_URL + "/placement";
+	const TOPIC_PLACEMENT_REVISION = 2;
+	const TOPIC_PLACEMENT_DB = "backchannel-topic-placement";
+	const TOPIC_PLACEMENT_STORE = "placement";
+	const TOPIC_PLACEMENT_KEY = "HNewhere:topic_placement";
+	const TOPIC_PLACEMENT_MIN_SHARED = 3;
+	const TOPIC_PLACEMENT_EVENT_POSTS = 12;
+	const COMMENT_GRADES_URL = SHARED_TOPIC_INDEX_URL + "/comment-grades";
+	const COMMENT_GRADES_KEY = "HNewhere:comment_grades";
+	const COMMENT_GRADES_WAIT_MS = 1500;
+	const PLACEMENT_SHARE_PARAMETER = /^(?:smid|unlocked_article_code|syn-[\w-]+)$/i;
+	const PLACEMENT_STOP_WORDS = new Set((
+		"a an as at by in is it of on or so to up via vs about above after again also among and another are back been before being below both but can could did does doing down each " +
+		"even ever every first for from get getting had has have having here how into its just last less like made make making " +
+		"he she many may might more most much must new next nor not now off once one only other our out over own really same say says " +
+		"see should since some still such than that the their them then there these they this those through time too under " +
+		"until use used uses using very want was way well were what when where which while who why will with without would years " +
+		"you your today tomorrow yesterday developer developers tech update updates released release better now introducing guide"
+	).split(/\s+/));
 	const WIKI_TOPIC_PHOTOS_KEY = "HNewhere:wikipedia_topic_images";
 	const WIKI_TOPIC_PHOTO_DAY = 86_400_000;
+	const WIKI_TOPIC_PHOTO_WIDTHS = [330, 500, 960, 1280];
+	const WIKI_TOPIC_PHOTO_FIRST_WIDTH = 240;
+	const WIKI_TOPIC_PHOTO_READER_POINTS = 720;
+	const WIKI_TOPIC_PHOTO_SIDEBAR_POINTS = 420;
 	const WIKI_TOPIC_ARTICLE_PROPS = {
 		prop: "pageimages|pageprops|pageterms|images", piprop: "name", pilicense: "free",
 		ppprop: "disambiguation", wbptterms: "alias", imlimit: "320",
@@ -50148,6 +50812,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	let wikiTopicPhotoRetryAt = 0;
 	let sharedTopicCache;
 	let sharedTopicRequest;
+	let topicPlacementCache;
+	let topicPlacementRequest;
+	let commentGradesCache;
+	let commentGradesRequest;
 
 	function canonicalSharedTopicURL(value) {
 		try {
@@ -50187,7 +50855,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function isSharedTopicId(id) {
-		return typeof id === "string" && id.length <= 272 && /^(?:topic|story|coverage):[^\s\x00-\x1f]+$/u.test(id);
+		return typeof id === "string" && id.length <= 272 && /^(?:topic|story|coverage|storyline|theme):[^\s\x00-\x1f]+$/u.test(id);
 	}
 
 	function parseSharedTopic(topic) {
@@ -50245,7 +50913,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { topics, pages, posts, topicPages, reviewedPages, imagesBySubject, redirects, generatedAt: Date.parse(data.generatedAt) };
 	}
 
-	function withTopicIndexStore(mode, operate) {
+	function withTopicIndexStore(mode, operate, database = TOPIC_INDEX_DB, storeName = TOPIC_INDEX_STORE) {
 		return new Promise((resolve) => {
 			if (!onStartPage() || window.top !== window.self) {
 				resolve(null);
@@ -50253,19 +50921,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			let open;
 			try {
-				open = indexedDB.open(TOPIC_INDEX_DB, 1);
+				open = indexedDB.open(database, 1);
 			} catch {
 				resolve(null);
 				return;
 			}
-			open.onupgradeneeded = () => open.result.createObjectStore(TOPIC_INDEX_STORE);
+			open.onupgradeneeded = () => open.result.createObjectStore(storeName);
 			open.onerror = () => resolve(null);
 			open.onblocked = () => resolve(null);
 			open.onsuccess = () => {
 				const db = open.result;
-				if (!db.objectStoreNames.contains(TOPIC_INDEX_STORE)) {
+				if (!db.objectStoreNames.contains(storeName)) {
 					db.close();
-					indexedDB.deleteDatabase(TOPIC_INDEX_DB);
+					indexedDB.deleteDatabase(database);
 					resolve(null);
 					return;
 				}
@@ -50274,8 +50942,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					resolve(value);
 				};
 				try {
-					const transaction = db.transaction(TOPIC_INDEX_STORE, mode);
-					const request = operate(transaction.objectStore(TOPIC_INDEX_STORE));
+					const transaction = db.transaction(storeName, mode);
+					const request = operate(transaction.objectStore(storeName));
 					transaction.oncomplete = () => done(request.result ?? null);
 					transaction.onerror = () => done(null);
 					transaction.onabort = () => done(null);
@@ -50310,9 +50978,20 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		try { data = JSON.parse(record.text); } catch {}
 		const index = parseSharedTopicIndex(data);
 		return index && {
-			index, revision: record.revision, fetchedAt: Number(record.fetchedAt),
+			index, revision: record.revision, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
 			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
 		};
+	}
+
+	function sharedTopicUntil(next, fetchedAt) {
+		const at = typeof next === "string" ? Date.parse(next) : Number(next);
+		return Number.isFinite(at) && at > fetchedAt && at <= fetchedAt + 2 * SHARED_TOPIC_CACHE_MS
+			? Math.max(at, fetchedAt + 60_000) : fetchedAt + SHARED_TOPIC_CACHE_MS;
+	}
+
+	function sharedTopicFresh(saved) {
+		const now = Date.now();
+		return now >= saved.fetchedAt && now < saved.until;
 	}
 
 	function loadSharedTopicIndex() {
@@ -50321,9 +51000,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const saved = await storedSharedTopicIndex();
 			const stored = saved?.index || null;
 			const current = saved?.revision === SHARED_TOPIC_CACHE_REVISION;
-			const age = Date.now() - saved?.fetchedAt;
-			if (stored && current && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
-				sharedTopicCache = { index: stored, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+			if (stored && current && sharedTopicFresh(saved)) {
+				sharedTopicCache = { index: stored, until: saved.until };
 				return stored;
 			}
 
@@ -50338,8 +51016,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
 			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
 				const fetchedAt = Date.now();
-				sharedTopicCache = { index: stored, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepSharedTopicIndex({ revision: saved.revision, fetchedAt, etag, text: saved.text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				sharedTopicCache = { index: stored, until };
+				keepSharedTopicIndex({ revision: saved.revision, fetchedAt, until, etag, text: saved.text });
 				return stored;
 			}
 			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
@@ -50350,13 +51029,265 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const index = parseSharedTopicIndex(data);
 			if (index && (!fallback || index.generatedAt >= fallback.generatedAt)) {
 				const fetchedAt = Date.now();
-				sharedTopicCache = { index, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepSharedTopicIndex({ revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, etag: validETag(validator) ? validator : "", text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				sharedTopicCache = { index, until };
+				keepSharedTopicIndex({ revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, until, etag: validETag(validator) ? validator : "", text });
 			} else {
 				sharedTopicCache = { index: fallback, until: Date.now() + 60_000 };
 			}
 			return sharedTopicCache.index;
 		})().finally(() => { sharedTopicRequest = null; });
+	}
+
+	function parseTopicPlacement(data) {
+		if (data?.version !== 1 || !Number.isFinite(Date.parse(data.generatedAt)) || !Array.isArray(data.interests) ||
+			!Array.isArray(data.nodes) || !Array.isArray(data.stories)) return null;
+		const interests = data.interests.map((id) => (typeof id === "string" ? id : ""));
+		const position = (value, below) => (Number.isSafeInteger(value) && value >= 0 && value < below ? value : -1);
+		const label = (value) => (typeof value === "string" && value.trim() && value.length <= 512 ? value.trim() : "");
+		const nodes = [];
+		for (const [index, entry] of data.nodes.entries()) {
+			if (!Array.isArray(entry) || !isSharedTopicId(entry[0]) || typeof entry[1] !== "string" || !label(entry[2])) return null;
+			nodes.push({ id: entry[0], level: entry[1], name: label(entry[2]), parent: position(entry[3], index),
+				interest: position(entry[4], interests.length), reliable: entry[5] === 1,
+				posts: (Array.isArray(entry[6]) ? entry[6] : []).filter((post) => Array.isArray(post) && typeof post[0] === "string" &&
+					post[0].length <= 220 && parseSourceKey(post[0]) && Number.isSafeInteger(post[1]) && post[1] >= 0).slice(0, TOPIC_PLACEMENT_EVENT_POSTS) });
+		}
+		const stories = [];
+		const kept = new Map();
+		for (const [index, entry] of data.stories.entries()) {
+			if (!Array.isArray(entry) || !isSharedTopicId(entry[0]) || !label(entry[1])) continue;
+			kept.set(index, stories.length);
+			stories.push({ id: entry[0], label: label(entry[1]), parent: position(entry[2], nodes.length),
+				interest: position(entry[3], interests.length), reliable: entry[4] === 1,
+				terms: typeof entry[5] === "string" ? entry[5].split(" ").filter(Boolean) : [] });
+		}
+		for (const node of nodes) node.posts = node.posts.map(([key, comments, story]) => [key, comments, kept.get(story) ?? -1]);
+		const storyPages = new Map();
+		const pageStory = new Map();
+		const looseStory = new Map();
+		for (const entry of Array.isArray(data.pages) ? data.pages : []) {
+			const story = Array.isArray(entry) && typeof entry[0] === "string" && entry[0].length <= 2048 ? kept.get(entry[1]) : undefined;
+			if (story === undefined) continue;
+			if (!storyPages.has(story)) storyPages.set(story, []);
+			storyPages.get(story).push(entry[0]);
+			if (!pageStory.has(entry[0])) pageStory.set(entry[0], story);
+			const loose = placementShareFreeKey(entry[0]);
+			if (!looseStory.has(loose)) looseStory.set(loose, story);
+		}
+		const nodeAt = new Map(nodes.map(({ id }, index) => [id, index]));
+		const redirects = new Map((Array.isArray(data.redirects) ? data.redirects : []).filter((entry) => Array.isArray(entry) &&
+			isSharedTopicId(entry[0]) && isSharedTopicId(entry[1]) && !nodeAt.has(entry[0]) && nodeAt.has(entry[1])).map(([from, to]) => [from, to]));
+		return {
+			generatedAt: Date.parse(data.generatedAt), interests, nodes, stories, storyPages, pageStory, looseStory, redirects,
+			nodeAt, storyAt: new Map(stories.map(({ id }, index) => [id, index])),
+		};
+	}
+
+	function placementTitleTerms(title) {
+		const words = String(title || "").match(/[\p{L}\p{N}]+/gu) || [];
+		return [...new Set(words.map((word) => word.toLowerCase()).filter((word) => word.length >= 2 && !PLACEMENT_STOP_WORDS.has(word) && /\p{L}/u.test(word)))];
+	}
+
+	function placementShareFreeKey(key) {
+		const at = key.indexOf("?");
+		if (at < 0) return key;
+		const params = new URLSearchParams(key.slice(at + 1));
+		for (const name of new Set(params.keys())) {
+			if (PLACEMENT_SHARE_PARAMETER.test(name) || (name.toLowerCase() === "cmp" && params.getAll(name).every((value) => /^share[_-]/i.test(value)))) params.delete(name);
+		}
+		const rest = params.toString();
+		return key.slice(0, at) + (rest ? "?" + rest : "");
+	}
+
+	function placeTopicPage(placement, { key = "", title = "" } = {}) {
+		if (!placement?.stories.length) return null;
+		let story = key ? placement.pageStory.get(key) ?? placement.looseStory.get(placementShareFreeKey(key)) ?? -1 : -1;
+		if (story < 0 && title) {
+			const wanted = new Set(placementTitleTerms(title));
+			let best = null;
+			if (wanted.size >= TOPIC_PLACEMENT_MIN_SHARED) {
+				placement.stories.forEach(({ terms }, index) => {
+					const shared = terms.filter((term) => wanted.has(term)).length;
+					const pages = placement.storyPages.get(index)?.length || 0;
+					if (shared >= TOPIC_PLACEMENT_MIN_SHARED && (!best || shared > best.shared || (shared === best.shared && pages > best.pages))) best = { index, shared, pages };
+				});
+			}
+			story = best ? best.index : -1;
+		}
+		if (story < 0 || !placement.stories[story]) return null;
+		const path = [];
+		for (let node = placement.stories[story].parent; node >= 0; node = placement.nodes[node].parent) path.push(node);
+		const opening = path.find((node) => placement.nodes[node].level === "storyline" && placement.nodes[node].reliable);
+		return { story, path, openingNode: opening ?? null, storyReliable: placement.stories[story].reliable };
+	}
+
+	function topicPlacementIndexed() {
+		return onStartPage() && window.top === window.self;
+	}
+
+	function keepTopicPlacement(record) {
+		if (!topicPlacementIndexed()) return save(TOPIC_PLACEMENT_KEY, record);
+		return withTopicIndexStore("readwrite", (store) => store.put(record, TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+	}
+
+	async function storedTopicPlacement() {
+		const indexed = topicPlacementIndexed();
+		const record = indexed
+			? await withTopicIndexStore("readonly", (store) => store.get(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE)
+			: await load(TOPIC_PLACEMENT_KEY, null);
+		if (!record || typeof record.text !== "string") return null;
+		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
+		if (!(Number(record.fetchedAt) > cleared)) {
+			if (indexed) await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD), TOPIC_PLACEMENT_DB, TOPIC_PLACEMENT_STORE);
+			else await forget(TOPIC_PLACEMENT_KEY);
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(record.text); } catch {}
+		const placement = parseTopicPlacement(data);
+		return placement && {
+			placement, revision: record.revision, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
+			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
+		};
+	}
+
+	function loadTopicPlacement() {
+		if (topicPlacementCache?.until > Date.now()) return Promise.resolve(topicPlacementCache.placement);
+		return topicPlacementRequest ??= (async () => {
+			const saved = await storedTopicPlacement();
+			const stored = saved?.revision === TOPIC_PLACEMENT_REVISION ? saved.placement : null;
+			if (stored && sharedTopicFresh(saved)) {
+				topicPlacementCache = { placement: stored, until: saved.until };
+				return stored;
+			}
+
+			const etag = stored && validETag(saved.etag) ? saved.etag : "";
+			const requestPlacement = (url) => requestResource({
+				url, method: "GET", anonymous: true,
+				headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
+			}, 5_000);
+			const primary = await requestPlacement(TOPIC_PLACEMENT_URL);
+			const response = primary?.status ? primary : await requestPlacement(SHARED_TOPIC_FALLBACK_URL + "/placement");
+			const fallback = stored || topicPlacementCache?.placement || null;
+			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
+			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
+				const fetchedAt = Date.now();
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				topicPlacementCache = { placement: stored, until };
+				keepTopicPlacement({ revision: saved.revision, fetchedAt, until, etag, text: saved.text });
+				return stored;
+			}
+			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
+			let data;
+			if (text) {
+				try { data = JSON.parse(text); } catch {}
+			}
+			const placement = parseTopicPlacement(data);
+			if (placement && (!fallback || placement.generatedAt >= fallback.generatedAt)) {
+				const fetchedAt = Date.now();
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				topicPlacementCache = { placement, until };
+				keepTopicPlacement({ revision: TOPIC_PLACEMENT_REVISION, fetchedAt, until, etag: validETag(validator) ? validator : "", text });
+			} else {
+				topicPlacementCache = { placement: fallback, until: Date.now() + 60_000 };
+			}
+			return topicPlacementCache.placement;
+		})().finally(() => { topicPlacementRequest = null; });
+	}
+
+	function parseCommentGrades(data) {
+		const generatedAt = Date.parse(data?.generatedAt);
+		if (data?.version !== 1 || !Number.isFinite(generatedAt) || !Array.isArray(data.threads) || data.threads.length > 20000) return null;
+		const ids = (list) => Array.isArray(list) && list.length <= 50 && list.every(Number.isSafeInteger) ? new Set(list) : null;
+		const threads = new Map();
+		for (const entry of data.threads) {
+			const react = Array.isArray(entry) && Number.isSafeInteger(entry[0]) ? ids(entry[1]) : null;
+			const adds = react && ids(entry[2]);
+			if (!adds) return null;
+			threads.set(entry[0], { react, adds });
+		}
+		return { generatedAt, threads };
+	}
+
+	async function storedCommentGrades() {
+		const record = await load(COMMENT_GRADES_KEY, null);
+		if (!record || typeof record.text !== "string") return null;
+		const cleared = Number(await load(CACHE_CLEARED_KEY, 0)) || 0;
+		if (!(Number(record.fetchedAt) > cleared)) {
+			await forget(COMMENT_GRADES_KEY);
+			return null;
+		}
+		let data;
+		try { data = JSON.parse(record.text); } catch {}
+		const grades = parseCommentGrades(data);
+		return grades && { grades, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
+			etag: validETag(record.etag) ? record.etag : "", text: record.text };
+	}
+
+	function fetchCommentGrades(saved) {
+		return commentGradesRequest ??= (async () => {
+			const etag = saved?.etag || "";
+			const requestGrades = (url) => requestResource({
+				url, method: "GET", anonymous: true,
+				headers: { Accept: "application/json", ...(etag ? { "If-None-Match": etag } : {}) },
+			}, 5_000);
+			const primary = await requestGrades(COMMENT_GRADES_URL);
+			const response = primary?.status ? primary : await requestGrades(SHARED_TOPIC_FALLBACK_URL + "/comment-grades");
+			const fetchedAt = Date.now();
+			const until = sharedTopicUntil(parseResponseHeaders(response?.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+			if (saved && etag && response?.status === 304) {
+				commentGradesCache = { grades: saved.grades, until };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, until, etag, text: saved.text });
+				return saved.grades;
+			}
+			const text = response?.status === 200 && response.responseText?.length <= 1_000_000 ? response.responseText : "";
+			let data;
+			if (text) {
+				try { data = JSON.parse(text); } catch {}
+			}
+			const grades = parseCommentGrades(data);
+			if (grades && (!saved || grades.generatedAt >= saved.grades.generatedAt)) {
+				const validator = parseResponseHeaders(response.responseHeaders).get("etag");
+				commentGradesCache = { grades, until };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, until, etag: validETag(validator) ? validator : "", text });
+				return grades;
+			}
+			commentGradesCache = { grades: saved?.grades || null, until: fetchedAt + 60_000 };
+			return commentGradesCache.grades;
+		})().finally(() => { commentGradesRequest = null; });
+	}
+
+	async function loadCommentGrades() {
+		if (commentGradesCache?.until > Date.now()) return commentGradesCache.grades;
+		const saved = await storedCommentGrades();
+		if (saved) {
+			if (sharedTopicFresh(saved)) {
+				commentGradesCache = { grades: saved.grades, until: saved.until };
+				return saved.grades;
+			}
+			fetchCommentGrades(saved).catch(console.error);
+			return saved.grades;
+		}
+		let timer;
+		const grades = await Promise.race([fetchCommentGrades(null), new Promise((resolve) => { timer = setTimeout(() => resolve(null), COMMENT_GRADES_WAIT_MS); })]);
+		clearTimeout(timer);
+		return grades;
+	}
+
+	function topicPlacementTrail(placement, id) {
+		const story = placement?.storyAt.get(id);
+		const node = placement?.nodeAt.get(id) ?? placement?.nodeAt.get(placement.redirects?.get(id));
+		const entry = story !== undefined ? placement.stories[story] : node !== undefined ? placement.nodes[node] : null;
+		if (!entry) return [];
+		const trail = [];
+		for (let parent = entry.parent; parent >= 0; parent = placement.nodes[parent].parent) {
+			const { id: nodeId, name } = placement.nodes[parent];
+			trail.unshift({ kind: "node", id: nodeId, label: name });
+		}
+		const interest = TOPICS.find(({ id: topicId }) => topicId === placement.interests[entry.interest]);
+		if (interest) trail.unshift({ kind: "interest", id: interest.id, label: interest.label });
+		return trail;
 	}
 
 	function parseSharedTopicCoverage(data) {
@@ -50597,7 +51528,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function topicDisplayName(label) {
-		return label.startsWith("#") ? label : "#" + label;
+		return label.replace(/^#+\s*/, "");
+	}
+
+	function topicTitle(label) {
+		return label.replace(/^#+/, "");
 	}
 
 	function normalizeTopicLabels(value) {
@@ -50982,6 +51917,48 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return groups;
 	}
 
+	function placedTopicGroups(groups, rows, urlFor, placement) {
+		if (!placement?.nodes?.length || !groups.length) return groups;
+		const placed = new Map();
+		for (const row of rows) {
+			const hit = placeTopicPage(placement, { key: sharedTopicURLKey(urlFor(row)) });
+			if (!hit?.path.length) continue;
+			const node = hit.path.find((position) => placement.nodes[position].level === "theme") ?? hit.path[0];
+			placed.set(row, { node, story: hit.story });
+		}
+		const spans = new Map();
+		for (const { node, story } of placed.values()) {
+			if (!spans.has(node)) spans.set(node, new Set());
+			spans.get(node).add(story);
+		}
+		const order = new Map(rows.map((row, position) => [row, position]));
+		const cards = new Map();
+		const result = [];
+		for (const group of groups) {
+			const nodes = new Set(group.rows.map((row) => placed.get(row)?.node).filter((node) => group.kind !== "story" || node !== undefined));
+			const node = nodes.size === 1 ? [...nodes][0] : undefined;
+			if (group.curated || group.filterOnly || node === undefined || spans.get(node).size < 2) {
+				result.push(group);
+				continue;
+			}
+			if (!cards.has(node)) {
+				const { id, name } = placement.nodes[node];
+				const card = { ...group, id, kind: "topic", label: name, rows: [], aliases: [] };
+				cards.set(node, card);
+				result.push(card);
+			}
+			const card = cards.get(node);
+			card.rows.push(...group.rows);
+			card.aliases.push(group.label, ...(group.aliases || []));
+		}
+		for (const [node, card] of cards) {
+			for (const [row, entry] of placed) if (entry.node === node) card.rows.push(row);
+			card.rows = [...new Set(card.rows)].sort((a, b) => order.get(a) - order.get(b));
+			card.aliases = normalizeTopicLabels(card.aliases.filter((label) => topicFilterKey(label) !== topicFilterKey(card.label))).slice(0, 12);
+		}
+		return result;
+	}
+
 	async function readerFrontPageTopicGroups(rows, coverage, { cachedOnly = false, includeStories = false, index } = {}) {
 		if (!rows.length) return [];
 		if (index === undefined) {
@@ -50990,7 +51967,28 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				: await loadSharedTopicIndex();
 		}
 		const localGroups = readerStorySubjectGroups(rows, ({ story, also }) => [story, ...(also || [])], coverage, index);
-		return readerTopicGroups(rows, (row) => row.story.url, localGroups, index, includeStories ? coverage : null);
+		const groups = readerTopicGroups(rows, (row) => row.story.url, localGroups, index, includeStories ? coverage : null);
+		const urlFor = (row) => row.story.url;
+		const placement = topicPlacementCache?.placement || null;
+		const placed = placedTopicGroups(groups, rows, urlFor, placement);
+		if (!cachedOnly && !(topicPlacementCache?.until > Date.now())) {
+			const cards = (list) => list.map(({ id, rows: members }) => id + ":" + members.length).join("|");
+			refreshPlacedTopics((next) => cards(placedTopicGroups(groups, rows, urlFor, next)) !== cards(placed));
+		}
+		return placed;
+	}
+
+	let placedTopicsRefresh = null;
+	const placedTopicsChecks = [];
+	function refreshPlacedTopics(changes) {
+		placedTopicsChecks.push(changes);
+		placedTopicsRefresh ??= loadTopicPlacement().then((placement) => {
+			const checks = placedTopicsChecks.splice(0);
+			if (!placement || !checks.some((check) => check(placement))) return;
+			const ui = activeFrontPageUI();
+			if (!ui || document.visibilityState === "hidden") return;
+			return appState ? renderAppList() : renderBrowseView(ui);
+		}).catch(console.error).finally(() => { placedTopicsRefresh = null; });
 	}
 
 	async function loadReaderFrontPageTopicGroups(settings, options) {
@@ -51120,7 +52118,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const now = Date.now() / 1000;
 		const articleHalfLife = 3 * 86400;
 		const freshness = (time, halfLife = READER_COVERAGE_WINDOW) => time > 0 ? 2 ** (-(now - time) / halfLife) : 0;
-		const lift = (weight) => 1 - 2 ** -weight;
 		return topics.map((group) => {
 			let latest = 0;
 			const reports = new Map();
@@ -51138,7 +52135,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					if (!story.source || !story.id || !storyHasCommentCount(story) ||
 						(story.kind && story.kind !== "discussion") || !((story.descendants ?? story.commentCount) > 0)) continue;
 					const id = sourceKey(story.source, story.id);
-					if (time > (discussions.get(id)?.time || 0)) discussions.set(id, { publisher, time });
+					if (time > (discussions.get(id)?.time || 0)) discussions.set(id, { publisher, time, comments: Number(story.descendants ?? story.commentCount) || 0 });
 				}
 				if (publisher && articleTime) {
 					if (!reports.has(publisher)) reports.set(publisher, new Map());
@@ -51146,18 +52143,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					articles.set(article, Math.max(articles.get(article) || 0, articleTime));
 				}
 			}
-			const discussionTimes = new Map();
-			for (const { publisher, time } of discussions.values()) {
-				if (!discussionTimes.has(publisher)) discussionTimes.set(publisher, []);
-				discussionTimes.get(publisher).push(time);
+			const byPublisher = new Map();
+			for (const discussion of discussions.values()) {
+				if (!byPublisher.has(discussion.publisher)) byPublisher.set(discussion.publisher, []);
+				byPublisher.get(discussion.publisher).push(discussion);
 			}
-			const activity = [...discussionTimes.values()].flatMap((times) => times.sort((a, b) => b - a).slice(0, 2))
-				.reduce((total, time) => total + freshness(time), 0);
+			const engagement = [...byPublisher.values()].flatMap((list) => list.sort((a, b) => b.comments - a.comments || b.time - a.time).slice(0, 2))
+				.reduce((total, { time, comments }) => total + freshness(time) * Math.log2(1 + comments), 0);
 			const breadth = [...reports.values()].reduce((total, articles) => {
 				const [first, second] = [...articles.values()].sort((a, b) => b - a);
 				return total + freshness(first, articleHalfLife) + 0.5 * freshness(second, articleHalfLife);
 			}, 0);
-			return { group, latest, score: 3 * freshness(latest) + 4 * lift(activity) + 2 * lift(breadth) };
+			const quiet = discussions.size ? 1 : 0.25;
+			return { group, latest, score: freshness(latest, 86400) * (1 + engagement) * (1 + breadth / 2) * quiet };
 		}).sort((a, b) => b.score - a.score || b.latest - a.latest).map(({ group }) => group);
 	}
 
@@ -51216,9 +52214,26 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function paintAppTopicCounts(target, group) {
 		const { comments = 0, discussions = 0 } = group.counts || {};
-		const quantity = (n, unit) => n.toLocaleString() + " " + (n === 1 ? unit : unit + "s");
-		target.textContent = quantity(comments, "comment") + " across " + quantity(discussions, "discussion") +
-			" in " + quantity(group.rows.length, "link");
+		const stat = (n, unit, icon) => {
+			const item = document.createElement("span");
+			item.className = "app-topic-stat";
+			item.innerHTML = icon;
+			const count = document.createElement("span");
+			count.textContent = n.toLocaleString();
+			const words = document.createElement("span");
+			words.className = "app-topic-stat-unit";
+			words.textContent = " " + (n === 1 ? unit : unit + "s");
+			item.append(count, words);
+			return item;
+		};
+		const separator = document.createElement("span");
+		separator.className = "app-topic-stat-sep";
+		separator.setAttribute("aria-hidden", "true");
+		separator.textContent = " · ";
+		const links = document.createElement("span");
+		links.className = "app-topic-stat-unit";
+		links.textContent = " in " + group.rows.length.toLocaleString() + (group.rows.length === 1 ? " link" : " links");
+		target.replaceChildren(stat(comments, "comment", APP_ICON(APP_CONTROL_PATHS.discussion)), separator, stat(discussions, "discussion", APP_DISCUSSIONS_ICON), links);
 	}
 
 	function appTopicPhotoTheme(text) {
@@ -51353,12 +52368,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		} catch { return null; }
 	}
 
-	async function wikiTopicArticlePhotos(articles) {
+	async function wikiTopicArticlePhotos(articles, width) {
 		const candidates = articles.map((article) => article ? wikiTopicArticleFiles(article) : []);
 		const files = [...new Set(candidates.flatMap((entries) => entries.map(({ name }) => "File:" + name)))];
 		if (!files.length) return articles.map(() => []);
 		const commons = await wikiTopicQuery("https://commons.wikimedia.org", {
-			titles: files.join("|"), prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: "240",
+			titles: files.join("|"), prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: String(width),
 			iiextmetadatafilter: "Artist|Attribution|ImageDescription|LicenseShortName|NonFree",
 		});
 		if (!commons) return null;
@@ -51370,7 +52385,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}).filter(Boolean));
 	}
 
-	async function fetchWikiTopicPhotos(titles) {
+	async function fetchWikiTopicPhotos(titles, width) {
 		const variants = [...new Set(titles.flatMap((title) => [title, title.toLowerCase()]))];
 		const query = await wikiTopicQuery("https://en.wikipedia.org", { ...WIKI_TOPIC_ARTICLE_PROPS, titles: variants.join("|") });
 		if (!query) return null;
@@ -51381,10 +52396,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const key = wikiTopicPageKey(title);
 			const article = pages.get(aliases.get(key) || key);
 			return article && wikiTopicConflictMatches(wikiTopicTerms(title), article.title) ? article : null;
-		}));
+		}), width);
 	}
 
-	async function searchWikiTopicPhotos(title) {
+	async function searchWikiTopicPhotos(title, width) {
 		const terms = wikiTopicTerms(title);
 		const query = await wikiTopicQuery("https://en.wikipedia.org", {
 			...WIKI_TOPIC_ARTICLE_PROPS, generator: "search", gsrnamespace: "0", gsrsearch: title, gsrlimit: "6", imlimit: "120",
@@ -51395,7 +52410,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const names = [article.title, ...(article.terms?.alias || [])].map(wikiTopicTerms);
 			return names.some((name) => wikiTopicOverlap(terms, name) >= Math.max(2, Math.ceil(terms.size * .6)));
 		}).sort((a, b) => a.index - b.index).slice(0, 3);
-		const photos = await wikiTopicArticlePhotos(articles);
+		const photos = await wikiTopicArticlePhotos(articles, width);
 		return photos?.flat() || null;
 	}
 
@@ -51406,32 +52421,43 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		});
 	}
 
-	function loadWikiTopicPhotos(titles, searchTitles, onUpdate) {
+	function wikiTopicPhotoWidth() {
+		const points = Math.min(window.innerWidth || 0, onStartPage() ? WIKI_TOPIC_PHOTO_READER_POINTS : WIKI_TOPIC_PHOTO_SIDEBAR_POINTS);
+		const needed = points * (window.devicePixelRatio || 1);
+		return WIKI_TOPIC_PHOTO_WIDTHS.find((width) => width >= needed) ?? WIKI_TOPIC_PHOTO_WIDTHS.at(-1);
+	}
+
+	function loadWikiTopicPhotos(titles, searchTitles, onUpdate, width) {
 		const request = wikiTopicPhotoQueue.then(async () => {
 			if (!wikiTopicPhotos) {
 				const stored = await load(WIKI_TOPIC_PHOTOS_KEY, []);
 				wikiTopicPhotos = new Map((Array.isArray(stored) ? stored : []).filter((entry) =>
 					Array.isArray(entry) && typeof entry[0] === "string" && Number.isFinite(entry[1]?.expires))
-					.map(([key, { image, images, expires }]) => [key, {
+					.map(([key, { image, images, expires, width: fetched }]) => [key, {
 						images: (Array.isArray(images) ? images : [image]).map(parseSharedTopicImage).filter(Boolean),
 						expires: Array.isArray(images) ? expires : 0,
+						width: Number.isFinite(fetched) ? fetched : WIKI_TOPIC_PHOTO_FIRST_WIDTH,
 					}]));
 			}
 			onUpdate();
 			const now = Date.now();
-			const missing = normalizeTopicLabels(titles).filter((title) => !(wikiTopicPhotos.get(topicFilterKey(title))?.expires > now));
+			const missing = normalizeTopicLabels(titles).filter((title) => {
+				const saved = wikiTopicPhotos.get(topicFilterKey(title));
+				return !(saved?.expires > now) || (saved.images.length > 0 && saved.width < width);
+			});
 			let updated = false;
 			const remember = (title, images) => {
 				const key = topicFilterKey(title);
 				const unique = new Map();
-				for (const image of [...images, ...wikiTopicCachedImages([title])]) if (!unique.has(image.source)) unique.set(image.source, image);
-				wikiTopicPhotos.set(key, { images: [...unique.values()].slice(0, 5), expires: now + WIKI_TOPIC_PHOTO_DAY * (images.length ? 7 : 1) });
+				const kept = (wikiTopicPhotos.get(key)?.width ?? 0) >= width ? wikiTopicCachedImages([title]) : [];
+				for (const image of [...images, ...kept]) if (!unique.has(image.source)) unique.set(image.source, image);
+				wikiTopicPhotos.set(key, { images: [...unique.values()].slice(0, 5), expires: now + WIKI_TOPIC_PHOTO_DAY * (images.length ? 7 : 1), width });
 				updated = true;
 			};
 			const searches = [];
 			for (let position = 0; position < missing.length && now >= wikiTopicPhotoRetryAt; position += 12) {
 				const batch = missing.slice(position, position + 12);
-				const results = await fetchWikiTopicPhotos(batch);
+				const results = await fetchWikiTopicPhotos(batch, width);
 				if (!results) {
 					wikiTopicPhotoRetryAt = Date.now() + 60_000;
 					break;
@@ -51445,7 +52471,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			for (let position = 0; position < searches.length && now >= wikiTopicPhotoRetryAt; position += 2) {
 				const batch = searches.slice(position, position + 2);
-				const results = await Promise.all(batch.map(searchWikiTopicPhotos));
+				const results = await Promise.all(batch.map((title) => searchWikiTopicPhotos(title, width)));
 				for (const [index, title] of batch.entries()) {
 					if (results[index]) remember(title, results[index]);
 					else wikiTopicPhotoRetryAt = Date.now() + 60_000;
@@ -51644,6 +52670,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function appTopicPhotoMedia({ group, media }, selection) {
+		if (selection.isCurrent) return selection.isCurrent() && (selection.detached || media.isConnected) ? media : null;
 		const state = appState;
 		if (state?.listTopicPhotos !== selection || state.view !== selection.view) return null;
 		const heading = state.listTopic === group.id && state.ui.shadow.querySelector("#app-list-topic > .app-topic-media");
@@ -51661,6 +52688,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		photos.set(id, image);
 		job.media = appTopicPicture(job.group, selection);
 		media.replaceWith(job.media);
+		selection.onPhoto?.(job.group, image);
 		return true;
 	}
 
@@ -51681,7 +52709,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					verified.add(group.id);
 				}
 			}
-		}).catch(console.error);
+		}, wikiTopicPhotoWidth()).catch(console.error);
 	}
 
 	async function hydrateAppTopicPhotos(cards, selection) {
@@ -51750,7 +52778,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function appTopicArticlePublicId(id) {
-		return isSharedTopicId(id) && /^(?:topic|story|coverage):[\p{L}\p{N}][\p{L}\p{M}\p{N}_.-]*$/u.test(id);
+		return isSharedTopicId(id) && /^(?:topic|story|coverage|storyline|theme):[\p{L}\p{N}][\p{L}\p{M}\p{N}_.-]*$/u.test(id);
 	}
 
 	function appTopicArticleText(value, limit) {
@@ -52088,11 +53116,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const list = appTopicArticleNode("ol", "app-topic-chronology");
 		list.setAttribute("role", "list");
 		list.setAttribute("aria-label", "Timeline");
+		let previousDay = "";
 		for (const event of events) {
 			const item = appTopicArticleNode("li");
 			const date = appTopicArticleNode("time");
 			date.dateTime = event.date;
 			const day = event.date.slice(0, 10);
+			if (day === previousDay) date.className = "app-topic-same-day";
+			previousDay = day;
 			const month = new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
 			date.setAttribute("aria-label", readerDateText(event.date));
 			date.append(month, appTopicArticleNode("b", "", String(Number(day.slice(-2)))), appTopicArticleNode("span", "", day.slice(0, 4)));
@@ -52260,7 +53291,61 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return aside;
 	}
 
-	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set() } = {}) {
+	function appTopicTrail(trail, { followed = new Set() } = {}) {
+		if (!trail.length) return null;
+		const nav = appTopicArticleNode("nav", "app-topic-trail");
+		nav.setAttribute("aria-label", "Topic trail");
+		const crumb = (entry) => {
+			if (entry.kind === "interest" && !followed.has(entry.id)) return appTopicArticleNode("span", "app-topic-crumb", entry.label);
+			const button = appTopicArticleNode("button", "app-topic-crumb", entry.label);
+			button.type = "button";
+			button.onclick = () => openAppTopicCrumb(entry);
+			return button;
+		};
+		const hidden = trail.length > 2 ? trail.slice(1, -1) : [];
+		const shown = hidden.length ? [crumb(trail[0]), null, crumb(trail[trail.length - 1])] : trail.map(crumb);
+		shown.forEach((node, index) => {
+			if (index) nav.append(appTopicArticleNode("span", "app-topic-crumb-sep", "/"));
+			if (node) {
+				nav.append(node);
+				return;
+			}
+			const more = appTopicArticleNode("button", "app-topic-crumb-more", "…");
+			more.type = "button";
+			more.setAttribute("aria-label", "More levels");
+			more.setAttribute("aria-haspopup", "menu");
+			more.setAttribute("aria-expanded", "false");
+			more.setAttribute("aria-controls", "app-row-menu");
+			more.onclick = (event) => {
+				event.stopPropagation();
+				const menu = more.getRootNode().getElementById("app-row-menu");
+				const open = !menu.hidden && more.getAttribute("aria-expanded") === "true";
+				closeAppRowMenu();
+				if (open) return;
+				menu.setAttribute("aria-label", "More levels");
+				more.setAttribute("aria-expanded", "true");
+				showAppMenu(menu, more, hidden.map((entry) => ({ label: entry.label, run: () => openAppTopicCrumb(entry) })), { start: true });
+			};
+			nav.append(more);
+		});
+		nav.append(appTopicArticleNode("span", "app-topic-crumb-sep", "/"));
+		for (const separator of nav.querySelectorAll(".app-topic-crumb-sep")) separator.setAttribute("aria-hidden", "true");
+		return nav;
+	}
+
+	function openAppTopicCrumb({ kind, id, label }) {
+		if (kind === "node") {
+			openAppTopicArticle({ id, label, rows: [], extraRows: [] }, { standalone: true });
+			return;
+		}
+		closeAppTopicArticle();
+		if (appIsPhone()) setAppStage("list");
+		setAppTopicsMode(true);
+		chooseAppView("topic:" + id);
+		appState.ui.shadow.getElementById("app-topics-tab")?.focus({ preventScroll: true });
+	}
+
+	function paintAppTopicArticle(body, article, { pending = false, retry, onOpenDiscussion, failedPhotos = new Set(), trail = null, cover = null } = {}) {
 		const root = body.getRootNode();
 		if (!root.getElementById("app-topic-reader-style")) {
 			const style = appTopicArticleNode("style");
@@ -52292,6 +53377,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		title.dir = "auto";
 		title.tabIndex = -1;
 		title.id = "app-topic-article-heading";
+		if (trail) head.append(trail);
 		head.append(title);
 		narrative.append(head);
 		const references = new Map(article.sources.map((source, index) => [source.id, { source, number: index + 1 }]));
@@ -52308,7 +53394,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const lead = photos.filter((photo) => photo !== inset);
 		const art = article.artwork;
 		if (art && !failedPhotos.has(art.url) && !photos.some((photo) => photo.url === art.url)) lead.push({ url: art.url, alt: art.subject, credit: art.credit, href: art.source });
-		if (lead.length) narrative.append(appTopicArticleFigure(lead, false, failedPhotos));
+		if (cover?.url && !failedPhotos.has(cover.url)) {
+			lead.unshift({ url: cover.url, alt: cover.subject || article.topic.label, credit: cover.publisher || cover.credit || cover.subject, href: cover.source });
+		}
+		const covers = lead.filter((photo, index) => lead.findIndex((other) => other.url === photo.url) === index);
+		if (covers.length) narrative.append(appTopicArticleFigure(covers, false, failedPhotos));
 		const hasBrief = article.sections.length || article.changes?.length;
 		if (hasBrief) {
 			const meta = [pluralize(references.size, "source")];
@@ -52479,7 +53569,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			bar.dataset.topicId = active.id;
 			bar.dataset.topicLabel = active.label;
 			const title = shadow.getElementById("app-list-topic-title");
-			title.textContent = topicDisplayName(active.label);
+			title.textContent = topicTitle(active.label);
 			title.title = title.textContent;
 			paintAppTopicCounts(shadow.getElementById("app-list-topic-count"), active);
 			const existing = state.listTopicPhotos;
@@ -52507,33 +53597,291 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		state.listTopicPhotos = selection;
 		const pendingPhotos = [];
 		for (const group of topics) {
-			const row = appTopicArticleNode("div", "app-topic-list-row");
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "app-topic-row";
 			const current = state.topicArticle?.group.id === group.id;
-			if (current) button.setAttribute("aria-current", "true");
-			const visited = current || group.visited || state.visitedTopics.has(group.id);
-			button.classList.toggle("is-unread", !visited);
-			button.setAttribute("aria-description", visited ? "Read" : "Unread");
-			button.dataset.sharedTopic = group.id;
-			const labels = document.createElement("span");
-			const name = document.createElement("span");
-			name.className = "app-topic-name";
-			name.textContent = topicDisplayName(group.label);
-			const meta = document.createElement("span");
-			meta.className = "app-topic-meta";
-			paintAppTopicCounts(meta, group);
-			labels.append(name, meta);
-			const media = appTopicPicture(group, selection);
-			button.append(media, labels);
+			const { row, button, media } = appTopicCard(group, selection, {
+				current, visited: current || group.visited || state.visitedTopics.has(group.id), onOpen: () => openAppTopicArticle(group),
+			});
 			pendingPhotos.push({ group, media });
-			button.onclick = () => openAppTopicArticle(group);
-			row.append(button);
 			mountAppRowMenu(row, (anchor) => appTopicRowMenuItems(button, group, anchor), { topicButton: button });
 			list.append(row);
 		}
 		hydrateAppTopicPhotos(pendingPhotos, selection).catch(console.error);
+	}
+
+	function appTopicCard(group, selection, { current = false, visited = false, onOpen }) {
+		const row = appTopicArticleNode("div", "app-topic-list-row");
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "app-topic-row";
+		if (current) button.setAttribute("aria-current", "true");
+		button.classList.toggle("is-unread", !visited);
+		button.setAttribute("aria-description", visited ? "Read" : "Unread");
+		button.dataset.sharedTopic = group.id;
+		const labels = document.createElement("span");
+		const name = document.createElement("span");
+		name.className = "app-topic-name";
+		name.textContent = topicTitle(group.label);
+		const meta = document.createElement("span");
+		meta.className = "app-topic-meta";
+		paintAppTopicCounts(meta, group);
+		labels.append(name, meta);
+		const media = appTopicPicture(group, selection);
+		button.append(media, labels);
+		button.onclick = onOpen;
+		row.append(button);
+		return { row, button, media };
+	}
+
+	function paintSidebarTopicCards(ui, list, topics, isCurrent) {
+		const selection = { view: ui.browseHome.view, index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
+		const pending = topics.map((group) => {
+			const { row, media } = appTopicCard(group, selection, { visited: Boolean(group.visited), onOpen: () => openSidebarTopicCardPage(ui, group) });
+			list.append(row);
+			return { group, media };
+		});
+		hydrateAppTopicPhotos(pending, selection).catch(console.error);
+	}
+
+	let sidebarTopicView = null;
+
+	function currentSidebarTopic() {
+		if (sidebarTopicView && sidebarTopicView.page !== openPageKey()) {
+			sidebarTopicView = null;
+			sidebarUI?.shadow?.getElementById("panel")?.classList.remove("topic-view");
+		}
+		return sidebarTopicView;
+	}
+
+	function openSidebarTopicCardPage(ui, group) {
+		const id = publicTopicForReading(group, sharedTopicCache?.index);
+		if (id) location.assign(START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: id }));
+		else openSidebarTopicCard(ui, group);
+	}
+
+	function openSidebarTopicCard(ui, group) {
+		openSidebarTopic(ui, { id: group.id, label: group.label, kind: group.kind || "story", discussions: sidebarTopicDiscussions(group.rows) }).catch(console.error);
+	}
+
+	function sidebarTopicDiscussions(rows) {
+		const found = new Map();
+		for (const row of rows) {
+			for (const story of [row.story, ...(row.also || [])]) {
+				const discussion = story && knownDiscussionFromFeed(story);
+				if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+			}
+		}
+		return [...found.values()];
+	}
+
+	function mountExtendedDiscussionLink(ui, stories) {
+		const tools = ui.shadow.getElementById("sidebar-discussion-tools");
+		if (!tools || currentSidebarTopic()) return;
+		const own = new Set(stories.map((story) => story.key));
+		findPageRelatedEvent().then((related) => {
+			if (!related || currentSidebarTopic() || !tools.isConnected || tools.querySelector(":scope > .sidebar-extended-link")) return;
+			if (!related.discussions.some((discussion) => !own.has(discussion.key))) return;
+			const link = document.createElement("button");
+			link.type = "button";
+			link.className = "sidebar-extended-link";
+			link.textContent = "Extended discussion";
+			link.onclick = () => openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions }, { motion: true })
+				.catch(console.error);
+			tools.prepend(link);
+		}).catch(console.error);
+	}
+
+	function sidebarTopicMotion(ui, frames, duration, easing) {
+		if (matchMedia("(prefers-reduced-motion: reduce)").matches || !ui.body.animate) return Promise.resolve();
+		return ui.body.animate(frames, { duration, easing }).finished.catch(() => {});
+	}
+
+	async function openSidebarTopic(ui, topic, { background = false, motion = false } = {}) {
+		const previous = currentSidebarTopic();
+		if (!previous) ui.pageDiscussionScroll = ui.shadow.getElementById("comments")?.scrollTop || 0;
+		const view = sidebarTopicView = {
+			...topic, page: openPageKey(), motion,
+			pageRows: previous ? previous.pageRows : discussionViewCache.get(openPageKey()) || null,
+			pageFilter: previous ? previous.pageFilter : activeCommentFilter,
+		};
+		activeCommentFilter = null;
+		ui.shadow.getElementById("panel")?.classList.add("topic-view");
+		if (isBrowsing(ui) && !background) setBrowseMode(ui, false);
+		if (motion) {
+			ui.body.replaceChildren(sidebarTopicHead(ui), discussionLoading());
+			sidebarTopicMotion(ui, [{ transform: "translateY(-28px)", opacity: 0 }, { transform: "none", opacity: 1 }], 320, "ease-out");
+		}
+		if (!topic.discussions.length) {
+			clearSidebarDiscussionControls(ui);
+			const empty = document.createElement("div");
+			empty.className = "browse-empty no-discussion";
+			empty.textContent = "No discussion of this topic could be loaded.";
+			ui.body.replaceChildren(sidebarTopicHead(ui), empty);
+			setWordmarkLocation(ui, "Discussion", { elsewhere: !topic.alert });
+			return;
+		}
+		await renderDiscussions(topic.discussions, ui, { cacheKey: "topic:" + topic.id });
+		if (sidebarTopicView === view && !ui.body.querySelector(".comment")) {
+			const empty = document.createElement("div");
+			empty.className = "browse-empty no-discussion";
+			empty.textContent = "No discussion of this topic could be loaded.";
+			ui.body.querySelector(":scope > .sidebar-topic")?.after(empty);
+		}
+	}
+
+	let pageRelatedEvent = null;
+
+	function findPageRelatedEvent() {
+		const page = openPageKey();
+		if (pageRelatedEvent?.page === page) return pageRelatedEvent.found;
+		const found = (async () => {
+			const [placement, settings] = await Promise.all([loadTopicPlacement(), loadSettings()]);
+			const enabled = new Set(enabledSourceIds(settings, registeredSourceIds()));
+			const title = document.querySelector('meta[property="og:title"]')?.content || document.title || "";
+			const hit = placeTopicPage(placement, { key: sharedTopicURLKey(pageAddress()), title });
+			const node = hit && hit.openingNode !== null ? placement.nodes[hit.openingNode] : null;
+			if (!node?.name || !node.posts.length || openPageKey() !== page) return null;
+			const discussions = placementPostDiscussions(placement, node, enabled);
+			if (!discussions.length) return null;
+			return { page, id: node.id, label: node.name, discussions, comments: discussions.reduce((sum, discussion) => sum + discussion.commentCount, 0) };
+		})().catch(() => null);
+		pageRelatedEvent = { page, found };
+		found.then((value) => {
+			if (!value && pageRelatedEvent?.found === found) pageRelatedEvent = null;
+		});
+		return found;
+	}
+
+	function placementPostDiscussions(placement, node, enabled) {
+		const found = new Map();
+		for (const [threadKey, comments, story] of node.posts) {
+			const thread = parseSourceKey(threadKey);
+			if (!thread || !enabled.has(thread.source)) continue;
+			const page = placement.storyPages.get(story)?.[0];
+			const discussion = thread && page && knownDiscussionFromFeed({
+				source: thread.source, id: thread.id, url: "https://" + page, title: placement.stories[story]?.label || "", descendants: comments,
+			});
+			if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+		}
+		return [...found.values()];
+	}
+
+	function offerRelatedEvent(ui) {
+		const background = Boolean(ui.relatedInBackground);
+		ui.relatedInBackground = false;
+		findPageRelatedEvent().then((related) => {
+			if (!related || sidebarUI !== ui || sidebarHasDiscussion || currentSidebarTopic() || related.page !== openPageKey()) return;
+			openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions, alert: related.discussions.length },
+				{ background }).catch(console.error);
+		}).catch(console.error);
+	}
+
+	function markRelatedButton(button, related) {
+		const label = `No discussion of this page yet. ${related.comments.toLocaleString()} comments on the same event elsewhere`;
+		button.dataset.hnewhereRelated = String(related.comments);
+		setFloatingButtonVariant(button, "active");
+		button.title = label;
+		button.setAttribute("aria-label", label);
+	}
+
+	async function sidebarEventDiscussions(nodeId) {
+		const [placement, settings] = await Promise.all([loadTopicPlacement(), loadSettings()]);
+		const enabled = new Set(enabledSourceIds(settings, registeredSourceIds()));
+		const node = placement?.nodeAt.get(nodeId);
+		if (node === undefined) return [];
+		if (placement.nodes[node].posts.length) return placementPostDiscussions(placement, placement.nodes[node], enabled);
+		const index = await loadSharedTopicIndex();
+		const within = (parent) => {
+			for (let at = parent; at >= 0; at = placement.nodes[at].parent) if (at === node) return true;
+			return false;
+		};
+		const found = new Map();
+		placement.stories.forEach((story, position) => {
+			if (!within(story.parent)) return;
+			for (const key of placement.storyPages.get(position) || []) {
+				for (const [threadKey, comments] of index?.posts.get(key) || []) {
+					const thread = parseSourceKey(threadKey);
+					const discussion = thread && enabled.has(thread.source) && knownDiscussionFromFeed({ source: thread.source, id: thread.id, url: "https://" + key, title: story.label, descendants: comments });
+					if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
+				}
+			}
+		});
+		return [...found.values()];
+	}
+
+	async function closeSidebarTopic(ui, { background = false } = {}) {
+		const view = currentSidebarTopic();
+		if (!view) return;
+		if (view.motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
+		sidebarTopicView = null;
+		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
+		if (view.pageRows) discussionViewCache.set(openPageKey(), view.pageRows);
+		activeCommentFilter = view.pageFilter || null;
+		const stories = view.pageRows || discussionViewCache.get(openPageKey()) || [];
+		ui.relatedInBackground = background;
+		if (stories.length) await renderDiscussions(stories, ui);
+		else renderNoDiscussion(ui);
+		ui.relatedInBackground = false;
+		const scroller = ui.shadow.getElementById("comments");
+		if (scroller) scroller.scrollTop = ui.pageDiscussionScroll || 0;
+	}
+
+	function mountSidebarTopicHead(ui) {
+		if (appState || !sidebarTopicView || sidebarTopicView.page !== openPageKey() || ui.body.querySelector(":scope > .sidebar-topic")) return;
+		ui.body.prepend(sidebarTopicHead(ui));
+	}
+
+	function sidebarTopicName(view, strong) {
+		const name = document.createElement(strong ? "strong" : "span");
+		name.textContent = view.label;
+		if (!isSharedTopicId(view.id)) return name;
+		const link = document.createElement("a");
+		link.href = START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: view.id });
+		link.target = "_blank";
+		link.rel = "noopener noreferrer";
+		link.append(name);
+		return link;
+	}
+
+	function sidebarTopicHead() {
+		const view = sidebarTopicView;
+		const section = document.createElement("section");
+		section.className = "sidebar-topic";
+		section.setAttribute("aria-label", view.label);
+		if (view.alert) {
+			const notice = document.createElement("div");
+			notice.className = "settings-notice sidebar-topic-alert";
+			notice.setAttribute("role", "status");
+			notice.append("No discussions found for this page. Showing discussions from the Backchannel topic about ", sidebarTopicName(view, true), ".");
+			section.append(notice);
+			return section;
+		}
+		const title = document.createElement("h3");
+		title.id = "sidebar-topic-title";
+		title.append(sidebarTopicName(view, false));
+		section.append(title);
+		return section;
+	}
+
+	function paintSidebarTopicTabs(ui, available = ui.browseHome?.topicTabsAvailable) {
+		const state = ui.browseHome;
+		const tabs = ui.shadow.getElementById("app-list-view");
+		if (!state || !tabs) return;
+		state.topicTabsAvailable = Boolean(available);
+		tabs.hidden = !state.topicTabsAvailable || browseTab !== "front" || !appViewIsFrontPage(state.view) || Boolean(state.searchOpen);
+		for (const tab of tabs.querySelectorAll('[role="tab"]')) {
+			const selected = (tab.id === "app-topics-tab") === Boolean(state.topicsMode);
+			tab.setAttribute("aria-selected", String(selected));
+			tab.tabIndex = selected ? 0 : -1;
+		}
+	}
+
+	function setSidebarTopicsMode(ui, topicsMode) {
+		const state = ui.browseHome;
+		if (!state || state.topicsMode === topicsMode) return;
+		state.topicsMode = topicsMode;
+		save(APP_TOPICS_MODE_KEY, topicsMode).catch(console.error);
+		paintSidebarTopicTabs(ui);
+		renderBrowseView(ui).catch(console.error);
 	}
 
 	function topicArticleLinkKey(value) {
@@ -52586,6 +53934,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function publicTopicForReading(group, index) {
+		if (/^(?:storyline|theme):/.test(group.id)) return group.id;
 		if (!index) return null;
 		const ids = [group.id, ...(group.equivalentIds || [])];
 		const votes = new Map();
@@ -52648,7 +53997,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				preview: existing?.preview || original.preview,
 				sharedAt: existing?.sharedAt || original.sharedAt, discussions: [...discussions.values()].slice(0, 64) });
 		}
-		const combined = appTopicSourceArticle(group.label, group.id, [...sources.values()]);
+		const label = (reading.publicId && reading.publicId !== group.id && remote?.topic?.label) || group.label;
+		const combined = appTopicSourceArticle(label, group.id, [...sources.values()]);
 		combined.artwork = combined.sources.length ? parseSharedTopicImage(index?.topics.get(reading.publicId)?.image || group.image) : null;
 		if (!remote) return combined;
 		const refs = new Set(combined.sources.map((source) => source.id));
@@ -52732,6 +54082,25 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return article.sources.some(({ url }) => previews.get(url) === null);
 	}
 
+	function appTopicArticleCover(reading, article) {
+		const group = reading.group.rows.length ? reading.group :
+			{ ...reading.group, rows: article.sources.map(({ url, title }) => ({ story: { url, title } })) };
+		if (!reading.cover) {
+			const selection = reading.cover = { view: "all", index: sharedTopicCache?.index, detached: true,
+				isCurrent: () => appState?.topicArticle === reading, onPhoto: () => showAppTopicArticle(reading), ...appTopicPhotos([group]) };
+			const listed = appState.listTopicPhotos?.photos.get(group.id);
+			if (listed && appTopicPhotoAvailable(listed, selection.used)) {
+				selection.photos.set(group.id, listed);
+				selection.used.add(appTopicPhotoKey(listed));
+			}
+		}
+		if (!reading.coverHydrated && group.rows.length) {
+			reading.coverHydrated = true;
+			hydrateAppTopicPhotos([{ group, media: appTopicPicture(group, reading.cover) }], reading.cover).catch(console.error);
+		}
+		return reading.cover.photos.get(group.id) || null;
+	}
+
 	function showAppTopicArticle(reading) {
 		if (appState.topicArticle !== reading || !reading.local) return;
 		const body = appState.ui.shadow.getElementById("app-article-body");
@@ -52740,8 +54109,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!pending && !article.sections.length) article.sections = appTopicCoverageSections(article.sources, true);
 		const extra = reading.topicExtra;
 		const coverage = appTopicExtraCoverage(reading.group, reading.hidden, reading.settings, extra, reading.remote?.sources);
+		const trailId = reading.publicId || reading.group.id;
+		const trail = topicPlacementTrail(reading.placement, sharedTopicCache?.index?.redirects?.get(trailId) || trailId)
+			.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(article.topic.label));
+		const followed = new Set(appState.topicIds || []);
+		const cover = appTopicArticleCover(reading, article);
 		const signature = JSON.stringify([article, pending, reading.retry, coverage.ids, coverage.available,
-			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size]);
+			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size, trail, [...followed], cover?.url]);
 		if (signature === reading.painted) {
 			if (reading.discussionPanel) syncAppTopicDiscussions(reading, reading.discussionPanel.scroller, article);
 			return;
@@ -52753,6 +54127,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			failedPhotos: reading.failedPhotos ||= new Set(),
 			retry: reading.retry ? () => fetchAppTopicArticle(reading) : null,
 			onOpenDiscussion: (entry, anchor) => openAppTopicDiscussion(reading, entry, anchor),
+			trail: appTopicTrail(trail, { followed }),
+			cover,
 		});
 		const control = appTopicExtraControl(coverage, extra, reading);
 		if (control) {
@@ -52796,6 +54172,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	async function refreshAppTopicArticle(reading, group) {
 		const revision = ++reading.revision;
+		reading.placementLoad ??= loadTopicPlacement().then((placement) => {
+			if (appState.topicArticle !== reading) return;
+			reading.placement = placement;
+			showAppTopicArticle(reading);
+		}).catch(console.error);
 		reading.group = group;
 		const [settings, hidden, looks, collected, split] = await Promise.all([loadSettings(), loadHiddenStories(), loadLooks(), loadCollected(),
 			appState.topicDiscussionSplit ?? load(STORAGE.appTopicSplit, 40)]);
@@ -52811,7 +54192,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			.filter(Boolean).map(topicArticleLinkKey));
 		reading.local = appTopicSourceArticle(group.label, group.id, appTopicReadingSources(rows, looks));
 		const index = sharedTopicCache?.index;
-		const id = reading.standalone ? group.id : publicTopicForReading(group, index) || (index?.topics.has(reading.addressId) ? reading.addressId : null);
+		const chosen = reading.standalone ? group.id : publicTopicForReading(group, index) || (index?.topics.has(reading.addressId) ? reading.addressId : null);
+		const id = chosen && await placedArticleId(chosen);
+		if (appState.topicArticle !== reading || revision !== reading.revision) return;
 		const changedTopic = id !== reading.publicId;
 		if (changedTopic || (id && reading.edition !== index?.generatedAt)) {
 			reading.abort?.abort();
@@ -52826,6 +54209,32 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 		if (id && reading.retryAt && reading.retryAt <= Date.now()) return fetchAppTopicArticle(reading);
 		showAppTopicArticle(reading);
+	}
+
+	async function placedArticleId(id) {
+		if (!/^(?:story|coverage):/.test(id)) return id;
+		let placement = topicPlacementCache?.placement;
+		if (!placement) {
+			const saved = await storedTopicPlacement().catch(() => null);
+			placement = saved?.revision === TOPIC_PLACEMENT_REVISION ? saved.placement : null;
+		}
+		const story = placement?.storyAt.get(id);
+		if (story === undefined) return id;
+		const path = [];
+		for (let node = placement.stories[story].parent; node >= 0 && path.length < 4; node = placement.nodes[node].parent) path.push(node);
+		const node = path.find((position) => placement.nodes[position].level === "theme") ?? path[0];
+		if (node === undefined) return id;
+		let spanned = 0;
+		for (const entry of placement.stories) {
+			for (let parent = entry.parent, depth = 0; parent >= 0 && depth < 4; parent = placement.nodes[parent].parent, depth++) {
+				if (parent === node) {
+					spanned++;
+					break;
+				}
+			}
+			if (spanned >= 2) return placement.nodes[node].id;
+		}
+		return id;
 	}
 
 	function closeAppTopicArticle() {
@@ -53090,6 +54499,23 @@ ${frontPageChooserHTML()}
 			await renderQueueView(ui, list, () => request === state.listSeq);
 		} else if (view === "collection") {
 			await renderReaderCollectionView(ui, list, () => request === state.listSeq);
+		} else if (view === "interests" && !state.noSources) {
+			if (state.listView !== view || !list.childElementCount) renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
+			const cardSettings = await loadSettings();
+			if (request !== state.listSeq) return;
+			const paint = async ({ rows: allRows, feedStates = [] }) => {
+				ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
+				const [hiddenKeys, seen] = await Promise.all([loadHiddenStoryKeys(), load(STORAGE.seen, {})]);
+				if (request !== state.listSeq) return;
+				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
+				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
+				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, true);
+				if (request !== state.listSeq) return;
+				const isCurrent = () => request === state.listSeq && appState?.view === "interests";
+				list.replaceChildren(appInterestCards(rows, groups, coverage, seen || {}, isCurrent));
+				return { feedStates };
+			};
+			outcome = await loadFrontPageView("all", cardSettings, { force, automatic, redditReady, dueFeedKeys }, paint);
 		} else if (state.noSources) {
 			state.rows = [];
 			state.rowsView = view;
@@ -53114,6 +54540,7 @@ ${frontPageChooserHTML()}
 			let paintRevision = 0;
 			const paint = async ({ rows: allRows, feedStates = [], pending = false }, defaultList) => {
 				const revision = ++paintRevision;
+				state.ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
 				const [hiddenKeys, queued, seen] = await metadata();
 
 				if (request !== state.listSeq || revision !== paintRevision) {
@@ -53219,6 +54646,53 @@ ${frontPageChooserHTML()}
 		await paintAppCounts();
 		scheduleFrontPageRefresh();
 		return outcome;
+	}
+
+	function appInterestCards(rows, groups, coverage, seen, isCurrent) {
+		const state = appState;
+		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
+		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
+		return interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen: (view) => chooseAppView(view) });
+	}
+
+	function interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen }) {
+		const leads = filters.map((filter) => {
+			const shown = appViewRows(rows, filter.view, seen);
+			const projection = appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows);
+			return { filter, topic: rankFrontPageTopics(projection.topics || [])[0] || null, story: shown[0]?.story || null };
+		});
+		const topics = [...new Map(leads.filter(({ topic }) => topic).map(({ topic }) => [topic.id, topic])).values()];
+		const selection = { view: "all", index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
+		const holder = document.createElement("div");
+		holder.className = "app-interest-cards";
+		const pending = [];
+		for (const { filter, topic, story } of leads) {
+			const icon = filter.railMark ?? filter.mark;
+			const headline = topic ? topicTitle(topic.label) : story?.title || "";
+			const card = document.createElement("button");
+			card.type = "button";
+			card.className = "app-interest-card";
+			card.setAttribute("aria-label", filter.label);
+			let hue = 0;
+			for (const letter of topicFilterKey(filter.label)) hue = (hue * 31 + letter.codePointAt(0)) % 360;
+			card.style.setProperty("--interest-hue", hue);
+			if (headline) card.setAttribute("aria-description", headline);
+			const art = document.createElement("span");
+			art.className = "app-interest-art";
+			art.setAttribute("aria-hidden", "true");
+			art.innerHTML = icon;
+			card.append(art);
+			if (topic) {
+				const media = appTopicPicture(topic, selection);
+				card.append(media);
+				pending.push({ group: topic, media });
+			}
+			card.insertAdjacentHTML("beforeend", `<span class="app-interest-scrim" aria-hidden="true"></span><span class="app-interest-overlay" aria-hidden="true"><span class="app-interest-eyebrow">${icon}<span>${escapeHTML(filter.label)}</span></span>${headline ? `<span class="app-interest-headline">${escapeHTML(headline)}</span>` : ""}</span>`);
+			card.onclick = () => onOpen(filter.view);
+			holder.append(card);
+		}
+		hydrateAppTopicPhotos(pending, selection).catch(console.error);
+		return holder;
 	}
 
 	function decorateAppRows(list) {
@@ -53985,7 +55459,12 @@ ${frontPageChooserHTML()}
 		meta.insertAdjacentHTML("beforeend", commentBylineActionsHTML(comment, entry.discussion, { topic: true }));
 		const body = appTopicArticleNode("div", "app-topic-comment-body");
 		if (comment.bodyHTML.length > 2600) body.textContent = textExcerpt(comment.bodyHTML, 2600);
-		else body.innerHTML = sanitizeHTML(comment.bodyHTML, { images: false });
+		else {
+			body.innerHTML = sanitizeHTML(comment.bodyHTML, { images: false });
+			foldQuoteBlocks(body);
+			wrapLooseCommentText(body);
+			promoteQuotedParagraphs(body);
+		}
 		main.append(meta, body);
 		if (!inFeed && getSource(entry.discussion.source)?.capabilities.vote) {
 			item.classList.add("comment-layout");
@@ -54211,7 +55690,7 @@ ${frontPageChooserHTML()}
 			setComposeOptions(box, replies, canNote);
 		};
 		update();
-		return { holder, update };
+		return { holder, area: composeAreaAround(entry ? "app-topic-thread" : "app-topic-feed", holder), update };
 	}
 
 	function appTopicFeedEnd(reading, feed) {
@@ -54341,7 +55820,7 @@ ${frontPageChooserHTML()}
 			panel.end = appTopicFeedEnd(reading, feed);
 			panel.compose = appTopicComposer(reading);
 		}
-		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.retry, panel.end, panel.compose.holder);
+		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.retry, panel.end, panel.compose.area);
 		panel.feedBanner.hidden = !panel.filter || !threads.length;
 		if (!panel.feedBanner.hidden) {
 			const choices = threads.map((entry) => appTopicDiscussionChoice(entry, panel.results.get(entry.discussion.key)?.data?.comments.length));
@@ -54582,7 +56061,7 @@ ${frontPageChooserHTML()}
 		content.append(status, list);
 		const discussion = entry.discussion;
 		region.append(focusBanner, content);
-		region.append(appTopicComposer(reading, entry).holder);
+		region.append(appTopicComposer(reading, entry).area);
 		const feed = panel.scroller.querySelector(".app-topic-feed");
 		feed.hidden = true;
 		feed.after(region);
@@ -60793,6 +62272,11 @@ ${frontPageChooserHTML()}
 		await ensurePdfReader(settings);
 		await loadPdfTitle(pdfViewerApp());
 		watchNoteSelection(settings);
+
+		const clickedThrough = Boolean(storedLast && sameURL(storedLast.url, pageAddress()) && Date.now() - storedLast.timestamp < 300000);
+		if (!clickedThrough && !arrivedFromSourceId && window.name !== "backchannel-article" && looksLikeSignInOrApp()) {
+			return;
+		}
 
 		const votesReady = loadRememberedVotes();
 

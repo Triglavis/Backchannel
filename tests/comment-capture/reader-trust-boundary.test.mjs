@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor } from "./harness.mjs";
+import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor, openComposer } from "./harness.mjs";
 
 const article = STORIES[0];
 const privateNote = "Private fixture note for the Reader";
@@ -472,12 +472,32 @@ test("The docked Sidebar saves a note without sending the draft to the publisher
 		await app.page.locator("#app-list-body .browse-title-link").first().click({ timeout: 6000 });
 		const readerComposer = app.page.locator("#app-discussion-compose");
 		const readerField = readerComposer.locator(".composer-text");
+		await app.page.locator("#app-compose-toggle").waitFor({ timeout: 6000 });
+		await openComposer(app.page);
 		await readerField.waitFor({ timeout: 6000 });
+		await readerField.evaluate((node) => node.blur());
 		assert.deepEqual(sidebarField, await fieldStyle(readerField));
 		await verifyFormatting(readerField, readerComposer);
 	} finally {
 		await app.browser.close();
 	}
+});
+
+test("a click opens the Sidebar composer even when the browser leaves focus where it was", async (t) => {
+	const app = await launchApp({
+		topHosts: [new URL(article.url).hostname], sharedStore: true, hasTouch: true, isMobile: true, viewport: { width: 393, height: 852 },
+		settings: { autoOpenSidebar: true, sources: { hn: true }, notepad: true, updateCheck: false },
+	});
+	t.after(() => app.browser.close());
+	app.page.setDefaultTimeout(5000);
+	await app.page.goto(article.url);
+	const editor = await sidebarComposer(app.page);
+	const field = editor.locator('.composer-text[contenteditable="true"][data-placeholder*="comment"]');
+	await field.waitFor();
+	await editor.evaluate(() => document.addEventListener("mousedown", (event) => event.preventDefault(), true));
+	await field.click();
+	assert(await waitFor(() => field.evaluate((node) => document.activeElement === node), 3000), "the clicked field has focus");
+	assert(await waitFor(() => editor.locator(".composer-actions").isVisible(), 3000), "the compact composer opens");
 });
 
 for (const responsive of [true, false]) test(`the phone Sidebar composer starts compact on a ${responsive ? "responsive" : "desktop-width"} page`, async (t) => {
@@ -500,6 +520,8 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	const scale = () => app.page.evaluate(() => visualViewport.scale);
 	const originalScale = await scale();
 	const tap = async (control) => {
+		// Firefox gets a mouse click, so a failure's recorded events include mousedown and click.
+		if (app.browser.browserType().name() === "firefox") return control.click();
 		if (originalScale === 1 || app.browser.browserType().name() !== "webkit") return control.tap();
 		// The WebKit test driver takes viewport pixels for taps on zoomed pages.
 		const { x, y, width, height } = await control.boundingBox();
@@ -510,8 +532,24 @@ for (const responsive of [true, false]) test(`the phone Sidebar composer starts 
 	assert(await actions.isHidden());
 	const bar = app.page.locator("#sidebar-discussion-compose");
 	const compact = await bar.boundingBox();
+	await editor.evaluate(() => {
+		const events = window.__composerEvents = [];
+		const start = performance.now();
+		const note = (kind, target) => events.length < 40 && events.push(kind + ":" + (target?.className || target?.nodeName || "window") + "@" + Math.round(performance.now() - start));
+		for (const kind of ["pointerdown", "mousedown", "focusin", "focusout", "click"]) document.addEventListener(kind, (event) => note(kind, event.target), true);
+		window.addEventListener("blur", () => note("window-blur"));
+		window.addEventListener("message", () => note("message"), true);
+		document.querySelector(".composer-text").dataset.tapProbe = "before";
+	});
 	await tap(field);
-	await actions.waitFor();
+	if (!await waitFor(() => actions.isVisible(), 5000)) {
+		assert.fail("a tap opens the compact composer: " + JSON.stringify(await editor.evaluate(() => {
+			const box = document.querySelector(".compose-field");
+			return { active: document.activeElement?.className, documentFocus: document.hasFocus(), focusWithin: box?.matches(":focus-within"),
+				phone: document.body.classList.contains("is-phone"), sameField: document.querySelector(".composer-text")?.dataset.tapProbe === "before",
+				events: window.__composerEvents };
+		})));
+	}
 	assert.equal(await scale(), originalScale);
 	assert.equal(await actions.locator(".compose-send-note").innerText(), "Note");
 	assert.equal(await actions.locator(".compose-send-comment").innerText(), "Comment");
@@ -575,6 +613,8 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 			return route.fulfill({ contentType: "text/html", body: '<div class="commtext">' + posted + "</div>" });
 		});
 		const bar = page.locator("#sidebar-discussion-compose");
+		await page.locator("#sidebar-compose-toggle").waitFor({ timeout: 8000 });
+		await openComposer(page);
 		const open = bar.getByRole("button", { name: "Open composer in Backchannel" });
 		await open.waitFor({ timeout: 8000 });
 		assert.deepEqual(app.context.pages(), [page], "the separate composer requires a click");
@@ -601,6 +641,8 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 	}
 	const editor = () => page.frames().find((frame) => frame.url().startsWith(editorURL));
 	assert(await waitFor(editor, 6000), "the composer loads in the Sidebar");
+	await page.locator("#sidebar-compose-toggle").waitFor({ timeout: 6000 });
+	await openComposer(page);
 	const input = editor().getByRole("textbox");
 	await input.waitFor({ timeout: 6000 });
 	await input.click();
@@ -881,3 +923,68 @@ test("A PDF note handed off to Reader keeps its page and joins existing notes fo
 		await app.browser.close();
 	}
 });
+
+test("The Sidebar composer opens from a toggle at the column's bottom right and minimizes from its corner", async () => {
+	const app = await launchApp({
+		topHosts: [new URL(article.url).hostname], sharedStore: true,
+		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
+	});
+	try {
+		const { page } = app;
+		await page.goto(article.url);
+		const toggle = page.locator("#sidebar-compose-toggle");
+		await toggle.waitFor();
+		const bar = page.locator("#sidebar-discussion-compose");
+		assert.equal(await bar.isVisible(), false);
+		const column = await page.locator("#panel").boundingBox();
+		const button = await toggle.boundingBox();
+		assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({ column, button }));
+		assert.deepEqual([Math.round(button.width), Math.round(button.height)], [24, 24], "the toggle matches Reader's");
+		await toggle.click();
+		await bar.waitFor();
+		await toggle.waitFor({ state: "hidden" });
+		const minimize = page.locator("#sidebar-compose-minimize");
+		const corner = await bar.boundingBox();
+		const minus = await minimize.boundingBox();
+		assert(Math.abs(minus.x + minus.width / 2 - corner.x) <= 20 && Math.abs(minus.y + minus.height / 2 - corner.y) <= 14, JSON.stringify({ corner, minus }));
+		await minimize.click();
+		await bar.waitFor({ state: "hidden" });
+		await toggle.waitFor();
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+for (const engine of ["webkit", "chromium"]) {
+	test(`The Sidebar composer frame lays out while closed and follows the Sidebar's zoom in ${engine}`, { skip: (process.env.ENGINE || engine) !== engine }, async () => {
+		const app = await launchApp({
+			engine, topHosts: [new URL(article.url).hostname], sharedStore: true,
+			settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
+		});
+		try {
+			const { page } = app;
+			await page.goto(article.url);
+			await page.locator("#sidebar-compose-toggle").waitFor();
+			const frame = () => page.frame("backchannel-sidebar-composer");
+			assert(await waitFor(frame), "the composer frame loads while the composer is closed");
+			assert(await waitFor(async () => (await frame().evaluate(() => innerWidth).catch(() => 0)) > 0, 3000), "the closed composer's frame is laid out at its width");
+			await page.locator("#panel").evaluate((panel) => panel.style.setProperty("zoom", "1.25"));
+			await page.locator("#sidebar-compose-toggle").evaluate((button) => button.click());
+			await page.locator("#sidebar-compose-area[data-open]").waitFor();
+			let inside;
+			const fits = await waitFor(async () => {
+				inside = await frame().evaluate(() => {
+					const root = document.documentElement;
+					return { innerWidth, clientWidth: root.clientWidth, innerHeight, scrollHeight: root.scrollHeight,
+						scale: Math.round(devicePixelRatio * (Number(getComputedStyle(root).zoom) || 1) * 100) / 100 };
+				});
+				return inside.clientWidth === inside.innerWidth && inside.scrollHeight <= inside.innerHeight + 1 && inside.scale === 1.25;
+			}, 3000);
+			assert(fits, "the composer fits its frame at the Sidebar's zoom: " + JSON.stringify(inside));
+			assert.deepEqual(app.errors, []);
+		} finally {
+			await app.browser.close();
+		}
+	});
+}
+

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { launchApp, waitFor } from "./harness.mjs";
+import { COMMENT_TEXT, launchApp, waitFor } from "./harness.mjs";
 
 const catalogURL = "https://topics.backchnnl.app/api/topics";
 const testPhoto = fileURLToPath(new URL("../../site/src/shot-reader.webp", import.meta.url));
@@ -389,7 +389,7 @@ test("a topic illustrates its reporting with attributed publisher photos and qui
 	await app.page.getByRole("dialog", { name: issue.sources[0].title }).waitFor();
 });
 
-test("a missing publisher photo falls back to attributed topic artwork without loading a hidden source photo", async (t) => {
+test("a topic's attributed artwork leads its Topic Article without loading a hidden source photo", async (t) => {
 	const broken = "https://pictures.example.org/broken.jpg", hiddenImage = "https://pictures.example.org/hidden.jpg";
 	const artwork = { url: "https://upload.wikimedia.org/wikipedia/commons/1/11/Station.jpg",
 		source: "https://commons.wikimedia.org/wiki/File:Station.jpg", credit: "Chris Track · CC BY 4.0", subject: "Station signals" };
@@ -405,13 +405,37 @@ test("a missing publisher photo falls back to attributed topic artwork without l
 	await app.page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
 	const figure = app.page.locator("#app-article-body article .app-topic-narrative figure");
 	await app.page.locator(".app-topic-source-title").first().waitFor();
-	assert(await waitFor(() => seen.includes(broken)), "the public publisher photo is tried");
 	const image = figure.getByRole("img", { name: artwork.subject });
 	await image.waitFor();
 	assert(await waitFor(() => image.evaluate((el) => el.complete && el.naturalWidth > 0)));
 	assert.equal(await figure.locator("figcaption a").getAttribute("href"), artwork.source);
 	assert.match(await figure.locator("figcaption").innerText(), /Chris Track · CC BY 4\.0/);
 	assert(!seen.includes(hiddenImage));
+});
+
+test("a Topic Article's cover is the photo its topic card picks, falling back to the article's own photos", async (t) => {
+	const cardPhoto = "https://pictures.example.org/card.jpg", articlePhoto = "https://pictures.example.org/platform.jpg";
+	const now = Date.now();
+	const app = await openReader({
+		values: { "HNewhere:looks": { "framed.example.com/post/260": { image: cardPhoto, at: now }, "plain.example.org/post": { image: cardPhoto, at: now } } },
+		responses: [{ match: (url) => url === articleURL, json: { ...issue, images: [{ url: articlePhoto, alt: "Signal crews at the station", sourceId: "s2" }] } }],
+	});
+	t.after(() => app.browser.close());
+	let cardWorks = true;
+	await app.context.route("https://pictures.example.org/**", (route) => route.request().url() === cardPhoto && !cardWorks
+		? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/webp", path: testPhoto }));
+	await app.page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+	const cover = app.page.locator("#app-article-body article .app-topic-narrative figure").first();
+	const picture = cover.locator("img");
+	assert(await waitFor(() => picture.evaluate((node) => node.src), 7000).then(() => waitFor(async () => (await picture.getAttribute("src")) === cardPhoto, 7000)),
+		"the cover is the card's photo: " + await picture.getAttribute("src").catch(() => ""));
+	assert(await waitFor(() => picture.evaluate((node) => node.complete && node.naturalWidth > 0)));
+	assert.equal(await cover.locator("figcaption a").getAttribute("href"), issue.sources[0].url);
+	cardWorks = false;
+	await app.page.reload();
+	const fallback = app.page.locator("#app-article-body article .app-topic-narrative figure").first().locator("img");
+	assert(await waitFor(async () => (await fallback.getAttribute("src").catch(() => "")) === articlePhoto, 7000), "a failed card photo falls back to the article's photo");
+	assert.deepEqual(app.errors, []);
 });
 
 test("uncaptioned alternatives replace a failed lead without repeating it in the brief", async (t) => {
@@ -575,6 +599,61 @@ test("a Collection topic gets a cited excerpt directly from its bookmarks", asyn
 	assert(requests.some(({ url, anonymous }) => url === bookmarks[0].url && anonymous));
 	assert(!requests.some(({ url }) => url === bookmarks[2].url));
 	assert(!requests.some(({ url }) => url.startsWith(catalogURL + "/article")));
+});
+
+test("quoted text in a Topic Article's discussion is styled the same way whatever form the quote takes", async (t) => {
+	const quotes = [
+		"&gt; There is strong reporting that sales teams told the distributor how to route chips.<p>But sure, that is not literally diverting them.",
+		"<i>&gt; and I never received a briefing about her from the government</i><p>You can drive a truck through this.",
+		"\u201cThe distributor did not divert chips, to the best of my knowledge.\u201d<p>What a statement.",
+	];
+	quotes.forEach((text, k) => COMMENT_TEXT.set(9410 * 100 + k, text));
+	t.after(() => quotes.forEach((_text, k) => COMMENT_TEXT.delete(9410 * 100 + k)));
+	const app = await openReader({ extraStories: [{ id: 9410, url: issue.sources[0].url, title: issue.sources[0].discussions[0].title, comments: 3 }] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(8000);
+	await page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+	const comments = page.getByRole("list", { name: "Comments across discussions" });
+	await comments.getByText(/You can drive a truck/).waitFor();
+	const styled = await comments.evaluate((list) => [...list.querySelectorAll(".app-topic-comment-body")].map((body) => {
+		const quote = body.querySelector("blockquote, p.comment-quote-promoted");
+		if (!quote) return { missing: body.textContent.slice(0, 60) };
+		const style = getComputedStyle(quote), mark = getComputedStyle(quote, "::before");
+		return { text: quote.textContent.trim().slice(0, 12), fontStyle: style.fontStyle, color: style.color, indent: style.paddingLeft, mark: mark.content };
+	}));
+	assert.equal(styled.length, 3, JSON.stringify(styled));
+	assert(styled.every(({ missing }) => !missing), JSON.stringify(styled));
+	assert(styled.every(({ text }) => !text.startsWith(">")), JSON.stringify(styled));
+	assert.equal(new Set(styled.map(({ fontStyle, color, indent, mark }) => [fontStyle, color, indent, mark].join("|"))).size, 1, JSON.stringify(styled));
+	assert.equal(styled[0].fontStyle, "italic", JSON.stringify(styled));
+	assert.deepEqual(app.errors, []);
+});
+
+test("a Topic Article's timeline shows each day's date once", async () => {
+	const day = (date, text, sourceId) => ({ date, kind: "event", text, sourceIds: [sourceId] });
+	const timeline = [day("2026-11-16T09:00:00Z", "Crews began testing the control room.", "s1"),
+		day("2026-11-16T15:00:00Z", "Drivers checked the west signal.", "s2"), day("2026-11-17", "Crews completed the evening tests.", "s2")];
+	const app = await openReader({ responses: [{ match: (url) => url === articleURL, json: { ...issue, timeline } }] });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(7000);
+		await page.goto("https://backchnnl.app/?topic=" + encodeURIComponent(topic.id));
+		const events = page.locator("#app-article-body article").getByRole("list", { name: "Timeline" }).getByRole("listitem");
+		await events.nth(2).waitFor();
+		const rows = await events.evaluateAll((items) => items.map((item) => {
+			const time = item.querySelector("time"), box = time.getBoundingClientRect();
+			return { date: time.dateTime.slice(0, 10), label: time.getAttribute("aria-label"), shown: box.width > 2 && box.height > 2,
+				left: item.querySelector(".app-topic-event").getBoundingClientRect().left };
+		}));
+		assert.deepEqual(rows.filter(({ shown }) => shown).map(({ date }) => date), ["2026-11-16", "2026-11-17"]);
+		assert.deepEqual(rows.map(({ date }) => date), ["2026-11-16", "2026-11-16", "2026-11-17"]);
+		assert(rows.every(({ label }) => /Nov/.test(label)), JSON.stringify(rows));
+		assert.equal(new Set(rows.map(({ left }) => Math.round(left))).size, 1, JSON.stringify(rows));
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
 });
 
 test("two claims citing the same article open their respective supporting passages, including after a repaint", async () => {

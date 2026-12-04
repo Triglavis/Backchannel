@@ -1,4 +1,4 @@
-import { canonicalURL, fetchFeeds, topicPageEvidence, usableTopicTitle } from "./feeds.mjs";
+import { canonicalURL, fetchFeeds, fingerprint, topicPageEvidence, usableTopicTitle } from "./feeds.mjs";
 import { groupPages } from "./grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys, RETENTION_MS } from "./index.mjs";
 import { addTopicArtwork } from "./artwork.mjs";
@@ -7,8 +7,14 @@ import { ARTICLE_PIPELINE_VERSION, MAX_ARTICLE_SOURCES, articleDiscussionKey, ar
 import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
+import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, indexStories, unpackVector, updateHierarchy, EVENT_NAME_BUDGET_MS, HIERARCHY_NAMING_BUDGET_MS, TOPIC_JUDGE_BUDGET_MS } from "./hierarchy.mjs";
+import { ATTACH_BUDGET_MS, attachStories } from "./attach.mjs";
+import { buildCommentGrades, COMMENT_BUDGET_MS, gradeComments, publishCommentGrades } from "./comments.mjs";
+import { FILING_BUDGET_MS, fileEventInterests } from "./filing.mjs";
+import { judgeOccurrences, OCCURRENCE_BUDGET_MS, occurrenceGroups } from "./occurrences.mjs";
+import { secondChanceAttachments, WHOLE_TOPIC_BUDGET_MS } from "./whole-topics.mjs";
+import { buildPlacement } from "./placement.mjs";
 
-const MODEL = "@cf/baai/bge-small-en-v1.5";
 const DAYS = 7;
 const WINDOW_LIMIT = 240;
 const GENERAL_WINDOW_LIMIT = WINDOW_LIMIT / 2;
@@ -20,6 +26,10 @@ const ARTICLE_SELECTION_VERSION = ARTICLE_PIPELINE_VERSION + "/public-discussion
 const ARTICLE_THREAD_BATCH = 4096;
 const ARTICLE_LOOKUP_BYTES = 1024 * 1024;
 const ARTICLE_LEASE_MS = 45_000;
+const SCHEDULED_ARTICLES_PER_RUN = 6;
+const SCHEDULED_ARTICLES_BUDGET_MS = 180_000;
+const SCHEDULED_ARTICLE_LEASE_MS = 120_000;
+const SCHEDULED_SYNTHESIS_MS = 45_000;
 const ARTICLE_WAIT_MS = 900;
 const ARTICLE_RETRY_MS = 15 * 60_000;
 const ARTICLE_DAILY_BUDGET = 250;
@@ -29,11 +39,22 @@ const ARTICLE_HEADERS = {
   "Content-Type": "application/json; charset=utf-8", "X-Content-Type-Options": "nosniff",
 };
 const MAX_NEW_EMBEDDINGS = 200;
-const EMBEDDING_BATCH_SIZE = 32;
 const DIMENSIONS = 384;
-const LEASE_MS = 300_000;
+export const REFRESH_LEASE_MS = 15 * 60_000;
+export const REFRESH_DEADLINE_MS = 14 * 60_000;
+export const REFRESH_RESERVE_MS = 60_000;
+
+export function refreshBudget(startedAt, budgetMs, now = Date.now()) {
+  return Math.max(0, Math.min(budgetMs, startedAt + REFRESH_DEADLINE_MS - REFRESH_RESERVE_MS - now));
+}
+
+export function refreshStep(startedAt, budgetMs) {
+  return { get budgetMs() { return refreshBudget(startedAt, budgetMs); } };
+}
 const SOURCES_UNAVAILABLE = "sources-unavailable";
 const EMPTY_INDEX = JSON.stringify({ version: 1, generatedAt: null, topics: [], pages: [] });
+const EMPTY_PLACEMENT = buildPlacement({ index: null });
+const EMPTY_COMMENT_GRADES = buildCommentGrades([], 0);
 const REPORT_ORIGIN = "https://backchnnl.app";
 const REPORT_BODY_LIMIT = 4096;
 const REPORT_PROOF_TTL_MS = 5 * 60_000;
@@ -52,11 +73,6 @@ function batches(items, size) {
   const result = [];
   for (let start = 0; start < items.length; start += size) result.push(items.slice(start, start + size));
   return result;
-}
-
-async function fingerprint(value) {
-  const bytes = await crypto.subtle.digest("SHA-256", utf8.encode(value));
-  return Array.from(new Uint8Array(bytes).subarray(0, 16), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
 function iso(value) {
@@ -159,12 +175,7 @@ function packVector(values) {
   const magnitude = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
   if (!Number.isFinite(magnitude) || magnitude === 0) throw new Error("Invalid embedding values");
   const vector = Float32Array.from(values, (value) => value / magnitude);
-  return { vector, packed: btoa(String.fromCharCode(...new Uint8Array(vector.buffer))) };
-}
-
-function unpackVector(encoded) {
-  const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
-  return new Float32Array(bytes.buffer);
+  return { vector, packed: encodeVector(vector) };
 }
 
 async function embedPages(env, pages) {
@@ -297,7 +308,7 @@ async function refresh(env) {
   const now = Date.now();
   const lease = await db.prepare(
     "UPDATE refresh_lease SET owner = ?, expires_at = ? WHERE id = 1 AND expires_at <= ? RETURNING id"
-  ).bind(owner, now + LEASE_MS, now).first();
+  ).bind(owner, now + REFRESH_LEASE_MS, now).first();
   if (!lease) return null;
   try {
     const since = now - DAYS * 86_400_000;
@@ -313,6 +324,60 @@ async function refresh(env) {
       console.warn("Topic artwork unavailable", error.message);
     }
     await publishIndexes(env, snapshot, owner, observations, pages);
+    const published = await readPublishedTopics(db);
+    let hierarchy = null;
+    try {
+      hierarchy = await updateHierarchy(env, published, now, refreshStep(now, HIERARCHY_NAMING_BUDGET_MS), refreshStep(now, TOPIC_JUDGE_BUDGET_MS),
+        refreshStep(now, EVENT_NAME_BUDGET_MS), refreshStep(now, WHOLE_TOPIC_BUDGET_MS));
+    } catch (error) {
+      console.warn("Topic hierarchy unavailable", error.message);
+    }
+    let attachments = null;
+    try {
+      attachments = await attachStories(env, published, now, refreshStep(now, ATTACH_BUDGET_MS));
+    } catch (error) {
+      console.warn("Topic attachments unavailable", error.message);
+    }
+    let secondChances = null;
+    try {
+      secondChances = await secondChanceAttachments(env, published, now, refreshStep(now, WHOLE_TOPIC_BUDGET_MS));
+    } catch (error) {
+      console.warn("Topic second chances unavailable", error.message);
+    }
+    let filings = null;
+    try {
+      filings = await fileEventInterests(env, published, now, refreshStep(now, FILING_BUDGET_MS));
+    } catch (error) {
+      console.warn("Topic filing unavailable", error.message);
+    }
+    try {
+      await publishPlacement(db, published, now);
+    } catch (error) {
+      console.warn("Topic placement unavailable", error.message);
+    }
+    let comments = null;
+    try {
+      comments = await gradeComments(env, published, now, refreshStep(now, COMMENT_BUDGET_MS));
+    } catch (error) {
+      console.warn("Comment grades unavailable", error.message);
+    }
+    try {
+      await publishCommentGrades(db, now);
+    } catch (error) {
+      console.warn("Comment grade file unavailable", error.message);
+    }
+    let occurrences = null;
+    try {
+      occurrences = await judgeOccurrences(env, published, now, refreshStep(now, OCCURRENCE_BUDGET_MS));
+    } catch (error) {
+      console.warn("Occurrence judging unavailable", error.message);
+    }
+    let articles = null;
+    try {
+      articles = await pregenerateTopicArticles(env, now, refreshStep(now, SCHEDULED_ARTICLES_BUDGET_MS));
+    } catch (error) {
+      console.warn("Scheduled topic articles unavailable", error.message);
+    }
     try {
       await db.batch([
         db.prepare("DELETE FROM topic_articles WHERE expires_at <= ?").bind(now),
@@ -322,11 +387,35 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, secondChances, filings, comments, occurrences, articles,
+      elapsedMs: Date.now() - now }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
   }
+}
+
+export async function publishPlacement(db, index, now) {
+  if (!index) return;
+  const keys = index.pages.map(({ key }) => key);
+  const ids = await Promise.all(keys.map(fingerprint));
+  const keyOf = new Map(ids.map((id, position) => [id, keys[position]]));
+  const titles = new Map();
+  for (const batch of batches(ids, 200)) {
+    const { results } = await db.prepare("SELECT id, title FROM pages WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(batch)).all();
+    for (const { id, title } of results) titles.set(keyOf.get(id), title);
+  }
+  const [nodes, parents, attachments, filings, redirects] = await Promise.all([
+    db.prepare("SELECT id, level, parent_id, interest, name FROM topic_nodes").all(),
+    db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all(),
+    db.prepare("SELECT story_id, storyline_id, judged_at FROM topic_attachments WHERE verdict = 'yes' OR topic_verdict = 'same'").all(),
+    db.prepare("SELECT node_id, name, interest FROM topic_node_interests WHERE interest IS NOT NULL").all(),
+    db.prepare("SELECT from_id, to_id FROM topic_node_redirects UNION ALL SELECT part_id, event_id FROM topic_event_parts WHERE part_id <> event_id").all(),
+  ]);
+  const body = buildPlacement({ index, nodes: nodes.results, parents: parents.results, attachments: attachments.results, filings: filings.results,
+    titles, redirects: redirects.results, generatedAt: now });
+  await db.prepare("INSERT INTO topic_placement (id, generated_at, body) VALUES (1, ?, ?) " +
+    "ON CONFLICT(id) DO UPDATE SET generated_at = excluded.generated_at, body = excluded.body").bind(now, body).run();
 }
 
 function authorized(request, token) {
@@ -339,25 +428,71 @@ function authorized(request, token) {
   return difference === 0;
 }
 
-async function serveIndex(request, db) {
-  const current = await db.prepare("SELECT generated_at, body FROM topics_index WHERE id = 1").first();
-  const stored = current || await readPreviewIndex(db);
+export const REFRESH_CRON = "17 */3 * * *";
+const REFRESH_MINUTE = 17;
+const REFRESH_EVERY_MS = 3 * 3_600_000;
+export const NEXT_UPDATE_HEADER = "X-Topics-Next-Update";
+export const NEXT_UPDATE_MARGIN_MS = 15 * 60_000;
+export const OVERDUE_RETRY_MS = 10 * 60_000;
+export const OVERDUE_LIMIT_MS = 45 * 60_000;
+
+export function nextScheduledRefresh(after) {
+  const day = new Date(after);
+  let at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, REFRESH_MINUTE);
+  while (at <= after) at += REFRESH_EVERY_MS;
+  return at;
+}
+
+export function nextUpdateAt(generatedAt, now) {
+  const expected = nextScheduledRefresh(generatedAt) + NEXT_UPDATE_MARGIN_MS;
+  if (now < expected) return expected;
+  if (now < expected + OVERDUE_LIMIT_MS) return now + OVERDUE_RETRY_MS;
+  return nextScheduledRefresh(now - NEXT_UPDATE_MARGIN_MS) + NEXT_UPDATE_MARGIN_MS;
+}
+
+function readPublished(request, db, table, prefix) {
+  const validators = (request.headers.get("If-None-Match") || "").split(",").map((value) => value.trim().replace(/^W\//, "")).filter(Boolean);
+  const skip = request.method === "HEAD" || validators.includes("*") ? 1 : 0;
+  return db.prepare("SELECT generated_at, CASE WHEN ? OR (? || generated_at || '\"') IN (SELECT value FROM json_each(?)) THEN NULL ELSE body END AS body " +
+    "FROM " + table + " WHERE id = 1").bind(skip, '"' + prefix, JSON.stringify(validators)).first();
+}
+
+function servePublished(request, body, validator, empty, generatedAt) {
+  const now = Date.now();
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Expose-Headers": "ETag, " + NEXT_UPDATE_HEADER,
     "Cache-Control": "no-store",
+    [NEXT_UPDATE_HEADER]: new Date(Number.isFinite(generatedAt) ? nextUpdateAt(generatedAt, now)
+      : nextScheduledRefresh(now - NEXT_UPDATE_MARGIN_MS) + NEXT_UPDATE_MARGIN_MS).toISOString(),
   };
-  if (stored) {
+  if (validator) {
     headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600";
-    const validator = '"topics-v1-' + (current ? "" : "preview-") + stored.generated_at + '"';
     headers.ETag = "W/" + validator;
     const validators = (request.headers.get("If-None-Match") || "").split(",")
       .map((value) => value.trim().replace(/^W\//, ""));
     if (validators.includes(validator) || validators.includes("*")) return new Response(null, { status: 304, headers });
   }
-  return new Response(request.method === "HEAD" ? null : (stored?.body ?? EMPTY_INDEX), { headers });
+  return new Response(request.method === "HEAD" ? null : (body ?? empty), { headers });
+}
+
+async function serveIndex(request, db) {
+  const current = await readPublished(request, db, "topics_index", "topics-v1-");
+  const stored = current || await readPreviewIndex(db);
+  const validator = stored && '"topics-v1-' + (current ? "" : "preview-") + stored.generated_at + '"';
+  return servePublished(request, stored?.body, validator, EMPTY_INDEX, stored?.generated_at);
+}
+
+async function servePlacement(request, db) {
+  const stored = await readPublished(request, db, "topic_placement", "placement-v1-");
+  return servePublished(request, stored?.body, stored && '"placement-v1-' + stored.generated_at + '"', EMPTY_PLACEMENT, stored?.generated_at);
+}
+
+async function serveCommentGrades(request, db) {
+  const stored = await readPublished(request, db, "topic_comment_grade_file", "comment-grades-v1-");
+  return servePublished(request, stored?.body, stored && '"comment-grades-v1-' + stored.generated_at + '"', EMPTY_COMMENT_GRADES, stored?.generated_at);
 }
 
 async function readPublishedTopics(db) {
@@ -621,6 +756,28 @@ async function articleEvidence(db, wanted) {
   return { pages: topicPageEvidence([...pages.values()]), selected };
 }
 
+async function resolveArticleTopic(db, index, id) {
+  if (!/^(?:storyline|theme):/.test(id)) {
+    const topic = resolvePublishedTopic(index, id);
+    return topic && { topic, index };
+  }
+  if (!index) return null;
+  const named = (key) => db.prepare("SELECT id, name FROM topic_nodes WHERE id = ? AND name IS NOT NULL").bind(key).first();
+  let node = await named(id);
+  if (!node) {
+    const target = await db.prepare("SELECT COALESCE((SELECT to_id FROM topic_node_redirects WHERE from_id = ?1), " +
+      "(SELECT event_id FROM topic_event_parts WHERE part_id = ?1 AND event_id <> ?1)) AS target").bind(id).first("target");
+    if (target) node = await named(target);
+  }
+  if (!node) return null;
+  const { results } = await db.prepare("SELECT story_id FROM topic_story_parents WHERE storyline_id = ?1 " +
+    "OR storyline_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1)").bind(node.id).all();
+  const stories = new Set(results.map(({ story_id }) => story_id));
+  const topic = { id: node.id, label: node.name, kind: "topic" };
+  const pages = index.pages.map((page) => (page.topicIds.some((story) => stories.has(story)) ? { ...page, topicIds: [...page.topicIds, node.id] } : page));
+  return { topic, index: { ...index, topics: [...index.topics, topic], pages } };
+}
+
 async function readArticleInput(db, id) {
   const lookup = await db.prepare(`
     SELECT g.generation, s.topic_id, s.label, s.members, EXISTS(SELECT 1 FROM topics_index WHERE id = 1) AS published,
@@ -634,9 +791,10 @@ async function readArticleInput(db, id) {
     topic = { id: lookup.topic_id, label: lookup.label };
     ({ pages } = await articleEvidence(db, cached.pages));
   } else {
-    const index = await readPublishedTopics(db);
-    topic = resolvePublishedTopic(index, id);
-    if (!topic) return null;
+    const resolved = await resolveArticleTopic(db, await readPublishedTopics(db), id);
+    if (!resolved) return null;
+    const { index } = resolved;
+    topic = resolved.topic;
     const candidates = await articleCandidates(db, index, topic);
     const evidence = await articleEvidence(db, candidates);
     pages = evidence.pages;
@@ -721,7 +879,30 @@ function keepStoredReporting(body, candidate) {
   return true;
 }
 
-async function generateArticle(request, env, id, input, owner, claim) {
+async function partsTimeline(db, topicId, sources) {
+  const { results } = await db.prepare("SELECT part_id, name, first_seen, stories FROM topic_event_parts WHERE event_id = ?1 " +
+    "OR event_id IN (SELECT id FROM topic_nodes WHERE parent_id = ?1) ORDER BY first_seen, part_id").bind(topicId).all();
+  if (results.length < 2) return null;
+  const { results: judged } = await db.prepare("SELECT left_id, right_id, verdict FROM topic_occurrence_judgments " +
+    "WHERE left_id IN (SELECT value FROM json_each(?1)) AND right_id IN (SELECT value FROM json_each(?1))")
+    .bind(JSON.stringify(results.map(({ part_id }) => part_id))).all();
+  const verdicts = new Map(judged.map(({ left_id, right_id, verdict }) => [left_id + " " + right_id, verdict]));
+  const parts = new Map(results.map((row) => [row.part_id, { ...row, stories: JSON.parse(row.stories) }]));
+  const groups = occurrenceGroups([...parts.values()].map(({ part_id, first_seen, stories }) => ({ id: part_id, first: first_seen, size: stories.length })),
+    (left, right) => verdicts.get(left + " " + right) || null);
+  const pagesOf = indexStories(await readPublishedTopics(db));
+  const sourceOf = new Map(sources.map(({ id, url }) => [canonicalURL(url)?.key, id]).filter(([key]) => key));
+  const timeline = [];
+  for (const group of groups) {
+    const members = group.map((id) => parts.get(id));
+    const named = members.filter(({ name }) => name).toSorted((a, b) => b.stories.length - a.stories.length || a.first_seen - b.first_seen)[0];
+    const sourceIds = [...new Set(members.flatMap(({ stories }) => stories).flatMap((story) => pagesOf.get(story) || []).map((key) => sourceOf.get(key)).filter(Boolean))];
+    if (named && sourceIds.length) timeline.push({ date: new Date(members[0].first_seen).toISOString(), kind: "event", text: named.name, sourceIds });
+  }
+  return timeline.length >= 2 ? timeline : null;
+}
+
+async function generateArticle(request, env, id, input, owner, claim, { synthesisBudgetMs } = {}) {
   const db = env.TOPICS_DB;
   let body = claim.body;
   let retry = true;
@@ -734,9 +915,10 @@ async function generateArticle(request, env, id, input, owner, claim) {
       .bind(input.topic.id, input.revision, now, iso(now)).first("body");
     let status;
     const article = await buildTopicArticle(input.topic, input.pages, {
-      ai: env.AI, fetcher: fetch, now, previous: previous && JSON.parse(previous), onStatus: (value) => { status = value; },
+      ai: env.AI, fetcher: fetch, now, previous: previous && JSON.parse(previous), onStatus: (value) => { status = value; }, synthesisBudgetMs,
     });
     for (const source of article.sources) source.discussions = [];
+    if (/^(?:storyline|theme):/.test(input.topic.id)) article.timeline = await partsTimeline(db, input.topic.id, article.sources) || article.timeline;
     const content = JSON.stringify(article);
     const hasParagraphs = article.sections.some(({ paragraphs }) => paragraphs.length);
     if (article.sources.length && (hasParagraphs || article.method === "coverage") && utf8.encode(content).byteLength <= ARTICLE_BYTES) {
@@ -770,7 +952,7 @@ async function generateArticle(request, env, id, input, owner, claim) {
 async function serveTopicArticle(request, url, env, context) {
   if (url.searchParams.size !== 1 || !url.searchParams.has("id")) return articleStatus(400);
   const id = url.searchParams.get("id");
-  if (id.length > 272 || !/^(?:topic|story|coverage):[^\s\x00-\x1f]+$/u.test(id)) return articleStatus(404);
+  if (id.length > 272 || !/^(?:topic|story|coverage|storyline|theme):[^\s\x00-\x1f]+$/u.test(id)) return articleStatus(404);
   const db = env.TOPICS_DB;
   const input = await readArticleInput(db, id);
   if (!input) return articleStatus(404);
@@ -786,21 +968,7 @@ async function serveTopicArticle(request, url, env, context) {
   }
 
   const owner = crypto.randomUUID();
-  const day = Math.floor(now / UTC_DAY_MS);
-  const configuredBudget = Number(env.TOPIC_ARTICLE_DAILY_BUDGET ?? ARTICLE_DAILY_BUDGET);
-  const budget = Number.isSafeInteger(configuredBudget) && configuredBudget >= 0 ? configuredBudget : ARTICLE_DAILY_BUDGET;
-  const [{ results: [claim] }] = await db.batch([
-    db.prepare(`INSERT INTO topic_articles (topic_id, revision, owner, lease_until, expires_at)
-      SELECT ?, ?, ?, ?, ? FROM topic_article_publication WHERE id = 1 AND generation = ?
-      AND COALESCE((SELECT generations FROM topic_article_budget WHERE day = ?), 0) < ?
-      ON CONFLICT(topic_id, revision) DO UPDATE SET owner = excluded.owner, lease_until = excluded.lease_until, expires_at = excluded.expires_at
-      WHERE topic_articles.lease_until <= ? AND topic_articles.retry_at <= ? AND (topic_articles.body IS NULL OR topic_articles.retry_at > 0)
-      RETURNING body, failures`)
-      .bind(input.topic.id, input.revision, owner, now + ARTICLE_LEASE_MS, now + RETENTION_MS, input.generation, day, budget, now, now),
-    db.prepare(`INSERT INTO topic_article_budget (day, generations)
-      SELECT ?, 1 FROM topic_articles WHERE topic_id = ? AND revision = ? AND owner = ?
-      ON CONFLICT(day) DO UPDATE SET generations = generations + 1`).bind(day, input.topic.id, input.revision, owner),
-  ]);
+  const { claim, day, budget } = await claimArticle(env, input, owner, now, ARTICLE_LEASE_MS);
   if (!claim) {
     const current = await readArticleRow(db, input);
     if (current?.body || current?.lease_until > now || current?.retry_at > now) return articleResponse(request, input, current);
@@ -819,6 +987,56 @@ async function serveTopicArticle(request, url, env, context) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function claimArticle(env, input, owner, now, leaseMs) {
+  const db = env.TOPICS_DB;
+  const day = Math.floor(now / UTC_DAY_MS);
+  const configuredBudget = Number(env.TOPIC_ARTICLE_DAILY_BUDGET ?? ARTICLE_DAILY_BUDGET);
+  const budget = Number.isSafeInteger(configuredBudget) && configuredBudget >= 0 ? configuredBudget : ARTICLE_DAILY_BUDGET;
+  const [{ results: [claim] }] = await db.batch([
+    db.prepare(`INSERT INTO topic_articles (topic_id, revision, owner, lease_until, expires_at)
+      SELECT ?, ?, ?, ?, ? FROM topic_article_publication WHERE id = 1 AND generation = ?
+      AND COALESCE((SELECT generations FROM topic_article_budget WHERE day = ?), 0) < ?
+      ON CONFLICT(topic_id, revision) DO UPDATE SET owner = excluded.owner, lease_until = excluded.lease_until, expires_at = excluded.expires_at
+      WHERE topic_articles.lease_until <= ? AND topic_articles.retry_at <= ? AND (topic_articles.body IS NULL OR topic_articles.retry_at > 0)
+      RETURNING body, failures`)
+      .bind(input.topic.id, input.revision, owner, now + leaseMs, now + RETENTION_MS, input.generation, day, budget, now, now),
+    db.prepare(`INSERT INTO topic_article_budget (day, generations)
+      SELECT ?, 1 FROM topic_articles WHERE topic_id = ? AND revision = ? AND owner = ?
+      ON CONFLICT(day) DO UPDATE SET generations = generations + 1`).bind(day, input.topic.id, input.revision, owner),
+  ]);
+  return { claim, day, budget };
+}
+
+export async function pregenerateTopicArticles(env, now, { limit = SCHEDULED_ARTICLES_PER_RUN, budgetMs = SCHEDULED_ARTICLES_BUDGET_MS } = {}) {
+  const db = env.TOPICS_DB;
+  const stats = { written: 0, skipped: 0, unclaimed: 0 };
+  const deadline = Date.now() + budgetMs;
+  const { results } = await db.prepare(`SELECT t.id FROM topic_nodes AS t JOIN topic_nodes AS n ON n.parent_id = t.id
+    JOIN topic_story_parents AS p ON p.storyline_id = n.id WHERE t.level = 'theme' AND t.name IS NOT NULL
+    GROUP BY t.id ORDER BY COUNT(*) DESC, t.id`).all();
+  for (const { id } of results) {
+    if (stats.written >= limit || Date.now() >= deadline) break;
+    const input = await readArticleInput(db, id);
+    if (!input?.pages.length) continue;
+    const started = Date.now();
+    const row = await readArticleRow(db, input);
+    if (row && (row.lease_until > started || row.retry_at > started || (row.body && !row.retry_at))) {
+      stats.skipped++;
+      continue;
+    }
+    const owner = crypto.randomUUID();
+    const { claim } = await claimArticle(env, input, owner, started, SCHEDULED_ARTICLE_LEASE_MS);
+    if (!claim) {
+      stats.unclaimed++;
+      continue;
+    }
+    await generateArticle(new Request("https://topics.internal/api/topics/article"), env, id, input, owner, claim,
+      { synthesisBudgetMs: SCHEDULED_SYNTHESIS_MS }).catch(articleStorageError);
+    stats.written++;
+  }
+  return stats;
 }
 
 function articleStorageError(error) {
@@ -1037,6 +1255,8 @@ export default {
     }
     if (pathname === "/internal/review" && request.method === "GET") return serveTopicReviewPage();
     if (pathname === "/api/topics" && ["GET", "HEAD"].includes(request.method)) return serveIndex(request, env.TOPICS_DB);
+    if (pathname === "/api/topics/placement" && ["GET", "HEAD"].includes(request.method)) return servePlacement(request, env.TOPICS_DB);
+    if (pathname === "/api/topics/comment-grades" && ["GET", "HEAD"].includes(request.method)) return serveCommentGrades(request, env.TOPICS_DB);
     if (pathname === "/api/topics/article" && request.method === "GET") return serveTopicArticle(request, url, env, context).catch(articleStorageError);
     if (pathname === "/api/topics/coverage" && request.method === "GET") return serveTopicCoverage(url, env.TOPICS_DB);
     if (pathname === "/api/topic-reports" && ["OPTIONS", "POST"].includes(request.method)) {

@@ -431,6 +431,7 @@ test("a scheduled refresh publishes Commons artwork with author and license for 
     }]);
     if (url.hostname === "lemmy.world") return Response.json({ posts: [] });
     if (url.hostname === "public.api.bsky.app") return Response.json({ feed: [] });
+    if (url.hostname === "hacker-news.firebaseio.com") return Response.json(null);
     requested.push([url, options]);
     if (url.hostname === "en.wikipedia.org") return Response.json({ query: { pages: [{
       pageid: 41754507, ns: 0, title: "Steam Machine", pageimage: "Steam_Machine.jpg",

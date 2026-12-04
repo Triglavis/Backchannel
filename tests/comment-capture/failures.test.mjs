@@ -288,7 +288,7 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     await story.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-loading .discussion-bird').count() > 0, 3000), "the bird loader appears during discovery");
     assert.match(await app.page.locator('#panel.app-docked > .discussion-progress-strip').textContent(), /checking sources/i, 'the loading hint appears during discovery');
-    assert(await app.page.locator('#app-discussion-compose .composer-text').isVisible(), 'the bottom composer is visible while discovery is still pending');
+    assert(await app.page.locator('#app-compose-toggle').isVisible(), 'the composer toggle is available while discovery is still pending');
     const sources = app.page.locator('#app-discussion-meta .page-header-disclosure');
     assert(await sources.isVisible(), 'the Sources control is visible while discovery is still pending');
     await sources.click();
@@ -634,4 +634,35 @@ test("queued discussions get their own timeout instead of expiring before the re
   } finally {
     await app.browser.close();
   }
+});
+
+test("a Sidebar discussion load keeps one loader running instead of restarting it", async () => {
+	const app = await launchApp({
+		topHosts: [new URL(STORIES[0].url).hostname], sharedStore: true,
+		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true, lemmy: true } },
+		responses: [{ match: (url) => /lemmy|\/api\/v3\//.test(url), delay: 1500, json: { posts: [] } }],
+	});
+	try {
+		const { page } = app;
+		await page.addInitScript(() => {
+			window.loaderInsertions = 0;
+			const watch = () => {
+				const host = document.querySelector("[data-hnewhere-sidebar]");
+				if (!host?.shadowRoot) return setTimeout(watch, 10);
+				new MutationObserver((records) => {
+					for (const record of records) for (const node of record.addedNodes) {
+						const loader = node.nodeType === 1 && (node.matches(".discussion-loading") ? node : node.querySelector(".discussion-loading"));
+						if (loader && !loader.parentElement?.classList.contains("top-level-comments")) window.loaderInsertions++;
+					}
+				}).observe(host.shadowRoot, { childList: true, subtree: true });
+			};
+			watch();
+		});
+		await page.goto(STORIES[0].url);
+		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 15000 });
+		assert.equal(await page.evaluate(() => window.loaderInsertions), 1);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
 });

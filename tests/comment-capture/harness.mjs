@@ -391,6 +391,7 @@ export async function launchApp({
 
 		if (canned) {
 			if (canned.delay) await new Promise((resolve) => setTimeout(resolve, canned.delay));
+			if (canned.gate) await canned.gate;
 
 			return { status: canned.status ?? 200, finalUrl: options.url, responseHeaders: canned.headers || "content-type: application/json", text: canned.text ?? JSON.stringify(canned.json ?? {}) };
 		}
@@ -520,13 +521,25 @@ export async function showAllFrontPages(page, unread = false) {
 	if (await filter.getAttribute("aria-pressed") !== String(unread)) await filter.click();
 }
 
+export async function openComposer(page) {
+	const toggle = page.locator(".compose-area:not([data-open]) > .compose-toggle:visible").first();
+	if (!(await toggle.count())) return;
+	const area = await toggle.evaluate((button) => button.parentElement.id);
+	await toggle.click();
+	await page.locator(`#${area}[data-open] > :is(.app-compose-bar, .sidebar-compose-bar)`)
+		.evaluate((bar) => Promise.all(bar.getAnimations().map((animation) => animation.finished.catch(() => {}))));
+}
+
 export async function sidebarComposer(page) {
+	await waitFor(() => page.locator("#sidebar-compose-toggle").isVisible().catch(() => false), 3000);
+	await openComposer(page);
 	const frame = () => page.frame("backchannel-sidebar-composer");
 	if (!await waitFor(frame)) throw new Error("The Sidebar composer frame did not load");
 	return frame();
 }
 
 export async function fillComposer(field, text) {
+	if (!(await field.isVisible().catch(() => false))) await openComposer(field.page());
 	await field.click();
 	await field.press("ControlOrMeta+a");
 	if (text) await field.page().keyboard.insertText(text);

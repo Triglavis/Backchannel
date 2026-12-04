@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { fillComposer, launchApp, waitFor } from "./harness.mjs";
+import { fillComposer, launchApp, openComposer, waitFor } from "./harness.mjs";
 
 const api = "https://topics.backchnnl.app/api/topics";
 const now = Math.floor(Date.now() / 1000);
@@ -375,11 +375,12 @@ for (const phone of [false, true]) test(`the ${phone ? "phone" : "desktop"} topi
 	const field = aside.getByRole("textbox", { name: /Add a comment/ });
 	const reply = feedList(aside).getByRole("listitem").nth(10);
 	await reply.waitFor();
+	if (!phone) await openComposer(page);
 	const position = () => field.evaluate((node) => {
 		const footer = node.closest(".app-compose-bar");
 		const scroller = node.closest(".app-topic-discussion-scroll").getBoundingClientRect();
 		return { bottom: footer.getBoundingClientRect().bottom, viewport: Math.min(innerHeight, scroller.bottom),
-			footerAfterReplies: Boolean(footer.previousElementSibling), width: node.clientWidth };
+			footerAfterReplies: Boolean((footer.closest(".compose-area") || footer).previousElementSibling), width: node.clientWidth };
 	});
 	for (const index of [2, 10]) {
 		await feedList(aside).getByRole("listitem").nth(index).evaluate((node) => node.scrollIntoView({ block: "center" }));
@@ -570,7 +571,9 @@ test("a private Collection topic loads its known saved discussion IDs without se
 	await list.getByText(/Comment 1 on Firing ceramic glazes/i).waitFor();
 	assert(requests.filter(({ url }) => url.startsWith("https://hacker-news.firebaseio.com/")).every(({ anonymous }) => anonymous));
 	assert.equal(page.url(), "https://backchnnl.app/");
-	assert.deepEqual(requests.filter(({ url }) => url.startsWith(api)).map(({ url, method, anonymous, hasBody }) =>
+	const placementRequests = requests.filter(({ url }) => url === api + "/placement");
+	assert(placementRequests.every(({ method, anonymous, hasBody }) => method === "GET" && anonymous === true && hasBody === undefined));
+	assert.deepEqual(requests.filter(({ url }) => url.startsWith(api) && url !== api + "/placement").map(({ url, method, anonymous, hasBody }) =>
 		[url, method, anonymous, hasBody]), [[api, "GET", true, undefined]]);
 	assert.equal(await page.locator('.app-topic-sources [data-topic-thread*="priv007"]').count(), 1);
 	assert.equal(requests.some(({ url }) => [id, "priv007", ...bookmarks.map((story) => new URL(story.url).hostname)]
@@ -1660,7 +1663,8 @@ test("the mixed topic message bar sends the written comment to the chosen empty 
 	] });
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
 	const draft = aside.getByRole("textbox", { name: /Add a comment/ });
-	assert(await draft.isVisible(), "the mixed feed exposes the message field immediately");
+	await openComposer(aside.page());
+	assert(await draft.isVisible(), "the mixed feed's message field opens from its toggle");
 	const send = aside.getByRole("button", { name: "Add a comment", exact: true });
 	assert(await send.isVisible());
 	assert(await send.isDisabled());
@@ -1825,7 +1829,8 @@ test("a read-only source offers a note-only message bar and saves directly to it
 	}], responses: [{ match: (url) => url.includes("/api/v3/comment/list?post_id=112233"), json: { comments: [] } }] });
 	await aside.getByText("No comments yet.", { exact: true }).waitFor();
 	const draft = aside.getByRole("textbox", { name: /Keep a note/ });
-	assert(await draft.isVisible(), "a note can be written directly in the mixed feed");
+	await openComposer(page);
+	assert(await waitFor(() => draft.isVisible(), 3000), "a note can be written in the mixed feed once its composer opens");
 	await fillComposer(draft, "An observation from the port community");
 	assert.equal(await aside.getByRole("button", { name: "Add a comment", exact: true }).isVisible(), false);
 	await aside.getByRole("button", { name: "Keep a note" }).click();
@@ -1835,6 +1840,7 @@ test("a read-only source offers a note-only message bar and saves directly to it
 	const detail = threadDetail(aside);
 	await threadContent(detail).getByText("No comments yet.", { exact: true }).waitFor();
 	const noteDraft = detail.getByRole("textbox", { name: /Keep a note/ });
+	await openComposer(page);
 	assert.equal(await noteDraft.innerText(), "", "a read-only thread has its own note draft");
 	await fillComposer(noteDraft, "Continue this port note later");
 	await detail.getByRole("button", { name: "Show all discussions" }).click();
@@ -2014,5 +2020,32 @@ test("syncing an opened Reddit thread updates its reply in the mixed topic feed"
 	await detail.getByRole("button", { name: "Show all discussions" }).click();
 	assert(await list.getByText(edited, { exact: true }).isVisible(), "the mixed feed reflects the refreshed Reddit reply");
 	assert.deepEqual(await order(), before);
+	assert.deepEqual(errors, []);
+});
+
+test("a wide Topic Article keeps its composers behind a toggle at the discussion column's bottom right", async (t) => {
+	const { aside, page, errors } = await openTopic(t, { viewport: { width: 1400, height: 820 } });
+	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
+	const check = async (prefix) => {
+		const toggle = page.locator(`#${prefix}-toggle`);
+		const bar = page.locator(`#${prefix}`);
+		await toggle.waitFor();
+		assert.equal(await bar.isVisible(), false, prefix + " starts closed");
+		const column = await aside.boundingBox();
+		const button = await toggle.boundingBox();
+		const gaps = [column.x + column.width - (button.x + button.width), column.y + column.height - (button.y + button.height)].map(Math.round);
+		assert(gaps.every((gap) => Math.abs(gap - 14) <= 3), "14px from the column's right and bottom, like the other composers: " + JSON.stringify({ prefix, gaps }));
+		assert.deepEqual([Math.round(button.width), Math.round(button.height)], [24, 24]);
+		await toggle.click();
+		await bar.waitFor();
+		await toggle.waitFor({ state: "hidden" });
+		await page.locator(`#${prefix}-minimize`).click();
+		await bar.waitFor({ state: "hidden" });
+		await toggle.waitFor();
+	};
+	await check("app-topic-feed-compose");
+	await aside.locator(".app-topic-feed-focus").first().click();
+	await aside.locator(".app-topic-thread-detail").waitFor();
+	await check("app-topic-thread-compose");
 	assert.deepEqual(errors, []);
 });

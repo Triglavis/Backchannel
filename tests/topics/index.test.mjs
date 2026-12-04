@@ -6,7 +6,8 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { groupPages } from "../../topics/grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys } from "../../topics/index.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
-import worker from "../../topics/worker.mjs";
+import worker, { NEXT_UPDATE_HEADER, nextScheduledRefresh, nextUpdateAt, pregenerateTopicArticles, REFRESH_CRON, REFRESH_DEADLINE_MS, REFRESH_LEASE_MS,
+  REFRESH_RESERVE_MS, refreshBudget, refreshStep } from "../../topics/worker.mjs";
 
 const DAY = 86_400_000;
 const START = Date.parse("2026-11-20T12:00:00.000Z");
@@ -519,6 +520,23 @@ test("the public API preserves validators and suppresses HEAD and 304 bodies", a
   const current = await request("/api/topics", { headers: { "If-None-Match": '"old"' } });
   assert.equal(current.status, 200);
   assert.deepEqual(await current.json(), await response.json());
+  const next = new Date(nextUpdateAt(Number(etag.match(/(\d+)"$/)[1]), START)).toISOString();
+  for (const each of [response, head, unchangedHead, current]) assert.equal(each.headers.get(NEXT_UPDATE_HEADER), next);
+  assert.match(response.headers.get("access-control-expose-headers"), new RegExp("ETag, " + NEXT_UPDATE_HEADER, "i"));
+});
+
+test("the public files say to look for the next one once the next scheduled refresh has had time to publish, and sooner while it is overdue", async () => {
+  const at = (time) => Date.parse("2026-12-04T" + time + "Z");
+  assert.equal(REFRESH_CRON, "17 */3 * * *");
+  assert.match(await readFile(new URL("../../topics/wrangler.jsonc", import.meta.url), "utf8"), /"crons": \["17 \*\/3 \* \* \*"\]/);
+  assert.equal(nextScheduledRefresh(at("09:17:40")), at("12:17:00"));
+  assert.equal(nextScheduledRefresh(at("12:17:00")), at("15:17:00"));
+  assert.equal(nextScheduledRefresh(at("00:10:00")), at("00:17:00"));
+  assert.equal(nextScheduledRefresh(at("23:20:00")), Date.parse("2026-12-05T00:17:00Z"));
+  assert.equal(nextUpdateAt(at("09:17:40"), at("10:00:00")), at("12:32:00"));
+  assert.equal(nextUpdateAt(at("09:17:40"), at("12:40:00")), at("12:50:00"), "an overdue file is looked for again in ten minutes");
+  assert.equal(nextUpdateAt(at("09:17:40"), at("13:20:00")), at("15:32:00"), "after 45 minutes overdue, wait for the next refresh");
+  assert.equal(nextUpdateAt(at("09:17:40"), at("15:20:00")), at("15:32:00"));
 });
 
 test("public refresh retains known assignments and counts until they age out of the index", async (t) => {
@@ -665,6 +683,44 @@ test("publisher sharing links keep one story address across headline changes and
   assert.deepEqual(next.pages.find(({ key }) => key.endsWith("=later")).topicIds, ["story:original"]);
   assert.equal(next.redirects[newcomer.id], "story:original");
   assert.equal(next.redirects["story:gift"], "story:original");
+});
+
+test("share links from Substack, YouTube and other publishers keep one story", () => {
+  const shorts = "youtube.com/shorts/8WYjx2S_qUU";
+  const letter = "open.substack.com/pub/popularinformation/p/the-collapse-of-the-trump-crypto";
+  const journal = "www.wsj.com/politics/policy/senate-leader-vote-schumer-van-hollen-4f2a";
+  const magazine = "www.theatlantic.com/ideas/archive/2026/12/blue-wave-promise-democrats/684512";
+  const family = "This is why starting a family feels impossible #economy";
+  const empire = "The collapse of the Trump crypto empire";
+  const records = [
+    [shorts + "?si=vwkRUuxUsVUNykT0", "story:short-a", family],
+    [shorts + "?si=O-bciUpZwRn6b3nh", "story:short-b", family],
+    ["www.youtube.com/watch?v=AAA111&list=PL1&index=3", "story:watch-a", "A city council meeting, explained"],
+    ["www.youtube.com/watch?pp=x&si=y&v=AAA111", "story:watch-b", "A city council meeting, explained"],
+    ["www.youtube.com/watch?si=z&v=BBB222", "story:watch-other", "A city council meeting, explained"],
+    [letter + "?r=cwwl", "story:letter-a", empire],
+    [letter + "?r=1upllc", "story:letter-b", empire],
+    [journal + "?st=abc123", "story:journal-a", "Schumer survives Van Hollen challenge"],
+    [journal + "?st=def456", "story:journal-b", "Schumer survives Van Hollen challenge"],
+    [magazine + "?gift=one", "story:magazine-a", "Don’t waste the promise of the blue wave"],
+    [magazine + "?gift=two", "story:magazine-b", "Don’t waste the promise of the blue wave"],
+    ["forum.example/thread?r=1", "story:forum-a", empire],
+    ["forum.example/thread?r=2", "story:forum-b", empire],
+  ];
+  const topics = records.map(([, id, label]) => ({ id, kind: "story", label }));
+  const pages = records.map(([key, id], position) => ({ key, topicIds: [id], posts: [["hn:" + position, position]] }));
+  const previous = { body: JSON.stringify({ topics, pages }), page_timestamps: JSON.stringify(pages.map(() => START)) };
+  const published = JSON.parse(buildTopicsIndex({ generatedAt: new Date(START + DAY).toISOString(), topics: [], pages: [] }, previous).body);
+  const owner = new Map(published.pages.map(({ key, topicIds }) => [key, topicIds[0]]));
+  const same = (a, b) => owner.get(records[a][0]) === owner.get(records[b][0]);
+  assert(same(0, 1), "YouTube share ids are the same short");
+  assert(same(2, 3), "playlist and share parameters are the same video");
+  assert(!same(3, 4), "a different video id is a different video");
+  assert(same(5, 6), "Substack referral links are the same post");
+  assert(same(7, 8), "WSJ share tokens are the same article");
+  assert(same(9, 10), "Atlantic gift links are the same article");
+  assert(!same(11, 12), "an r parameter elsewhere can name a different page");
+  assert.equal(published.topics.length, records.length - 5);
 });
 
 test("a reviewed one-link topic keeps its address and title when it gains a second perspective", () => {
@@ -2003,4 +2059,172 @@ test("a publication winning the final cache write cannot leak an article from ju
   assert.equal(raced.status, 202);
   const fresh = await (await request(path)).json();
   assert.deepEqual(fresh.sources.map(({ url }) => url), [bridgeSources[0].url]);
+});
+
+async function storylineFixture(t, { name = "River bridge works", run = bridgeInference } = {}) {
+  const fixture = await articleFixture(t, { run });
+  const detour = { id: "story:bridge-detour", label: "Bridge detour for buses", kind: "story" };
+  fixture.index.topics.push(detour);
+  fixture.index.pages[1].topicIds = [detour.id];
+  await fixture.publish();
+  await fixture.db.batch([
+    fixture.db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) " +
+      "VALUES ('storyline:bridge', 'storyline', NULL, 'us', ?, '', 1, 1)").bind(name),
+    fixture.db.prepare("INSERT INTO topic_story_parents (story_id, storyline_id, interest, centroid, updated_at) VALUES " +
+      "('story:bridge-repairs', 'storyline:bridge', 'us', '', 1), ('story:bridge-detour', 'storyline:bridge', 'us', '', 1)"),
+  ]);
+  return fixture;
+}
+
+test("a storyline article draws on its stories", async (t) => {
+  const inputs = [];
+  const { request } = await storylineFixture(t, { run: (_model, options) => { inputs.push(options); return bridgeInference(); } });
+  const response = await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"));
+  assert.ok([200, 202].includes(response.status), String(response.status));
+  const prompt = inputs.map(({ messages }) => messages.map(({ content }) => content).join("\n")).join("\n");
+  assert.match(prompt, /River bridge works/);
+  for (const { title } of bridgeSources) assert.ok(prompt.includes(title), title);
+  if (response.status === 200) assert.equal((await response.json()).topic.id, "storyline:bridge");
+});
+
+test("a storyline article's timeline lists the events merged into it, dated and cited", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  const closed = Date.parse("2026-11-20T09:00:00Z"), detour = Date.parse("2026-11-21T15:00:00Z");
+  await db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+    "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', ?2, '[\"story:bridge-detour\"]'), " +
+    "('storyline:bridge', 'storyline:bridge', 'Council approves the river bridge repairs', ?1, '[\"story:bridge-repairs\"]')").bind(closed, detour).run();
+  const path = "/api/topics/article?id=" + encodeURIComponent("storyline:bridge");
+  let response;
+  for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request(path);
+  assert.equal(response.status, 200);
+  const article = await response.json();
+  assert.deepEqual(article.timeline.map(({ date, kind, text }) => [date, kind, text]), [
+    [new Date(closed).toISOString(), "event", "Council approves the river bridge repairs"],
+    [new Date(detour).toISOString(), "event", "Buses take a detour around the bridge"],
+  ]);
+  const urlOf = new Map(article.sources.map(({ id, url }) => [id, url]));
+  assert.deepEqual(article.timeline.map(({ sourceIds }) => sourceIds.map((id) => urlOf.get(id))), [[bridgeSources[0].url], [bridgeSources[1].url]]);
+});
+
+test("timeline parts the judge calls one occurrence share one entry, dated by its first report and named by its largest part", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  const closed = Date.parse("2026-11-20T09:00:00Z"), approved = Date.parse("2026-11-20T18:00:00Z"), detour = Date.parse("2026-11-21T15:00:00Z");
+  await db.batch([
+    db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+      "('storyline:bridge', 'storyline:bridge', 'Council approves the river bridge repairs', ?2, '[\"story:bridge-repairs\"]'), " +
+      "('storyline:bridge', 'storyline:early', 'River bridge repairs voted through', ?1, '[\"story:bridge-repairs\"]'), " +
+      "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', ?3, '[\"story:bridge-detour\"]')").bind(closed, approved, detour),
+    db.prepare("INSERT INTO topic_occurrence_judgments (left_id, right_id, verdict, attempts, judged_at) VALUES " +
+      "('storyline:bridge', 'storyline:early', 'same', 1, 1), ('storyline:early', 'storyline:bridge', 'same', 1, 1), " +
+      "('storyline:bridge', 'storyline:old-detour', 'different', 1, 1), ('storyline:old-detour', 'storyline:bridge', 'different', 1, 1)"),
+  ]);
+  const path = "/api/topics/article?id=" + encodeURIComponent("storyline:bridge");
+  let response;
+  for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request(path);
+  assert.equal(response.status, 200);
+  const article = await response.json();
+  assert.deepEqual(article.timeline.map(({ date, text }) => [date, text]), [
+    [new Date(closed).toISOString(), "River bridge repairs voted through"],
+    [new Date(detour).toISOString(), "Buses take a detour around the bridge"],
+  ]);
+});
+
+test("an old topic address and an absorbed event's address open the article of the topic and event that hold them now", async (t) => {
+  const { request, db } = await storylineFixture(t);
+  await db.batch([
+    db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) VALUES ('theme:bridge', 'theme', NULL, 'us', 'River bridge', '', 1, 1)"),
+    db.prepare("UPDATE topic_nodes SET parent_id = 'theme:bridge' WHERE id = 'storyline:bridge'"),
+    db.prepare("INSERT INTO topic_node_redirects (from_id, to_id, created_at) VALUES ('theme:old-bridge', 'theme:bridge', 1)"),
+    db.prepare("INSERT INTO topic_event_parts (event_id, part_id, name, first_seen, stories) VALUES " +
+      "('storyline:bridge', 'storyline:old-detour', 'Buses take a detour around the bridge', 1, '[\"story:bridge-detour\"]')"),
+  ]);
+  for (const [address, expected] of [["theme:old-bridge", "theme:bridge"], ["storyline:old-detour", "storyline:bridge"]]) {
+    let response;
+    for (let attempt = 0; attempt < 5 && response?.status !== 200; attempt++) response = await request("/api/topics/article?id=" + encodeURIComponent(address));
+    assert.equal(response.status, 200, address);
+    assert.equal((await response.json()).topic.id, expected, address);
+  }
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("theme:never-existed"))).status, 404);
+});
+
+test("the refresh writes a multi-event topic's article ahead of readers and leaves a current one alone", async (t) => {
+  let calls = 0;
+  const { request, db } = await storylineFixture(t, { run: (...args) => { calls++; return bridgeInference(...args); } });
+  await db.batch([
+    db.prepare("INSERT INTO topic_nodes (id, level, parent_id, interest, name, centroid, created_at, updated_at) VALUES ('theme:bridge', 'theme', NULL, 'us', 'River bridge', '', 1, 1)"),
+    db.prepare("UPDATE topic_nodes SET parent_id = 'theme:bridge' WHERE id = 'storyline:bridge'"),
+  ]);
+  const env = { TOPICS_DB: db, AI: { run: (...args) => { calls++; return bridgeInference(...args); } } };
+  const first = await pregenerateTopicArticles(env, Date.now());
+  assert.deepEqual([first.written, first.skipped], [1, 0]);
+  assert.ok(calls > 0);
+  const response = await request("/api/topics/article?id=" + encodeURIComponent("theme:bridge"));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).topic.id, "theme:bridge");
+  const before = calls;
+  const second = await pregenerateTopicArticles(env, Date.now());
+  assert.deepEqual([second.written, second.skipped], [0, 1]);
+  assert.equal(calls, before);
+});
+
+test("an unnamed storyline has no article", async (t) => {
+  const { request } = await storylineFixture(t, { name: null });
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"))).status, 404);
+  assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("theme:missing"))).status, 404);
+});
+
+test("a refresh step gets its own budget until the refresh nears its deadline, and none after", (t) => {
+  assert.ok(REFRESH_DEADLINE_MS < 15 * 60_000, "inside Cloudflare's fifteen-minute limit for a cron run");
+  assert.ok(REFRESH_LEASE_MS >= REFRESH_DEADLINE_MS + REFRESH_RESERVE_MS, "no second refresh starts while one can still be running");
+  const last = REFRESH_DEADLINE_MS - REFRESH_RESERVE_MS;
+  assert.equal(refreshBudget(0, 90_000, 0), 90_000);
+  assert.equal(refreshBudget(0, 90_000, last - 30_000), 30_000);
+  assert.equal(refreshBudget(0, 90_000, last), 0);
+  assert.equal(refreshBudget(0, 90_000, REFRESH_DEADLINE_MS + 60_000), 0);
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  const step = refreshStep(0, 90_000);
+  now = last - 45_000;
+  const { budgetMs, limit = "default" } = step;
+  assert.deepEqual([budgetMs, limit], [45_000, "default"], "read when the step starts, leaving its other options to their defaults");
+  now = last + 1;
+  assert.equal(step.budgetMs, 0);
+});
+
+test("a refresh past its deadline still publishes its index and placement, and asks no model", async (t) => {
+  const two = () => {
+    const created = new Date(START).toISOString();
+    return {
+      "hn.algolia.com": { hits: [
+        { objectID: "1", title: "Harbor council restores the seawall", url: "https://paper.example/seawall", created_at: created, num_comments: 4 },
+        { objectID: "2", title: "Port reopens after the seawall repair", url: "https://news.example/port", created_at: created, num_comments: 3 },
+      ] },
+      "lobste.rs": [], "lemmy.world": { posts: [] }, "public.api.bsky.app": { feed: [] },
+    };
+  };
+  const run = async (late) => {
+    const asked = [];
+    const AI = { run: async (_model, options) => {
+      if (options.messages) {
+        asked.push(options.messages[0].content);
+        return { response: null };
+      }
+      return { data: options.text.map(() => [1, ...Array(383).fill(0)]) };
+    } };
+    const { refresh, request } = await service(t, { AI });
+    let calls = 0;
+    const clock = t.mock.method(Date, "now", () => (late && calls++ > 0 ? START + REFRESH_DEADLINE_MS : START));
+    const fetches = t.mock.method(globalThis, "fetch", async (url) => Response.json(two()[new URL(url).hostname] ?? null, { status: new URL(url).hostname in two() ? 200 : 503 }));
+    const status = (await refresh()).status;
+    const index = await (await request()).json();
+    const placement = await (await request("/api/topics/placement")).json();
+    clock.mock.restore();
+    fetches.mock.restore();
+    return { status, asked, stories: index.topics.length, placed: placement.stories.length };
+  };
+  const onTime = await run(false);
+  assert.equal(onTime.status, 200);
+  assert.ok(onTime.asked.length > 0, "on time, the refresh names and files its event");
+  const late = await run(true);
+  assert.deepEqual(late, { status: 200, asked: [], stories: 2, placed: 2 });
 });

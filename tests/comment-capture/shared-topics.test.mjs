@@ -125,7 +125,11 @@ function topicArticleURL(id) {
 
 function expectTopicRequests(app, urls) {
 	const requests = app.requests.filter(({ url }) => topicHosts.has(new URL(url).hostname));
-	assert.deepEqual(requests.map(({ url, method, anonymous, hasBody }) => [url, method, anonymous, hasBody]),
+	const fixed = new Set([catalogURL, fallbackCatalogURL].flatMap((url) => [url + "/placement", url + "/comment-grades"]));
+	for (const { url, method, anonymous, hasBody } of requests.filter(({ url }) => fixed.has(url))) {
+		assert.deepEqual([method, anonymous, hasBody], ["GET", true, undefined], "a file everyone downloads is a fixed anonymous GET of " + url);
+	}
+	assert.deepEqual(requests.filter(({ url }) => !fixed.has(url)).map(({ url, method, anonymous, hasBody }) => [url, method, anonymous, hasBody]),
 		urls.map((url) => [url, "GET", true, undefined]));
 }
 
@@ -218,8 +222,8 @@ test("equivalent topics share a cached source image and count each discussion on
 		const merged = topic(list, /extension permissions/i);
 		await merged.first().waitFor();
 		assert.equal(await merged.count(), 1);
-		assert.match(await merged.locator(".app-topic-name").textContent(), /^#/);
-		await merged.getByText("9 comments across 3 discussions in 2 links", { exact: true }).waitFor();
+		assert.match(await merged.locator(".app-topic-name").textContent(), /^[^#]/);
+		await merged.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
 		assert.equal(await topic(list, "Browser privacy").count(), 0);
 		assert.equal(await list.getByRole("link", { name: guide.title, exact: true }).count(), 0);
 		const image = merged.locator('img[src="' + articlePreview + '"]');
@@ -235,7 +239,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		const heading = page.locator("#app-list-topic");
 		assert.equal(await heading.getByRole("link", { name: /image credit/i }).count(), 0);
 		assert.match(await heading.locator(".app-topic-picture").getAttribute("title"), /framed\.example\.com/);
-		await heading.getByText("9 comments across 3 discussions in 2 links", { exact: true }).waitFor();
+		await heading.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
 		const firstLink = list.getByRole("link", { name: guide.title });
 		await firstLink.click({ modifiers: ["Shift"] });
 		await page.locator("#app-selection-actions").click();
@@ -279,7 +283,7 @@ test("saved topic counts use current public threads and update as the Queue refr
 		await rail(page, "queue").click();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText("39 comments across 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("39 comments · 2 discussions in 2 links", { exact: true }).waitFor();
 		await expectTopicPhoto(group, /source code/i);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -365,6 +369,63 @@ test("specific story cards show an icon when the only artwork is generic or brok
 	} finally {
 		await app.browser.close();
 	}
+});
+
+test("Reader asks Wikipedia for photos as wide as the widest card its screen can show, and asks again when a saved photo is narrower", async () => {
+	const url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/Flag_of_Iran_%28official%29.svg/960px-Flag_of_Iran_%28official%29.svg.png";
+	const file = "File:Flag of Iran (official).svg";
+	const stories = [
+		{ ...guide, url: "https://framed.example.com/post/271", title: "Iran war escalates after renewed air strikes", topic: "technology" },
+		{ ...report, url: "https://plain.example.org/post/272", title: "Airstrikes intensify as Iran war enters a new phase", topic: "technology" },
+	];
+	const id = "topic:iran-war";
+	const isQuery = (value, host, title) => {
+		const request = new URL(value);
+		return request.hostname === host && request.searchParams.get("titles")?.split("|").includes(title);
+	};
+	const responses = [
+		{ match: (value) => value === catalogURL, json: { ...catalog, topics: [{ id, label: "Iran War", kind: "topic", curated: true }],
+			pages: stories.map(({ url: link }) => ({ key: link.replace(/^https:\/\//, ""), topicIds: [id] })) } },
+		{ match: (value) => isQuery(value, "en.wikipedia.org", "Iran"), json: { query: { pages: [{ ns: 0, pageid: 14579, title: "Iran", pageimage: "Flag_of_Iran_(official).svg" }] } } },
+		{ match: (value) => isQuery(value, "commons.wikimedia.org", file), json: { query: { pages: [
+			{ ns: 6, title: file, imagerepository: "local", imageinfo: [{
+				thumburl: url, descriptionurl: "https://commons.wikimedia.org/wiki/File:Flag_of_Iran_(official).svg", thumbwidth: 960, thumbheight: 548,
+				extmetadata: { Artist: { value: "SiBr4" }, LicenseShortName: { value: "Public domain" } },
+			}] },
+		] } } },
+	];
+	const open = async (options, saved) => {
+		const app = await launchTopics({ ...options, responses, stored: {
+			"HNewhere:app_browse_topics": true,
+			"HNewhere:frontpage_feed:technology/hn/front/": { timestamp: now * 1000, stories },
+			"HNewhere:frontpage_feed:technology/lemmy/community/technology@lemmy.world": { timestamp: now * 1000, stories: [] },
+			...(saved && { "HNewhere:wikipedia_topic_images": saved }),
+		} });
+		try {
+			await app.context.route(url, (route) => route.fulfill({ contentType: "image/png", body: previewPNG }));
+			await app.page.goto("https://backchnnl.app/");
+			if (options.phone) {
+				await app.page.locator("#app-rail-interests").click();
+				await app.page.locator("#app-list-body .app-interest-card").first().waitFor({ timeout: 5000 });
+			}
+			await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().waitFor({ timeout: 5000 });
+			await app.page.waitForTimeout(300);
+			const box = await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().evaluate((image) => image.closest(".app-topic-media").getBoundingClientRect().width);
+			return { box, widths: app.requests.filter(({ url: value }) => isQuery(value, "commons.wikimedia.org", file)).map(({ url: value }) => new URL(value).searchParams.get("iiurlwidth")),
+				saved: app.store.get("HNewhere:wikipedia_topic_images") };
+		} finally {
+			await app.browser.close();
+		}
+	};
+	const phone = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true });
+	assert.equal(Math.round(phone.box), 358);
+	assert.deepEqual(phone.widths, ["1280"], "a 390-point screen at 3x needs 1170 pixels: Wikimedia's next size is 1280");
+	const desktop = await open({ viewport: { width: 1280, height: 800 } }, phone.saved);
+	assert.deepEqual(desktop.widths, [], "a saved photo at least as wide as this screen needs is used as is");
+	assert.deepEqual((await open({ viewport: { width: 1280, height: 800 } })).widths, ["960"], "720 points at 1x needs 720 pixels: Wikimedia's next size is 960");
+	const older = phone.saved.map(([key, entry]) => [key, { images: entry.images, expires: entry.expires }]);
+	const again = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true }, older);
+	assert.deepEqual(again.widths, ["1280"], "a photo saved before sizes were recorded is asked for again");
 });
 
 test("Reader gets a Wikipedia image for a published subject topic and caches its credit", async () => {
@@ -507,7 +568,7 @@ test("prominent topics get article photos through Wikipedia search, differing fi
 		await page.goto("https://backchnnl.app/");
 		const rows = page.locator("#app-list-body .app-topic-row");
 		for (const [index, { label }] of topics.entries()) {
-			const row = rows.filter({ has: page.locator(".app-topic-name", { hasText: new RegExp("^#" + label + "$") }) });
+			const row = rows.filter({ has: page.locator(".app-topic-name", { hasText: new RegExp("^" + label + "$") }) });
 			const image = row.locator("img[data-loaded]");
 			await image.waitFor({ timeout: 4500 });
 			assert.equal(await image.getAttribute("src"), wikiImage(files[index][0]));
@@ -576,7 +637,7 @@ test("renamed shared topics preserve old filters and resolve in universal search
 		await list.getByRole("link", { name: report.title }).waitFor();
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill(oldLabel);
-		await page.getByRole("button", { name: "#" + title + " Front Pages · 2 links", exact: true }).click();
+		await page.getByRole("button", { name: title + " Front Pages · 2 links", exact: true }).click();
 		await topicHeading(page).getByText(title, { exact: true }).waitFor();
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1036,7 +1097,7 @@ test("By topic shows groups and By link restores the eligible individual links",
 		await list.getByRole("link", { name: unrelated.title, exact: true }).waitFor();
 		const links = page.locator("#app-all-links-tab");
 		const topics = page.locator("#app-topics-tab");
-		assert.deepEqual(await page.locator("#app-list-view [role=tab]").allTextContents(), ["By link", "By topic"]);
+		assert.deepEqual(await page.locator("#app-list-view [role=tab]").allTextContents(), ["By topic", "By link"]);
 		await topics.click();
 		const group = topic(list, "Extension permissions");
 		await group.waitFor();
@@ -1069,7 +1130,7 @@ test("topic cards show link and discussion counts without a publisher count", as
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText(/across \d+ discussions in 3 links$/).waitFor();
+		await group.getByText(/· \d+ discussions in 3 links$/).waitFor();
 		assert.equal(await group.getByText(/\bpublishers?$/).count(), 0);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1110,7 +1171,7 @@ test("the link-selection byline stays inside its pane above the links on desktop
 			assert(geometry.width > 0 && geometry.scrollWidth <= geometry.width + 1 &&
 				geometry.titleTop >= 0 && geometry.metaBottom <= geometry.height + 1, JSON.stringify(geometry));
 			assert(geometry.linksBelow && geometry.listHeight > 100 && geometry.height <= 105, JSON.stringify(geometry));
-			assert.equal(geometry.label, "#" + label);
+			assert.equal(geometry.label, label);
 			assert.equal(geometry.hint, geometry.label);
 			await header.getByRole("button", { name: "Back to topics", exact: true }).click();
 		}
@@ -1302,30 +1363,37 @@ for (const surface of ["phone", "Sidebar"]) {
 			const list = page.locator(phone ? "#app-list-body" : "#browse-list");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const filters = page.locator(phone ? "#app-list-tags" : "#browse-home-filters");
-			const attr = phone ? "data-app-view" : "data-browse-view";
+			const cards = page.locator(phone ? "#app-list-body" : "#browse-home-filters");
+			const openInterests = () => page.locator(phone ? "#app-rail-interests" : "#browse-tab-interests").click();
+			const interestButton = (name) => cards.getByRole("button", { name, exact: true });
+			const pick = async (name) => {
+				await openInterests();
+				await interestButton(name).click();
+			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			const top = filters.getByRole("button", { name: "Headlines", exact: true });
-			await top.waitFor();
-			assert.equal(await filters.locator(`[${attr}]`).first().getAttribute(attr), "top-stories");
-			if (phone) {
-				assert.equal(await rail(page, "top-stories").isVisible(), false);
-			} else {
-				const frontPages = filters.getByRole("group", { name: "Front Pages", exact: true });
-				assert.equal(await frontPages.getByRole("button", { name: "Headlines", exact: true }).count(), 1);
-				assert.equal(await frontPages.getByRole("button", { name: "Hacker News", exact: true }).count(), 1);
-				const positions = await frontPages.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
-				assert(positions.every((top) => Math.abs(top - positions[0]) < 1), "all filters share the same row");
-				assert.equal(await filters.getByRole("heading", { name: "Front Pages", exact: true }).count(), 0);
-			}
-			await filters.locator(`[${attr}="topic:technology"]`).click();
+			await openInterests();
+			await interestButton("Headlines").waitFor();
+			const names = phone
+				? await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")))
+				: await cards.locator("[data-browse-view]").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent.trim()));
+			assert.equal(names[0], "Headlines");
+			if (phone) assert.equal(await rail(page, "top-stories").isVisible(), false);
+			await page.locator(phone ? '#app-rail [data-app-view="all"]' : "#browse-tab-all").click();
+			await generalLink.waitFor();
+			await pick("Technology");
 			await generalLink.waitFor({ state: "hidden" });
 			await interestLink.waitFor();
-			await top.click();
+			await pick("Headlines");
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
-			assert.equal(await top.getAttribute("aria-pressed"), "true");
+			if (phone) {
+				assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
+				assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+			} else {
+				assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
+				assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "false");
+			}
 			assert.equal(app.store.get("HNewhere:settings").frontPageMode, "topics");
 			assert.equal(app.store.get("HNewhere:settings").frontPageIncludeTopLinks, true);
 			assert.deepEqual(app.errors, []);
@@ -1363,7 +1431,7 @@ test("Front Page Topics gives recent stories with more publishers a higher posit
 		const allLinks = await list.locator(".browse-title-link").allTextContents();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		await topic(list, groups[0].label).waitFor();
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [groups[2], groups[1], groups[0]].map(({ label }) => `#${label}`));
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [groups[2], groups[1], groups[0]].map(({ label }) => label));
 		await page.getByRole("tab", { name: "By link", exact: true }).click();
 		await list.getByRole("link", { name: articles.at(-1).title, exact: true }).waitFor();
 		assert.deepEqual(await list.locator(".browse-title-link").allTextContents(), allLinks);
@@ -1400,7 +1468,7 @@ test("Front Page Topics keeps ongoing coverage above newer quiet and older crowd
 	await page.getByRole("tab", { name: "By topic", exact: true }).click();
 	const list = page.locator("#app-list-body");
 	await topic(list, events[2].label).waitFor();
-	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1], events[0], events[2]].map(({ label }) => `#${label}`));
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1], events[0], events[2]].map(({ label }) => label));
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1431,7 +1499,7 @@ test("Front Page Topics credits an additional article while ignoring equivalent 
 	await page.getByRole("tab", { name: "By topic", exact: true }).click();
 	const list = page.locator("#app-list-body");
 	await list.locator(".app-topic-name").first().waitFor();
-	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [reports, mirrors].map(({ label }) => `#${label}`));
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [reports, mirrors].map(({ label }) => label));
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1521,7 +1589,7 @@ test("indexed Bluesky discussion counts do not double-count cached interest-feed
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
 		await group.waitFor();
-		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments across 3 discussions in 2 links");
+		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments · 3 discussions in 2 links");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -2042,6 +2110,7 @@ test("a direct topic link opens its group in the current view", async () => {
 		assert.equal(await page.locator("#app-list-topic").isVisible(), false);
 		await page.locator("#app-article-body .app-topic-article").getByRole("heading", { name: coverageTopic.label, exact: true }).waitFor();
 		await loadHiddenLinks(page).waitFor();
+		assert(await waitFor(() => app.requests.some(({ url }) => url === topicArticleURL(coverageTopic.id)), 5000), "the published article is requested");
 		expectTopicRequests(app, [catalogURL, topicArticleURL(coverageTopic.id)]);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -2231,7 +2300,7 @@ test("right-clicking a link in a topic reports the link and the displayed assign
 		const suggestion = dialog.getByRole("combobox", { name: "Suggested topic (optional)" });
 		assert.deepEqual(await suggestion.evaluate((field) => [getComputedStyle(field).fontSize, field.offsetHeight]), ["16px", 44]);
 		await suggestion.fill("#site tracking");
-		const option = dialog.getByRole("option", { name: "#Browser privacy", exact: true });
+		const option = dialog.getByRole("option", { name: "Browser privacy", exact: true });
 		await option.waitFor();
 		await suggestion.press("Escape");
 		await option.waitFor({ state: "hidden" });
@@ -2309,7 +2378,7 @@ test("universal search opens multi-link topics and opens single links directly",
 		await reportLink.waitFor();
 		await page.getByRole("tab", { name: "By link", exact: true, selected: true }).waitFor();
 		const destination = [
-			["Front Pages", "2 links", "All Front Pages"],
+			["Front Pages", "2 links", "Front Pages"],
 			["Collection", "1 link", "Collection"],
 			["Queue", "1 link", "Queue"],
 		];
@@ -2318,7 +2387,7 @@ test("universal search opens multi-link topics and opens single links directly",
 			const search = page.locator("#app-search-input");
 			await search.waitFor();
 			await search.fill("extension perm");
-			const result = page.getByRole("button", { name: "#Extension permissions " + scope + " · " + count, exact: true });
+			const result = page.getByRole("button", { name: "Extension permissions " + scope + " · " + count, exact: true });
 			await result.locator(".app-topic-icon svg").waitFor();
 			await result.click();
 			await page.locator("#app-list-title").getByText(title, { exact: true }).waitFor();
@@ -2362,7 +2431,7 @@ test("universal search can find a local Collection topic with the public index u
 		await page.goto("https://backchnnl.app/");
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill("ceramic glazes");
-		const result = page.getByRole("button", { name: "#Ceramic Glazes Collection · 2 links", exact: true });
+		const result = page.getByRole("button", { name: "Ceramic Glazes Collection · 2 links", exact: true });
 		await result.waitFor();
 		const privateHosts = bookmarks.map(({ url }) => new URL(url).hostname);
 		assert.deepEqual(requestsContaining(app, privateHosts), []);
@@ -2421,9 +2490,9 @@ test("offline Collection regroups stale automatic assignments while preserving r
 	await withBookmarkTopics(links, async (list, app) => {
 		const group = list.locator('.app-topic-row[data-shared-topic^="reader-story:"]');
 		assert.equal(await group.count(), 1, (await list.locator(".app-topic-name").allTextContents()).join(", "));
-		await group.getByText("43 comments across 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("43 comments · 2 discussions in 2 links", { exact: true }).waitFor();
 		const editorial = list.locator('[data-shared-topic="story:editorial"]');
-		await editorial.getByText("#Access Denied", { exact: true }).waitFor();
+		await editorial.getByText("Access Denied", { exact: true }).waitFor();
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
 		await expectTopicMembers(list, group, links.slice(0, 2).map(([title]) => title));
 		await expectTopicMembers(list, editorial, links.slice(3).map(([title]) => title));
@@ -2571,11 +2640,14 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		await showAllFrontPages(page);
-		const filters = page.locator("#app-list-tags");
-		await filters.locator('[data-app-view="source:lemmy"]').tap();
+		const pick = async (name) => {
+			await page.locator("#app-rail-interests").tap();
+			await page.locator("#app-list-body .app-interest-card").filter({ has: page.locator(".app-interest-eyebrow", { hasText: name }) }).tap();
+		};
+		await pick("Lemmy");
 		const list = page.locator("#app-list-body");
 		await list.locator(".browse-empty").waitFor();
-		await filters.locator('[data-app-view="source:hn"]').tap();
+		await pick(/Hacker.News/);
 		await list.getByRole("link", { name: guide.title }).waitFor();
 		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
 		await list.getByRole("link", { name: guide.title, exact: true }).tap();
@@ -2777,7 +2849,7 @@ test("Unread groups closely matching headlines from different publishers without
 	}
 });
 
-test("All Front Pages and saved lists reserve topic cards for shared coverage and keep incidental phrases as links", async () => {
+test("Front Pages and saved lists reserve topic cards for shared coverage and keep incidental phrases as links", async () => {
 	const titles = [
 		"Harbor authority reopens Tidewater Bridge after safety inspection",
 		"Tidewater Bridge reopens after safety inspection by harbor authority",
@@ -2823,7 +2895,7 @@ test("All Front Pages and saved lists reserve topic cards for shared coverage an
 			assert.equal(labels.length, 2, view + " " + labels.join(", "));
 			assert.equal(await list.locator(".browse-title-link").count(), 0, view);
 			for (const members of [titles.slice(0, 2), titles.slice(2, 4)]) {
-				const label = labels.find((label) => members.includes(label.slice(1)));
+				const label = labels.find((label) => members.includes(label));
 				assert(label, view + " " + members.join(", "));
 				await expectTopicMembers(list, topic(list, label), members);
 			}
@@ -2864,7 +2936,7 @@ test("a published person's name stays available as a filter when the stories des
 	}
 });
 
-test("All Front Pages assigns overlapping published coverage to one visible card per link", async () => {
+test("Front Pages assigns overlapping published coverage to one visible card per link", async () => {
 	const titles = [
 		"City council votes to repair the north bridge",
 		"Town approves funding for north bridge repairs",
@@ -2944,15 +3016,15 @@ test("Topics put separate developments under specific headlines with or without 
 			const list = page.locator("#app-list-body");
 			const expected = [[0, 1, 76], [3, 2, 37], [5, 6, 115]];
 			for (const [lead, other, count] of expected) {
-				const card = topic(list, "#" + rows[lead].title);
-				await card.getByText(count + " comments across 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
+				const card = topic(list, rows[lead].title);
+				await card.getByText(count + " comments · 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
 				assert.equal(await list.locator(".app-topic-row").count(), 3);
 				await card.click();
 				await topicHeading(page).getByText(rows[lead].title, { exact: true }).waitFor();
 				await expectSourceTitles(page, [rows[lead].title, rows[other].title]);
 			}
 			await list.locator(".app-topic-row").first().waitFor();
-			assert.equal(await list.getByText("#Iran", { exact: true }).count(), 0);
+			assert.equal(await list.getByText("Iran", { exact: true }).count(), 0);
 			assert.equal(await list.locator(".browse-title-link").count(), 0);
 			await page.getByRole("tab", { name: "By link", exact: true }).click();
 			await expectLinkTitles(list, rows.map(({ title }) => title));
@@ -2975,7 +3047,7 @@ test("a local story headline retains reported uncertainty when another member st
 		await app.page.goto("https://backchnnl.app/");
 		const list = app.page.locator("#app-list-body");
 		await list.locator(".app-topic-name").first().waitFor({ timeout: 5000 });
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + qualified.title]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [qualified.title]);
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -3009,8 +3081,8 @@ test("Topics gives a shared change of status one headline across differently wor
 		await list.locator(".app-topic-row").first().waitFor();
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert(titles.slice(0, 3).some((title) => "#" + title === headings[0]), headings[0]);
-		await list.getByText("10 comments across 4 discussions in 4 links", { exact: true }).waitFor();
+		assert(titles.slice(0, 3).some((title) => title === headings[0]), headings[0]);
+		await list.getByText("10 comments · 4 discussions in 4 links", { exact: true }).waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
 		await expectTopicMembers(list, list.locator(".app-topic-row"), titles.slice(0, 4));
 		await app.page.getByRole("tab", { name: "By link", exact: true }).click();
@@ -3172,7 +3244,7 @@ test("Collection names a shared development from the member headlines and exclud
 		["BepiColombo begins Mercury arrival with MTM separation success", "https://www.esa.int/ga/articles/about-us/directorates/operations/bepicolombo-begins-mercury-arrival-with-mtm-separation-success"],
 	];
 	await withBookmarkTopics(links, async (list, app) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#BepiColombo entering orbit around Mercury"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["BepiColombo entering orbit around Mercury"]);
 		const photo = list.locator(".app-topic-row img[data-loaded]");
 		await photo.waitFor();
 		assert.equal(await photo.getAttribute("src"), topicPhoto);
@@ -3225,7 +3297,7 @@ test("Collection groups a shared technique while leaving different actors, miles
 		["Ceramic glazes for beginners", "https://pottery.example/12"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Ceramic Glazes"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Ceramic Glazes"]);
 		await expectTopicMembers(list, topic(list, "Ceramic Glazes"), links.slice(-2).map(([title]) => title));
 	});
 });
@@ -3236,7 +3308,7 @@ test("Collection preserves a descriptive title that begins with an access error 
 		["Writing an oral history of censorship", "https://essays.example/20"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Oral History of Censorship"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Oral History of Censorship"]);
 	});
 });
 
@@ -3246,7 +3318,7 @@ test("Collection can group a shared technique that contains an ordinary action w
 		["Comparing open source licenses across libraries", "https://legal.example/22"],
 	];
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#Open Source Licenses"]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["Open Source Licenses"]);
 	});
 });
 
@@ -3283,7 +3355,7 @@ test("private bookmarks group the same accreditation change and keep other decis
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert(links.slice(0, 2).some(([title]) => "#" + title === headings[0]), headings[0]);
+		assert(links.slice(0, 2).some(([title]) => title === headings[0]), headings[0]);
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: links[0][0], exact: true }).waitFor();
 		assert.deepEqual(new Set(await topicSources(list.page()).locator(".app-topic-source-title").allTextContents()), new Set(links.slice(0, 2).map(([title]) => title)));
@@ -3302,7 +3374,7 @@ test("a published status change and newly imported coverage open as one topic wi
 	const pages = links.map(([, url], i) => ({ key: new URL(url).host + new URL(url).pathname,
 		topicIds: i < 2 ? [story.id] : [], reviewed: i === 4 }));
 	await withBookmarkTopics(links, async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + story.label]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [story.label]);
 		const card = list.locator('[data-shared-topic="story:public-announcement"]');
 		await card.getByText(/in 4 links$/).waitFor();
 		await card.click();
@@ -3324,7 +3396,7 @@ test("a status headline covers early reporting and keeps its explanatory follow-
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert.match(headings[0], /^#(?:The U\.S\. (?:has |just )?lost|US loses) (?:its )?measles elimination status$/);
+		assert.match(headings[0], /^(?:The U\.S\. (?:has |just )?lost|US loses) (?:its )?measles elimination status$/);
 		await list.getByText(/in 5 links$/).waitFor();
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: links[3][0], exact: true }).waitFor();
@@ -3343,7 +3415,7 @@ test("Collection uses meaningful saved discussions and disregards access-page de
 	await withBookmarkTopics(links, async (list) => {
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
-		assert.match(headings[0], /^#Selene.*Ceres/);
+		assert.match(headings[0], /^Selene.*Ceres/);
 		const rows = topicSources(list.page()).locator(".app-topic-source-title");
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: discussions[0].title, exact: true }).waitFor();
@@ -3403,7 +3475,7 @@ async function expectFeedEvent(list, page, reports, selector = '[data-shared-top
 	const cards = list.locator(selector);
 	await cards.first().waitFor();
 	assert.equal(await cards.count(), 1, (await cards.allTextContents()).join("\n"));
-	const label = (await cards.locator(".app-topic-name").textContent()).slice(1);
+	const label = await cards.locator(".app-topic-name").textContent();
 	assert(reports.some(([title]) => title === label), label);
 	await cards.click();
 	await expectSourceTitles(page, reports.map(([title]) => title));
@@ -3447,7 +3519,7 @@ test("a published decision with market and political coverage includes newly see
 	await withEventFeed([...decisionReports, ...decisionControls], async (list, page) => {
 		page.setDefaultTimeout(5000);
 		const labels = await list.locator(".app-topic-name").allTextContents();
-		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), ["#" + originalDecision.label], labels.join("\n"));
+		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], labels.join("\n"));
 		const current = list.locator('[data-shared-topic="' + originalDecision.id + '"]');
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
 		assert.equal(new URL(page.url()).searchParams.get("topic"), originalDecision.id);
@@ -3482,8 +3554,8 @@ test("Queue and Collection reunite a cached split edition and keep its read stat
 		const current = list.locator('[data-shared-topic="' + originalDecision.id + '"]');
 		await current.waitFor();
 		const labels = await list.locator(".app-topic-name").allTextContents();
-		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), ["#" + originalDecision.label], view + " " + labels.join("\n"));
-		await current.getByText("15 comments across 5 discussions in 5 links", { exact: true }).waitFor();
+		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], view + " " + labels.join("\n"));
+		await current.getByText("15 comments · 5 discussions in 5 links", { exact: true }).waitFor();
 		await expectTopicStatus(current, "Read");
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
 		assert.equal(new URL(page.url()).searchParams.get("topic"), originalDecision.id);
@@ -3546,7 +3618,7 @@ test("new accreditation reports join published reaction coverage while a reversa
 	];
 	const pages = reports.slice(0, 2).map((report) => decisionPage(report, decision.id));
 	await withBookmarkTopics([...reports, ...controls], async (list) => {
-		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), ["#" + decision.label]);
+		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [decision.label]);
 		await expectTopicMembers(list, list.locator('[data-shared-topic="' + decision.id + '"]'), reports.map(([title]) => title));
 	}, { stored: { [catalogKey]: { fetchedAt: Date.now(), data: { ...catalog, topics: [decision], pages } } } });
 });
@@ -3671,7 +3743,7 @@ test("an intact member headline leads coverage when a second feed cuts off a quo
 		const card = list.locator('[data-shared-topic^="reader-story:"]');
 		await card.first().waitFor();
 		assert.equal(await card.count(), 1);
-		assert.equal(await card.locator(".app-topic-name").textContent(), "#" + reports[1][0].split(" | ")[0]);
+		assert.equal(await card.locator(".app-topic-name").textContent(), reports[1][0].split(" | ")[0]);
 		await card.click();
 		await topicSources(list.page()).getByRole("link", { name: reports[0][0], exact: true }).waitFor();
 	});
@@ -3730,7 +3802,7 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 			assert(await waitFor(() => previous.evaluate((row) => !row.isConnected)));
 			await expectTopicStatus(group, "Read");
 		};
-		await checkView("all", "All Front Pages");
+		await checkView("all", "Front Pages");
 		await checkView("queue", "Queue");
 		await checkView("collection", "Collection");
 		await page.reload();
@@ -3851,7 +3923,7 @@ test("direct and search visits mark their own topics independently of earlier ar
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill("observatory mirror");
 		slowSets.armed = true;
-		await page.getByRole("button", { name: "#Observatory mirror repairs Front Pages · 2 links", exact: true }).click();
+		await page.getByRole("button", { name: "Observatory mirror repairs Front Pages · 2 links", exact: true }).click();
 		await topicHeading(page).getByText(observatory.label).waitFor();
 		assert(await waitFor(() => !slowSets.armed));
 		await page.keyboard.press("Escape");
@@ -3951,6 +4023,54 @@ test("overlapping topic visits from two Reader tabs preserve both read indicator
 		await showAllFrontPages(first);
 		await expectTopicStatus(topic(firstList, "Extension permissions"), "Read");
 		await expectTopicStatus(topic(firstList, observatory.label), "Read");
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Front Page Topics puts a well-discussed topic from yesterday above a newer one with two small threads", async (t) => {
+	const events = [
+		{ id: "story:small-new", label: "Library extends weekend hours", hours: [1, 1], comments: 2, hosts: ["town.example", "notes.example"] },
+		{ id: "story:big-earlier", label: "Transit strike halts the morning commute", hours: [30, 30, 30], comments: 300, hosts: ["metro.example", "daily.example", "radio.example"] },
+	];
+	const stories = events.flatMap(({ id, label, hours, comments, hosts }) => hours.map((age, index) => ({
+		id: id + index, source: "hn", time: now - age * 3600, title: label + ` (${index + 1})`, descendants: comments,
+		url: `https://${hosts[index]}/news/${id.slice(6)}`, topicIds: [id],
+	})));
+	const index = {
+		version: 1, generatedAt: catalog.generatedAt,
+		topics: events.map(({ id, label }) => ({ id, label, kind: "story" })),
+		pages: stories.map(({ url, topicIds }) => ({ key: url.slice("https://".length), topicIds })),
+	};
+	const app = await launchTopics({
+		settings: { updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "sources", sources: { hn: true } },
+		stored: { "HNewhere:frontpage_feed:/hn/front/": { timestamp: now * 1000, stories } },
+		responses: [{ match: (url) => url === catalogURL, json: index }],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(5000);
+	await page.goto("https://backchnnl.app/");
+	await page.getByRole("tab", { name: "By topic", exact: true }).click();
+	const list = page.locator("#app-list-body");
+	await topic(list, events[0].label).waitFor();
+	assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [events[1].label, events[0].label]);
+	assert.deepEqual(app.errors, []);
+});
+
+test("Settings lists hidden topics without a leading #", async () => {
+	const app = await launchApp({ sharedStore: true, settings: { updateCheck: false, hiddenTopics: ["Browser privacy", "#Tagged topic"] } });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(5000);
+		await page.goto("https://backchnnl.app/");
+		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		const settings = page.getByRole("dialog", { name: "Settings" });
+		await settings.getByRole("button", { name: "Filters", exact: true }).click();
+		const chips = settings.locator("#settings-topic-list .settings-topic-chip");
+		await chips.first().waitFor();
+		assert.deepEqual(await chips.evaluateAll((nodes) => nodes.map((node) => node.textContent.trim())), ["Browser privacy", "Tagged topic"]);
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();

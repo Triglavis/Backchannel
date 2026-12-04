@@ -355,3 +355,88 @@ test('every ARIA id reference in Reader names an element that exists', {timeout:
     assert.deepEqual(await broken(), [], 'an open article');
   } finally {await app.browser.close()}
 });
+
+test('the chin\'s Save control and pane toggles show plain tooltips', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const tip = app.page.locator('.app-tip.icon-tip');
+    for (const [selector, name] of [['#app-article-actions [data-item-action="save"]', 'Save'], ['#app-toggle-list', 'Front Pages'], ['#app-toggle-discussion', 'Discussion']]) {
+      const control = app.page.locator(selector);
+      await control.hover();
+      await tip.waitFor();
+      assert.equal((await tip.textContent()).replace(/\u00a0/g, ' '), name, selector);
+      await app.page.mouse.move(800, 940);
+      await tip.waitFor({state: 'hidden'});
+    }
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
+
+test('the discussion composer opens from a toggle at the column\'s bottom right and minimizes from its corner', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const {page} = app;
+    const bar = page.locator('#app-discussion-compose');
+    const toggle = page.locator('#app-compose-toggle');
+    await toggle.waitFor();
+    assert.equal(await bar.isVisible(), false);
+    const column = await page.locator('#panel').boundingBox();
+    const button = await toggle.boundingBox();
+    assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({column, button}));
+    const peer = await page.locator('#app-toggle-list').boundingBox();
+    assert.deepEqual([Math.round(button.width), Math.round(button.height)], [Math.round(peer.width), Math.round(peer.height)], 'the toggle is the size of the other buttons');
+    await toggle.click();
+    const field = bar.locator('.compose-field');
+    await field.waitFor();
+    await toggle.waitFor({state: 'hidden'});
+    const minimize = page.locator('#app-compose-minimize');
+    const corner = await field.boundingBox();
+    const minus = await minimize.boundingBox();
+    assert(Math.abs(minus.x + minus.width / 2 - corner.x) <= 14 && Math.abs(minus.y + minus.height / 2 - corner.y) <= 14, JSON.stringify({corner, minus}));
+    await minimize.click();
+    await bar.waitFor({state: 'hidden'});
+    await toggle.waitFor();
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
+test('a saved draft opens the discussion composer on its own', {timeout: 20000}, async () => {
+  const values = Object.fromEntries(STORIES.map(({id}) => ['HNewhere:comment_draft:' + id, 'An unfinished thought']));
+  const app = await launchApp({sharedStore: true, values, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const {page} = app;
+    await page.locator('#app-compose-area[data-open]').waitFor({timeout: 5000});
+    const field = page.locator('#app-discussion-compose .composer-text');
+    assert(await waitFor(async () => (await field.innerText()) === 'An unfinished thought'));
+    assert.equal(await field.isVisible(), true);
+    assert.equal(await page.locator('#app-compose-toggle').isVisible(), false);
+    assert.equal(await field.evaluate((node) => node.matches(':focus')), false, 'opening for a draft does not take focus');
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
+
+
+test('no tooltip lists a keyboard shortcut', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    await ready(app);
+    const tips = await app.page.evaluate(() => {
+      const roots = [document, ...[...document.querySelectorAll('*')].map((node) => node.shadowRoot).filter(Boolean)];
+      return roots.flatMap((root) => [...root.querySelectorAll('[data-tip], [title]')].map((node) => node.dataset.tip || node.getAttribute('title') || ''));
+    });
+    assert(tips.length > 10, 'tooltips were collected: ' + tips.length);
+    const withKeys = tips.filter((tip) => /[⌘⇧⌥]|\b(Ctrl|Alt|Shift)\+/.test(tip));
+    assert.deepEqual(withKeys, []);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});

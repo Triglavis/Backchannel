@@ -179,8 +179,12 @@ for (const surface of ['Reader', 'Sidebar']) test(`${surface} distinguishes a co
     await list.getByRole('link', {name: STORIES[5].title, exact: true}).waitFor();
     assert(await waitFor(() => store.get(businessKey)?.status === 'unavailable', 5000));
 
-    await page.locator(sidebar ? '#browse-home-filters [data-browse-view="topic:business"]' :
-      '#app-rail [data-app-view="topic:business"]').click();
+    if (sidebar) {
+      await page.locator('#browse-tab-interests').click();
+      await page.locator('#browse-home-filters [data-browse-view="topic:business"]').click();
+    } else {
+      await page.locator('#app-rail [data-app-view="topic:business"]').click();
+    }
     const empty = list.locator('.browse-empty').filter({hasNotText: 'Loading Front Pages…'});
     await empty.waitFor({timeout:5000});
     assert.match(await empty.textContent(), /Could not load Front\sPages/);
@@ -210,6 +214,7 @@ test('Sidebar confines feed failure notices to the selected source', {timeout:30
     assert.equal(await list.locator('.browse-feed-status').count(),0);
 
     await app.page.locator('#browse-tab-all').click();
+    await app.page.locator('#browse-tab-interests').click();
     await app.page.locator('#browse-home-filters [data-browse-view="source:lemmy"]').click();
     await list.locator('.browse-feed-status').waitFor({timeout:10000});
     assert.match(await list.locator('.browse-feed-status').textContent(),/Lemmy.*unavailable.*Showing saved articles/i);

@@ -75,6 +75,8 @@ test("writes a cited brief from two publisher documents and dates the event sepa
   assert.doesNotMatch(input.messages.at(-1).content, /sold the bridge|ycombinator|https?:\/\/|new bridge\?/i);
   assert.equal(input.response_format.type, "json_schema");
   assert(input.max_tokens <= 2600);
+  assert.match(input.messages[0].content, /attributing voice/);
+  assert.match(input.messages[0].content, /open every sentence with who reports or says it/i);
 });
 
 test("rejects ungrounded prose and preserves the attributed source excerpts", async (t) => {
@@ -1118,4 +1120,153 @@ test("accepted briefs preserve their reporting and include an omitted independen
     assert.deepEqual(await generate([opening, background, vote], three, getPage), []);
     assert(!(await generate([opening, background], three, getPage)).some((p) => p.text.includes(response)));
   });
+});
+
+test("an unsupported paragraph is dropped while the draft's supported paragraphs stand", async () => {
+  const mixed = draft();
+  mixed.sections[0].paragraphs = [
+    { sentences: [point("The eastern deck needs replacing before the harbor footbridge can reopen.", "s1", bridgeDeck)] },
+    { sentences: [point("The mayor bought beachfront property.", "s1", bridgeDeck)] },
+  ];
+  mixed.sections.push({ heading: "The ferry", paragraphs: [{ sentences: [point("The ferry is keeping evening service through the footbridge repairs.", "s2", ferryHours)] }] });
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: mixed }) } });
+  assert.equal(status, "synthesis");
+  assert.deepEqual(article.sections.map(({ heading, paragraphs }) => [heading, paragraphs.map(({ text }) => text)]), [
+    ["Repairs and the crossing", ["The eastern deck needs replacing before the harbor footbridge can reopen."]],
+    ["The ferry", ["The ferry is keeping evening service through the footbridge repairs."]],
+  ]);
+  assert.doesNotMatch(JSON.stringify(article.sections), /beachfront/);
+});
+
+test("citations written into a sentence are read as its evidence and taken out of its text", async () => {
+  const inline = draft();
+  inline.sections[0].paragraphs[0].sentences = [
+    { text: "The eastern deck needs replacing before the harbor footbridge can reopen (s1, p1).", evidence: [] },
+    { text: "The ferry is keeping evening service through the footbridge repairs (sourceId: s2, passageId: p1; s2, p1).", evidence: [] },
+  ];
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: inline }) } });
+  assert.equal(status, "synthesis");
+  assert.equal(article.sections[0].paragraphs[0].text,
+    "The eastern deck needs replacing before the harbor footbridge can reopen. The ferry is keeping evening service through the footbridge repairs.");
+  assert.deepEqual(article.sections[0].paragraphs[0].sourceIds, ["s1", "s2"]);
+});
+
+test("a date the model writes in ISO form is taken out of the sentence", async () => {
+  const dated = draft();
+  const [first, second] = dated.sections[0].paragraphs[0].sentences;
+  first.text = "The eastern deck needs replacing before the harbor footbridge can reopen on 2026-11-25.";
+  second.text = "On 2026-11-21, the ferry is keeping evening service through the footbridge repairs.";
+  const { article, status } = await generate({ fetcher, ai: { run: async () => ({ response: dated }) } });
+  assert.equal(status, "synthesis");
+  assert.equal(article.sections[0].paragraphs[0].text,
+    "The eastern deck needs replacing before the harbor footbridge can reopen. The ferry is keeping evening service through the footbridge repairs.");
+});
+
+test("the requested draft needs a paragraph in every section, a sentence in every paragraph and evidence for every sentence", async () => {
+  let schema;
+  await generate({ fetcher, ai: { run: async (_, input) => { schema = input.response_format.json_schema; return { response: draft() }; } } });
+  const section = schema.properties.sections.items.properties;
+  const paragraph = section.paragraphs.items.properties;
+  assert.deepEqual([section.paragraphs.minItems, section.paragraphs.maxItems], [1, 3]);
+  assert.deepEqual([paragraph.sentences.minItems, paragraph.sentences.maxItems], [1, 3]);
+  assert.equal(paragraph.sentences.items.properties.evidence.minItems, 1);
+});
+
+async function timedGeneration(t, delays, options = {}) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse(now) });
+  const thin = draft();
+  thin.sections[0].paragraphs[0].sentences.pop();
+  let requests = 0;
+  const ai = { run: () => {
+    const delay = delays[requests];
+    const response = ++requests === 1 ? thin : draft();
+    return new Promise((resolve) => setTimeout(() => resolve({ response }), delay));
+  } };
+  let settledAt = null;
+  const pending = generate({ fetcher, ai, ...options }).then((result) => { settledAt = elapsed; return result; });
+  let elapsed = 0;
+  for (; elapsed < 60_000 && settledAt === null; elapsed += 1000) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  return { ...(await pending), requests, settledAt };
+}
+
+test("a correction that fits in the time left still runs", async (t) => {
+  const { status, requests } = await timedGeneration(t, [8_000, 9_000]);
+  assert.equal(requests, 2);
+  assert.equal(status, "synthesis");
+});
+
+test("both drafting attempts share one time limit that fits in the Worker's background time", async (t) => {
+  const { status, requests, settledAt } = await timedGeneration(t, [15_000, 15_000]);
+  assert.equal(requests, 2);
+  assert.equal(status, "unavailable");
+  assert.ok(settledAt <= 21_000, "settles by the shared limit, not after a second full attempt: " + settledAt);
+});
+
+test("no correction starts when too little time is left to finish it", async (t) => {
+  const { status, requests } = await timedGeneration(t, [17_000, 1_000]);
+  assert.equal(requests, 1);
+  assert.equal(status, "rejected");
+});
+
+test("a longer time limit lets a scheduled writer finish its correction", async (t) => {
+  const { status, requests } = await timedGeneration(t, [15_000, 15_000], { synthesisBudgetMs: 45_000 });
+  assert.equal(requests, 2);
+  assert.equal(status, "synthesis");
+});
+
+const corrosion = "Harbor engineers closed the footbridge on Tuesday after an inspection found corrosion spreading through the steel supports beneath the eastern deck of the crossing.";
+const crossings = "The ferry operator added three evening crossings while the footbridge stays closed.";
+const tickets = "Commuters can ride the ferry free with a footbridge season ticket until repairs finish.";
+const twoPublishers = async (url) => html("<title>Harbor footbridge closure</title><article>" +
+  (url === bridge.url ? [corrosion] : [crossings, tickets]).map((part) => "<p>" + part + "</p>").join("") + "</article>");
+const cited = (text, sourceId, passage) => ({ text, evidence: [{ sourceId, passage }] });
+const closure = (bridgeSentence, ferrySentence) => ({ sections: [
+  { heading: "The closure", paragraphs: [{ sentences: [bridgeSentence] }] },
+  { heading: "Getting across", paragraphs: [{ sentences: [ferrySentence] }] },
+], events: [] });
+
+test("a passage range or list in one citation reads each passage as its own evidence", async () => {
+  const bridgeSentence = cited("Engineers shut the harbor footbridge after finding corrosion in the steel supports of the eastern deck.", "s1", "p1");
+  const ferryText = "The ferry added three evening crossings, and footbridge season tickets ride free until repairs finish.";
+  for (const passage of ["p1-p2", "p1, p2", "p1 and p2"]) {
+    const response = closure(bridgeSentence, cited(ferryText, "s2", passage));
+    const { article, status } = await generate({ fetcher: twoPublishers, ai: { run: async () => ({ response: structuredClone(response) }) } });
+    assert.equal(status, "synthesis", passage);
+    assert.deepEqual(article.sections.map(({ paragraphs }) => paragraphs[0].sourceIds), [["s1"], ["s2"]]);
+  }
+  const tooWide = closure(bridgeSentence, cited(ferryText, "s2", "p1-p4"));
+  assert.equal((await generate({ fetcher: twoPublishers, ai: { run: async () => ({ response: structuredClone(tooWide) }) } })).status, "rejected");
+});
+
+function copyingWriter(rewrite) {
+  const requests = [];
+  const ai = { run: async (model, options) => {
+    requests.push(options);
+    if (/repeats its cited passage word for word/.test(options.messages[0].content)) return { response: { sentences: [{ text: rewrite }] } };
+    return { response: closure(cited(corrosion, "s1", "p1"), cited("The ferry operator is running three more evening crossings during the closure.", "s2", "p1")) };
+  } };
+  return { ai, requests };
+}
+
+test("a sentence that copies its passage word for word is rewritten and kept", async () => {
+  const rewrite = "An inspection found corrosion in the eastern deck's steel supports, and engineers closed the footbridge on Tuesday.";
+  const { ai, requests } = copyingWriter(rewrite);
+  const { article, status } = await generate({ fetcher: twoPublishers, ai });
+  assert.equal(status, "synthesis");
+  assert.equal(requests.length, 2);
+  assert.equal(article.sections[0].paragraphs[0].text, rewrite);
+  assert.deepEqual(article.sections[0].paragraphs[0].sourceIds, ["s1"]);
+  const asked = JSON.parse(requests[1].messages[1].content);
+  assert.deepEqual(asked, { sentences: [{ text: corrosion, passages: [corrosion] }] });
+});
+
+test("a rewritten sentence must still be supported by its passage", async () => {
+  const { ai, requests } = copyingWriter("Engineers closed the footbridge for 40 days after finding corrosion in the eastern deck's steel supports.");
+  const { article, status } = await generate({ fetcher: twoPublishers, ai });
+  assert.equal(status, "rejected");
+  assert.ok(requests.some((options) => /word for word/.test(options.messages[0].content)));
+  assert.doesNotMatch(JSON.stringify(article.sections), /40 days/);
 });

@@ -89,7 +89,7 @@ test("Right-click opens the same article menu as More, without view names", asyn
 		await page.emulateMedia({ reducedMotion: "reduce" });
 		await page.goto(url);
 		await page.locator("#app-list-sync").click();
-		for (const [view, section, action] of [["all", "All Front Pages", "Hide"], ["queue", "Queue", "Unqueue"], ["collection", "Collection", "Remove"]]) {
+		for (const [view, section, action] of [["all", "Front Pages", "Hide"], ["queue", "Queue", "Unqueue"], ["collection", "Collection", "Remove"]]) {
 			await page.locator(`#app-rail [data-app-view="${view}"]`).click();
 			const row = page.locator("#app-list-body .browse-row").filter({ has: page.getByRole("link", { name: story.title, exact: true }) });
 			const more = row.locator(".browse-more");

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {launchApp, openComposer, STORIES, waitFor} from './harness.mjs';
 
 const STORY = STORIES[0];
 
@@ -69,8 +69,10 @@ async function sample({articleDark, colorScheme, accentColor}) {
     });
     const footer = app.page.locator('#app-discussion-compose');
     assert.equal(await app.page.locator('#panel > header #comment-toggle').count(),0,'the header has no composer toggle');
+    await openComposer(app.page);
+    await footer.locator('.compose-field').waitFor();
     const composer = await footer.evaluate(node=>{
-      const panel=node.parentElement.getBoundingClientRect();
+      const panel=node.closest('#panel').getBoundingClientRect();
       const bar=node.getBoundingClientRect();
       const field=node.querySelector('.compose-field');
       const style=getComputedStyle(field);

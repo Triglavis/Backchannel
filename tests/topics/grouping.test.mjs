@@ -427,3 +427,30 @@ test("a specific question shared by independent explainers retains the technique
   assert.deepEqual(groups.map(({ pageIds }) => [...pageIds].sort().join(" ")).sort(), ["guide tutorial", "other", "version"]);
   assert.match(groups.find(({ pageIds }) => pageIds.includes("guide")).label, /verif.*riemann.*lean 4\.2/i);
 });
+
+const deathPages = (titles) => titles.map((title, i) => page("d" + i, title, { domain: "obit" + i + ".example", postedAt: NOW + i * 3_600_000, vector: [1] }));
+
+test("reports of one death in different words are one story", () => {
+  const jackson = groupPages(deathPages([
+    "Tom Jackson, Broncos star and ESPN ‘Sunday NFL Countdown’ analyst, dead at 75",
+    "Tom Jackson, Broncos star and ESPN legend, dies at 75",
+    "Tom Jackson, Denver Broncos’ All-Pro Linebacker and ESPN Analyst, Dies at 75",
+    "Tom Jackson, former Broncos star and Hall of Fame broadcaster at ESPN, dies at 75",
+    "Tom Jackson, Broncos linebacker and ESPN analyst, dies at 75",
+    "Tom Jackson, ex-ESPN analyst and Denver Broncos great, dead at 75",
+  ]));
+  assert.equal(jackson.length, 1);
+  const caine = groupPages(deathPages([
+    "Michael Caine Dies at 93: Oscar-Winning Actor Appeared in More Than 100 Films",
+    "Michael Caine, icon of British cinema, dies aged 93",
+    "Michael Caine, Oscar-winning British legend, dead at 93",
+    "Michael Caine Is Dead, Legendary Actor Passes Away",
+  ]));
+  assert.equal(caine.length, 1);
+});
+
+test("deaths of different people stay separate stories", () => {
+  assert.equal(groupPages(deathPages(["Haloti Ngata, former Ravens star, dead at 42", "Michael Caine, Oscar-winning British legend, dead at 93"])).length, 2);
+  assert.equal(groupPages(deathPages(["Michael Jordan, team owner, dies at 70", "Michael Caine, actor, dies at 93"])).length, 2);
+  assert.equal(groupPages(deathPages(["Tom Jackson, Broncos legend, dies at 75", "Janet Jackson announces tour dates"])).length, 2);
+});

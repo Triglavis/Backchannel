@@ -563,3 +563,74 @@ test('correcting a stale source count preserves the unread sorting control',{tim
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });
+
+const GRADES_URL='https://topics.backchnnl.app/api/topics/comment-grades';
+
+function gradedThread(){
+  const page='https://graded.example.com/2026/12/post';
+  const story={id:9300,title:'Graded post',url:page,comments:4};
+  const kids=[930001,930002,930003,930004];
+  const texts={
+    930001:'This is absolutely incredible and I am so happy to see it. What a wonderful, wonderful day for everyone who has followed this story from the very start, and for everyone who kept believing it would finally happen one day.',
+    930002:'This is absolutely incredible and I am so happy to see it, truly a wonderful day for everyone involved here.',
+    930003:'The second chart double-counts the March shipments, which is why the year-on-year jump looks twice as large as the filings show.',
+    930004:'+1',
+  };
+  const responses=[
+    {match:(u)=>u==='https://hacker-news.firebaseio.com/v0/item/9300.json',json:{id:9300,type:'story',by:'poster',title:story.title,url:page,score:50,time:NOW-3600,descendants:4,kids}},
+    ...kids.map((id,k)=>({match:(u)=>u===`https://hacker-news.firebaseio.com/v0/item/${id}.json`,json:{id,type:'comment',by:'reader'+k,text:texts[id],time:NOW-600*(k+1),parent:9300,kids:[]}})),
+  ];
+  return {page,story,responses,grades:{version:1,generatedAt:new Date(NOW).toISOString(),threads:[[9300,[930001,930002],[930003,930004]]]}};
+}
+
+test('Best sinks short comments graded as reactions, never long ones, and keeps today\'s rule for the rest', {timeout:30000}, async(t)=>{
+  const {page,story,responses,grades}=gradedThread();
+  const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    responses:[...responses,{match:(u)=>u===GRADES_URL,json:grades}]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(page);
+  const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
+  assert(await waitFor(async()=>await roots.count()===4,15000));
+  assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:930001','hn:930003','hn:930002','hn:930004'],
+    'a long graded reaction stays up, a shorter one sinks, and a +1 graded as an addition still sinks under today\'s rule');
+  assert.deepEqual(app.errors,[]);
+});
+
+test('the comment grades file is fetched once and reused on the next page load', {timeout:40000}, async(t)=>{
+  const {page,story,responses,grades}=gradedThread();
+  let fetched=0;
+  const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    responses:[...responses,{match:(u)=>u===GRADES_URL&&++fetched>0,json:grades}]});
+  t.after(()=>app.browser.close());
+  const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
+  for(let visit=0;visit<2;visit++){
+    await app.page.goto(page);
+    assert(await waitFor(async()=>await roots.count()===4,15000));
+    assert.equal(await roots.first().getAttribute('data-comment-id'),'hn:930001');
+  }
+  assert.equal(fetched,1);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Best lets substantive comments lead over low-content ones near the top', {timeout:30000}, async(t)=>{
+  const page='https://ranked.example.com/2026/12/post';
+  const story={id:9200,title:'Ranked post',url:page,comments:4};
+  const kids=[920001,920002,920003,920004];
+  const texts={
+    920001:'Great post!',
+    920002:'The figures in the second chart double-count the March shipments, which is why the year-on-year jump looks twice as large as the filings show.',
+    920003:'+1',
+    920004:'See the original filing for the full numbers: <a href="https://filings.example.org/q3">filings.example.org/q3</a>',
+  };
+  const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    responses:[
+      {match:(u)=>u==='https://hacker-news.firebaseio.com/v0/item/9200.json',json:{id:9200,type:'story',by:'poster',title:story.title,url:page,score:50,time:NOW-3600,descendants:4,kids}},
+      ...kids.map((id,k)=>({match:(u)=>u===`https://hacker-news.firebaseio.com/v0/item/${id}.json`,json:{id,type:'comment',by:'reader'+k,text:texts[id],time:NOW-600*(k+1),parent:9200,kids:[]}})),
+    ]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(page);
+  const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
+  assert(await waitFor(async()=>await roots.count()===4,15000));
+  assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:920002','hn:920004','hn:920001','hn:920003']);
+  assert.deepEqual(app.errors,[]);
+});
