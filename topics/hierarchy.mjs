@@ -1,6 +1,6 @@
 import { fingerprint } from "./feeds.mjs";
 import { titleTerms } from "./grouping.mjs";
-import { mergeWholeTopics } from "./whole-topics.mjs";
+import { eventPieces, mergeWholeTopics } from "./whole-topics.mjs";
 import { INTEREST_SEEDS_REVISION, INTERESTS } from "./interests.mjs";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -611,18 +611,7 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
     .sort((left, right) => right.score - left.score || (left.story < right.story ? -1 : 1))
     .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
   const units = storylines.flatMap(({ id }) => {
-    const own = members.get(id) || [];
-    const present = new Set(own);
-    const claimed = new Set();
-    const pieces = [];
-    for (const { part, stories: saved } of savedParts.get(id) || []) {
-      if (part === id) continue;
-      const list = saved.filter((story) => present.has(story) && !claimed.has(story));
-      list.forEach((story) => claimed.add(story));
-      if (list.length) pieces.push({ id: part, stories: list });
-    }
-    const rest = own.filter((story) => !claimed.has(story));
-    if (rest.length || !pieces.length) pieces.push({ id, stories: rest.length ? rest : own });
+    const pieces = eventPieces(id, members.get(id) || [], savedParts.get(id) || []);
     return pieces.map((piece) => ({ ...piece, group: id, centroid: centroid(piece.stories.map((story) => rows.get(story).centroid)) }));
   });
   const unitOf = new Map(units.map((unit) => [unit.id, unit]));

@@ -1,4 +1,4 @@
-import { cosine, feedText, topicVerdict, TOPIC_FLOOR } from "./hierarchy.mjs";
+import { centroid, cosine, feedText, topicVerdict, TOPIC_FLOOR, unpackVector } from "./hierarchy.mjs";
 
 export const WHOLE_TOPIC_MODEL = "@cf/openai/gpt-oss-120b";
 export const WHOLE_TOPIC_INSTRUCTION = "You decide whether two news topics belong to one topic: a single developing story a reader would follow as " +
@@ -12,6 +12,7 @@ export const WHOLE_TOPICS_PER_RUN = 200;
 export const WHOLE_TOPIC_PARALLEL = 6;
 export const WHOLE_TOPIC_BUDGET_MS = 60_000;
 export const WHOLE_TOPIC_ATTEMPTS = 3;
+export const SECOND_CHANCES_PER_RUN = 60;
 const WHOLE_TOPIC_TIMEOUT_MS = 30_000;
 const WHOLE_TOPIC_MAX_TOKENS = 800;
 const ROW_BATCH = 40;
@@ -21,6 +22,21 @@ const block = (tag, { name, headlines }) => "<" + tag + ">\nName: " + feedText(n
 
 export function wholeTopicPrompt(left, right) {
   return block("topic_a", left) + "\n" + block("topic_b", right);
+}
+
+export function eventPieces(id, own, saved) {
+  const present = new Set(own);
+  const claimed = new Set();
+  const pieces = [];
+  for (const { part, stories } of saved) {
+    if (part === id) continue;
+    const list = stories.filter((story) => present.has(story) && !claimed.has(story));
+    list.forEach((story) => claimed.add(story));
+    if (list.length) pieces.push({ id: part, stories: list });
+  }
+  const rest = own.filter((story) => !claimed.has(story));
+  if (rest.length || !pieces.length) pieces.push({ id, stories: rest.length ? rest : own });
+  return pieces;
 }
 
 export function spreadHeadlines(lists, limit = WHOLE_TOPIC_HEADLINES) {
@@ -149,4 +165,77 @@ export async function mergeWholeTopics(env, clusters, { units, headlinesOf, name
     clusters: [...merged.values()].map((cluster) => [...new Set(cluster)].sort()).sort((left, right) => (left[0] < right[0] ? -1 : 1)),
     stats,
   };
+}
+
+export async function secondChanceAttachments(env, index, now,
+  { limit = SECOND_CHANCES_PER_RUN, budgetMs = WHOLE_TOPIC_BUDGET_MS, parallel = WHOLE_TOPIC_PARALLEL } = {}) {
+  const stats = { stories: 0, asked: 0, joined: 0, unanswered: 0 };
+  if (!index) return stats;
+  const db = env.TOPICS_DB;
+  const { results: due } = await db.prepare("SELECT a.story_id, a.storyline_id FROM topic_attachments a " +
+    "JOIN topic_story_parents p ON p.story_id = a.story_id JOIN topic_nodes n ON n.id = a.storyline_id " +
+    "WHERE a.verdict = 'no' AND a.topic_verdict IS NULL AND a.topic_attempts < ? AND p.storyline_id IS NULL " +
+    "ORDER BY a.topic_attempts, a.judged_at DESC, a.story_id LIMIT ?").bind(WHOLE_TOPIC_ATTEMPTS, limit).all();
+  stats.stories = due.length;
+  if (!due.length) return stats;
+  const lines = JSON.stringify([...new Set(due.map(({ storyline_id }) => storyline_id))]);
+  const [named, members, parts] = await Promise.all([
+    db.prepare("SELECT n.id, n.name, t.name AS topic FROM topic_nodes n LEFT JOIN topic_nodes t ON t.id = n.parent_id " +
+      "WHERE n.id IN (SELECT value FROM json_each(?))").bind(lines).all(),
+    db.prepare("SELECT story_id, storyline_id, centroid FROM topic_story_parents WHERE storyline_id IN (SELECT value FROM json_each(?))").bind(lines).all(),
+    db.prepare("SELECT event_id, part_id, stories FROM topic_event_parts WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY first_seen, part_id").bind(lines).all(),
+  ]).then((answers) => answers.map(({ results }) => results));
+  const labels = new Map(index.topics.map(({ id, label }) => [id, label]));
+  const vectorOf = new Map(members.map((row) => [row.story_id, unpackVector(row.centroid)]));
+  const nodeOf = new Map(named.map((row) => [row.id, row]));
+  const membersOf = new Map();
+  for (const { story_id, storyline_id } of members) {
+    if (!membersOf.has(storyline_id)) membersOf.set(storyline_id, []);
+    membersOf.get(storyline_id).push(story_id);
+  }
+  const savedOf = new Map();
+  for (const { event_id, part_id, stories } of parts) {
+    if (!savedOf.has(event_id)) savedOf.set(event_id, []);
+    savedOf.get(event_id).push({ part: part_id, stories: JSON.parse(stories) });
+  }
+  const sides = new Map();
+  const side = (line) => {
+    if (sides.has(line)) return sides.get(line);
+    const lists = eventPieces(line, (membersOf.get(line) || []).toSorted(), savedOf.get(line) || [])
+      .sort((left, right) => right.stories.length - left.stories.length || (left.id < right.id ? -1 : 1))
+      .map(({ stories }) => {
+        const center = centroid(stories.map((story) => vectorOf.get(story)));
+        return stories.map((story) => ({ story, score: cosine(vectorOf.get(story), center) }))
+          .sort((left, right) => right.score - left.score || (left.story < right.story ? -1 : 1))
+          .map(({ story }) => labels.get(story)).filter((label) => typeof label === "string");
+      });
+    const node = nodeOf.get(line);
+    const value = { name: node?.topic || node?.name || lists[0]?.[0] || "", headlines: spreadHeadlines(lists) };
+    sides.set(line, value);
+    return value;
+  };
+  const deadline = Date.now() + budgetMs;
+  const writes = [];
+  let next = 0;
+  const work = async () => {
+    while (next < due.length && Date.now() < deadline) {
+      const { story_id, storyline_id } = due[next++];
+      const label = labels.get(story_id);
+      if (typeof label !== "string" || !membersOf.has(storyline_id)) continue;
+      const topic = side(storyline_id);
+      const item = { name: label, headlines: [label] };
+      const verdicts = [await askWholeTopic(env.AI, topic, item), await askWholeTopic(env.AI, item, topic)];
+      stats.asked += 2;
+      const verdict = verdicts.every((each) => each === "same") ? "same" : verdicts.includes("different") ? "different" : null;
+      if (!verdict) stats.unanswered++;
+      if (verdict === "same") stats.joined++;
+      writes.push({ story: story_id, line: storyline_id, verdict });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, parallel) }, work));
+  if (writes.length) {
+    await db.batch(writes.map(({ story, line, verdict }) => db.prepare("UPDATE topic_attachments SET topic_verdict = ?, " +
+      "topic_attempts = topic_attempts + 1 WHERE story_id = ? AND storyline_id = ?").bind(verdict, story, line)));
+  }
+  return stats;
 }

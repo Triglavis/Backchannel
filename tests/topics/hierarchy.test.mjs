@@ -11,8 +11,8 @@ import { ATTACH_ATTEMPTS, ATTACH_BUDGET_MS, ATTACH_FLOOR, ATTACH_JUDGE_PER_RUN, 
 import { FILING_ATTEMPTS, FILING_INSTRUCTION, fileEventInterests, filingPrompt, filingVerdict } from "../../topics/filing.mjs";
 import { INTERESTS } from "../../topics/interests.mjs";
 import { ATTACH_MIN_SHARED, buildPlacement, PLACEMENT_EVENT_POSTS, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
-import worker from "../../topics/worker.mjs";
-import { spreadHeadlines, WHOLE_TOPIC_INSTRUCTION, WHOLE_TOPIC_MODEL, wholeTopicPrompt } from "../../topics/whole-topics.mjs";
+import worker, { publishPlacement } from "../../topics/worker.mjs";
+import { secondChanceAttachments, spreadHeadlines, WHOLE_TOPIC_ATTEMPTS, WHOLE_TOPIC_INSTRUCTION, WHOLE_TOPIC_MODEL, wholeTopicPrompt } from "../../topics/whole-topics.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
 const NOW = Date.parse("2026-12-01T00:17:00.000Z");
@@ -1612,4 +1612,52 @@ test("whole-topic verdicts are kept while both topics hold the same parts, asked
   assert.deepEqual((await wholeJudgments(db)).map(({ attempts }) => attempts), [1, 1]);
   await updateHierarchy(env, publish([...hearing, ...response]), NOW + 3);
   assert.deepEqual(await wholeJudgments(db), []);
+});
+
+async function secondChance(db) {
+  return (await db.prepare("SELECT story_id, verdict, topic_verdict, topic_attempts FROM topic_attachments ORDER BY story_id").all()).results;
+}
+
+async function placedParent(db, index, story) {
+  await publishPlacement(db, index, NOW);
+  const placement = JSON.parse((await db.prepare("SELECT body FROM topic_placement WHERE id = 1").first()).body);
+  const entry = placement.stories.find(([id]) => id === story.id);
+  return entry && entry[2] >= 0 ? placement.nodes[entry[2]][0] : null;
+}
+
+test("a story the event judge refused is asked about against its event's whole topic, and is placed in it when that is same in both orders", async (t) => {
+  const { db, ai, env, index, line } = await eventWith(t, [REACTION], ["no", "same", "same"]);
+  await db.prepare("UPDATE topic_nodes SET name = ? WHERE id = ?").bind("Valve cancels Steam Next Fest", line).run();
+  await attachStories(env, index, NOW);
+  assert.equal(await placedParent(db, index, REACTION), null);
+  const result = await secondChanceAttachments(env, index, NOW);
+  assert.deepEqual([result.stories, result.asked, result.joined], [1, 2, 1]);
+  const whole = ai.asked.slice(1);
+  assert.deepEqual(whole.map(({ messages }) => messages[0].content), [WHOLE_TOPIC_INSTRUCTION, WHOLE_TOPIC_INSTRUCTION]);
+  const event = { name: "Valve cancels Steam Next Fest", headlines: EVENT.map(({ label }) => label) };
+  const item = { name: REACTION.label, headlines: [REACTION.label] };
+  assert.deepEqual(whole.map(({ messages }) => messages[1].content).sort(), [wholeTopicPrompt(event, item), wholeTopicPrompt(item, event)].sort());
+  assert.deepEqual(await secondChance(db), [{ story_id: REACTION.id, verdict: "no", topic_verdict: "same", topic_attempts: 1 }]);
+  assert.equal(await placedParent(db, index, REACTION), line);
+  assert.equal((await secondChanceAttachments(env, index, NOW + 1)).stories, 0);
+  assert.equal(ai.asked.length, 3);
+});
+
+test("a second chance that is same in only one order leaves the story out", async (t) => {
+  const { db, env, index, line } = await eventWith(t, [REACTION], ["no", "same", "different"]);
+  await db.prepare("UPDATE topic_nodes SET name = ? WHERE id = ?").bind("Valve cancels Steam Next Fest", line).run();
+  await attachStories(env, index, NOW);
+  assert.equal((await secondChanceAttachments(env, index, NOW)).joined, 0);
+  assert.equal((await secondChance(db))[0].topic_verdict, "different");
+  assert.equal(await placedParent(db, index, REACTION), null);
+});
+
+test("an unreadable second chance is asked again until its attempts run out", async (t) => {
+  const { db, env, index } = await eventWith(t, [REACTION], ["no"]);
+  await attachStories(env, index, NOW);
+  for (let attempt = 1; attempt <= WHOLE_TOPIC_ATTEMPTS; attempt++) {
+    assert.equal((await secondChanceAttachments(env, index, NOW + attempt)).unanswered, 1);
+    assert.deepEqual((await secondChance(db))[0], { story_id: REACTION.id, verdict: "no", topic_verdict: null, topic_attempts: attempt });
+  }
+  assert.equal((await secondChanceAttachments(env, index, NOW + 9)).stories, 0);
 });

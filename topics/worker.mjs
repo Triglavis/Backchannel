@@ -12,6 +12,7 @@ import { attachStories } from "./attach.mjs";
 import { buildCommentGrades, gradeComments, publishCommentGrades } from "./comments.mjs";
 import { fileEventInterests } from "./filing.mjs";
 import { judgeOccurrences, occurrenceGroups } from "./occurrences.mjs";
+import { secondChanceAttachments } from "./whole-topics.mjs";
 import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
@@ -326,6 +327,12 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic attachments unavailable", error.message);
     }
+    let secondChances = null;
+    try {
+      secondChances = await secondChanceAttachments(env, published, now);
+    } catch (error) {
+      console.warn("Topic second chances unavailable", error.message);
+    }
     let filings = null;
     try {
       filings = await fileEventInterests(env, published, now);
@@ -369,14 +376,14 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, filings, comments, occurrences, articles }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, secondChances, filings, comments, occurrences, articles }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();
   }
 }
 
-async function publishPlacement(db, index, now) {
+export async function publishPlacement(db, index, now) {
   if (!index) return;
   const keys = index.pages.map(({ key }) => key);
   const ids = await Promise.all(keys.map(fingerprint));
@@ -389,7 +396,7 @@ async function publishPlacement(db, index, now) {
   const [nodes, parents, attachments, filings, redirects] = await Promise.all([
     db.prepare("SELECT id, level, parent_id, interest, name FROM topic_nodes").all(),
     db.prepare("SELECT story_id, storyline_id, interest FROM topic_story_parents").all(),
-    db.prepare("SELECT story_id, storyline_id, judged_at FROM topic_attachments WHERE verdict = 'yes'").all(),
+    db.prepare("SELECT story_id, storyline_id, judged_at FROM topic_attachments WHERE verdict = 'yes' OR topic_verdict = 'same'").all(),
     db.prepare("SELECT node_id, name, interest FROM topic_node_interests WHERE interest IS NOT NULL").all(),
     db.prepare("SELECT from_id, to_id FROM topic_node_redirects UNION ALL SELECT part_id, event_id FROM topic_event_parts WHERE part_id <> event_id").all(),
   ]);
