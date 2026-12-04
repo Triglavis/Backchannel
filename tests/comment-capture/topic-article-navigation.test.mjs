@@ -1981,21 +1981,24 @@ test("By topic regroups the whole front page when the placement file arrives aft
 		post: { id: 9400 + i, url: story.url, name: story.title, published: new Date(story.time * 1000).toISOString() },
 		community: { name: "technology" }, counts: { score: 20, comments: story.descendants },
 	}));
+	const placement = placementFixture({
+		nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
+			["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
+		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+	});
+	let delivered = false;
 	const app = await openReader({ catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), sources: { hn: true, lemmy: true }, refreshMinutes: 5,
 		local: reports.filter(({ topic }) => topic === 0), responses: [
 			{ match: (url) => url.startsWith("https://lemmy.world/api/v3/post/list"), delay: 300, json: { posts } },
-			placementRoute({
-				nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
-					["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
-				stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
-				pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
-			}, { delay: 1500 }),
+			{ match: (url) => url === placementURL, delay: 1500, get json() { delivered = true; return placement; } },
 		] });
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.goto(base);
 	await card(page, 1).waitFor();
-	assert(!placementTraffic(app).length || await card(page, 0).count(), "both events show before the placement file arrives");
+	const harbor = await card(page, 0).count();
+	if (!delivered) assert.equal(harbor, 1, "both events show before the placement file arrives");
 	await page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]').waitFor({ timeout: 5000 });
 	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the later feed's event joins the topic card");
 	assert.deepEqual(app.errors, []);
