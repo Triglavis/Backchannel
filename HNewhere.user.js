@@ -51931,7 +51931,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const cards = new Map();
 		const result = [];
 		for (const group of groups) {
-			const nodes = new Set(group.rows.map((row) => placed.get(row)?.node));
+			const nodes = new Set(group.rows.map((row) => placed.get(row)?.node).filter((node) => group.kind !== "story" || node !== undefined));
 			const node = nodes.size === 1 ? [...nodes][0] : undefined;
 			if (group.curated || group.filterOnly || node === undefined || spans.get(node).size < 2) {
 				result.push(group);

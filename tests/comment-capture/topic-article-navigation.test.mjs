@@ -2001,6 +2001,25 @@ test("By topic regroups the whole front page when the placement file arrives aft
 	assert.deepEqual(app.errors, []);
 });
 
+test("By topic folds a story into its topic's card when one copy of its links is missing from the placement file", async (t) => {
+	const saga = { id: "theme:harbor-and-dome", name: "Harbor bridge and observatory openings" };
+	const copy = { ...reports[0], id: 89201, title: "Harbor bridge reopens to traffic, city says", url: "https://short.example/bridge", time: now - 9 };
+	const app = await openReader({ catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), local: [...reports, copy], more: [copy], responses: [placementRoute({
+		nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
+			["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
+		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
+		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+	})] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	const sagaCard = page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]');
+	await sagaCard.waitFor();
+	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the story with an unplaced copy joins the topic card");
+	assert.match(await sagaCard.textContent(), /in 5 links/);
+	assert.deepEqual(app.errors, []);
+});
+
 test("By topic keeps separate cards for stories whose events have no shared topic", async (t) => {
 	const open = topics.map((topic) => ({ ...topic, curated: false }));
 	const app = await openReader({ catalogTopics: open, responses: [placementRoute({
