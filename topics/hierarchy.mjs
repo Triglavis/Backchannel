@@ -1,5 +1,6 @@
 import { fingerprint } from "./feeds.mjs";
 import { titleTerms } from "./grouping.mjs";
+import { mergeWholeTopics } from "./whole-topics.mjs";
 import { INTEREST_SEEDS_REVISION, INTERESTS } from "./interests.mjs";
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
@@ -493,7 +494,7 @@ export function topicRedirectStatements(db, redirects, now) {
   ];
 }
 
-export async function updateHierarchy(env, index, now, naming = {}, judging = {}, eventNaming = {}) {
+export async function updateHierarchy(env, index, now, naming = {}, judging = {}, eventNaming = {}, wholeJudging = {}) {
   const db = env.TOPICS_DB;
   const stats = { assigned: 0, created: 0, retired: 0, backlog: 0 };
   if (!index) return stats;
@@ -633,8 +634,15 @@ export async function updateHierarchy(env, index, now, naming = {}, judging = {}
   stats.topicJudge = judged.stats;
   const size = (id) => (members.get(id) || []).length;
   const largest = (cluster) => cluster.toSorted((left, right) => size(right) - size(left) || (left < right ? -1 : 1))[0];
-  const grouped = topicClusters(units.map(({ id, group, centroid: center }) => ({ id, group, vector: center })), judged.sameStory)
-    .filter((cluster) => cluster.length > 1 || nodes.get(cluster[0]).parent);
+  const whole = await mergeWholeTopics(env, topicClusters(units.map(({ id, group, centroid: center }) => ({ id, group, vector: center })), judged.sameStory), {
+    units, headlinesOf: unitHeadlines, sizeOf: size,
+    nameOf: (cluster) => {
+      const lead = largest(cluster);
+      return nodes.get(nodes.get(lead).parent)?.name || nodes.get(lead).name || rankedHeadlines(lead)[0] || "";
+    },
+  }, now, wholeJudging);
+  stats.wholeTopics = whole.stats;
+  const grouped = whole.clusters.filter((cluster) => cluster.length > 1 || nodes.get(cluster[0]).parent);
   const taken = new Set();
   const carriedIds = grouped.map((cluster) => {
     const parent = nodes.get(largest(cluster)).parent;

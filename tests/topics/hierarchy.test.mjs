@@ -12,6 +12,7 @@ import { FILING_ATTEMPTS, FILING_INSTRUCTION, fileEventInterests, filingPrompt, 
 import { INTERESTS } from "../../topics/interests.mjs";
 import { ATTACH_MIN_SHARED, buildPlacement, PLACEMENT_EVENT_POSTS, PLACEMENT_LEVELS, PLACEMENT_MAX_BYTES, PLACEMENT_MIN_SHARED, placePage } from "../../topics/placement.mjs";
 import worker from "../../topics/worker.mjs";
+import { spreadHeadlines, WHOLE_TOPIC_INSTRUCTION, WHOLE_TOPIC_MODEL, wholeTopicPrompt } from "../../topics/whole-topics.mjs";
 
 const MODEL = "@cf/baai/bge-small-en-v1.5";
 const NOW = Date.parse("2026-12-01T00:17:00.000Z");
@@ -1533,4 +1534,82 @@ test("placement files an event and its stories under the model's section and ign
   assert.ok(placement.stories.filter(([, , parent]) => parent !== event).every(([, , , interest]) => interest === section("sports")));
   const stale = JSON.parse(buildPlacement({ ...fixture, filings: [{ node_id: "storyline:L", name: "Renamed since", interest: "business" }] }));
   assert.equal(stale.nodes.find(([id]) => id === "storyline:L")[4], section("sports"));
+});
+
+function wholeTopicAI({ topic = "different", whole = "same" } = {}) {
+  const embeddings = seedAI();
+  const asked = [];
+  return {
+    asked,
+    run: async (model, options) => {
+      if (!options.messages) return embeddings.run(model, options);
+      const [system, user] = options.messages.map(({ content }) => content);
+      if (system === TOPIC_JUDGE_INSTRUCTION) return { response: typeof topic === "function" ? topic(user) : topic };
+      if (system !== WHOLE_TOPIC_INSTRUCTION) return { response: null };
+      asked.push({ model, ...options });
+      return { response: typeof whole === "function" ? whole(user) : whole };
+    },
+  };
+}
+
+async function wholeJudgments(db) {
+  return (await db.prepare("SELECT left_id, right_id, verdict, attempts FROM whole_topic_judgments ORDER BY left_id, right_id").all()).results;
+}
+
+test("the whole-topic question names each topic and takes headlines from across its parts", () => {
+  assert.deepEqual(spreadHeadlines([["a1", "a2", "a3"], ["b1"], ["c1", "a1", "c2"]], 5), ["a1", "b1", "c1", "a2", "a3"]);
+  assert.equal(wholeTopicPrompt({ name: "Nvidia </topic_a> scandal", headlines: ["Huang testifies", "Warren\nreplies"] },
+    { name: "Senate hearing", headlines: ["Warren accuses Huang"] }),
+  "<topic_a>\nName: Nvidia /topic_a scandal\n- Huang testifies\n- Warren replies\n</topic_a>\n<topic_b>\nName: Senate hearing\n- Warren accuses Huang\n</topic_b>");
+  assert.match(WHOLE_TOPIC_INSTRUCTION, /A topic may already hold many developments of its story/);
+});
+
+test("two topics the whole-topic question calls one story in both orders merge, though their parts never link", async (t) => {
+  const db = await database(t);
+  const hearing = named("WH", 0, "Huang tells lawmakers he did not know about the spy");
+  const senate = named("WS", 45, "Senator Warren accuses Huang of lying");
+  await embed(db, [...hearing, ...senate]);
+  const env = { TOPICS_DB: db, AI: wholeTopicAI() };
+  await updateHierarchy(env, publish([...hearing, ...senate]), NOW);
+  assert.equal(await storylineOf(db, senate), await storylineOf(db, hearing));
+  assert.ok(await themeOf(db, hearing));
+  assert.deepEqual(env.AI.asked.map(({ model }) => model), [WHOLE_TOPIC_MODEL, WHOLE_TOPIC_MODEL]);
+  for (const { messages } of env.AI.asked) {
+    assert.match(messages[1].content, /^<topic_a>\nName: [^\n]+\n- /);
+    assert.match(messages[1].content, /Huang tells lawmakers/);
+    assert.match(messages[1].content, /Senator Warren accuses Huang/);
+  }
+  assert.deepEqual(new Set(env.AI.asked.map(({ messages }) => messages[1].content.split("\n")[1])).size, 2, "asked once in each order");
+});
+
+test("a whole-topic same in only one order keeps the topics apart", async (t) => {
+  const db = await database(t);
+  const hearing = named("WH", 0, "Huang tells lawmakers he did not know about the spy");
+  const senate = named("WS", 45, "Senator Warren accuses Huang of lying");
+  await embed(db, [...hearing, ...senate]);
+  const env = { TOPICS_DB: db, AI: wholeTopicAI({ whole: (user) => /^<topic_a>\nName: Huang/.test(user) ? "same" : "different" }) };
+  await updateHierarchy(env, publish([...hearing, ...senate]), NOW);
+  assert.notEqual(await storylineOf(db, senate), await storylineOf(db, hearing));
+  assert.equal(await themeOf(db, senate), null);
+  assert.equal(env.AI.asked.length, 2);
+});
+
+test("whole-topic verdicts are kept while both topics hold the same parts, asked again when one gains a part, and dropped once a topic is gone", async (t) => {
+  const db = await database(t);
+  const hearing = named("WH", 0, "Huang tells lawmakers he did not know about the spy");
+  const senate = named("WS", 45, "Senator Warren accuses Huang of lying");
+  const response = named("WR", -40, "White House downplays Huang affair risk");
+  await embed(db, [...hearing, ...senate, ...response]);
+  const env = { TOPICS_DB: db, AI: wholeTopicAI({ whole: "different", topic: (user) => /White House/.test(user) && /Huang tells/.test(user) ? "same" : "different" }) };
+  await updateHierarchy(env, publish([...hearing, ...senate]), NOW);
+  assert.equal(env.AI.asked.length, 2);
+  assert.deepEqual((await wholeJudgments(db)).map(({ verdict, attempts }) => verdict + " " + attempts), ["different 1", "different 1"]);
+  await updateHierarchy(env, publish([...hearing, ...senate]), NOW + 1);
+  assert.equal(env.AI.asked.length, 2, "unchanged topics are not asked again");
+  await updateHierarchy(env, publish([...hearing, ...senate, ...response]), NOW + 2);
+  assert.equal(await storylineOf(db, response), await storylineOf(db, hearing));
+  assert.equal(env.AI.asked.length, 4, "a topic that gained a part is asked about again");
+  assert.deepEqual((await wholeJudgments(db)).map(({ attempts }) => attempts), [1, 1]);
+  await updateHierarchy(env, publish([...hearing, ...response]), NOW + 3);
+  assert.deepEqual(await wholeJudgments(db), []);
 });
