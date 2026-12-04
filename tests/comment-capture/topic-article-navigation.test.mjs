@@ -43,7 +43,7 @@ function responseFor(i, more = []) {
 }
 
 async function openReader({ phone, phoneWidth = 320, hidden, more = [], responses = [], local = reports, catalogTopics = topics, byTopic = true,
-	redirects, sourceEnabled = true, sources = { hn: sourceEnabled }, refreshMinutes = 0, seen = {} } = {}) {
+	redirects, sourceEnabled = true, sources = { hn: sourceEnabled }, refreshMinutes = 0, seen = {}, indexRoute = {} } = {}) {
 	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
 	for (const story of local.filter(({ topic }) => topic >= topics.length)) {
 		pages.push({ key: story.url.slice(8), topicIds: [catalogTopics[story.topic].id] });
@@ -66,7 +66,7 @@ async function openReader({ phone, phoneWidth = 320, hidden, more = [], response
 			...(hidden && { "HNewhere:hidden_stories": [{ key: hidden.url.slice(8), url: hidden.url, title: hidden.title }] }),
 		},
 		responses: [
-			{ match: (url) => url === api, json: fixture }, ...responses,
+			Object.assign(indexRoute, { match: (url) => url === api, json: fixture }), ...responses,
 			...topics.map((topic, i) => ({ match: (url) => url === articleURL(topic), json: responseFor(i, i === 0 ? more : []) })),
 		],
 	});
@@ -391,6 +391,47 @@ test("the placement file is kept with its ETag and revalidated after three hours
 	const requests = placementTraffic(app);
 	assert.equal(requests.length, 2);
 	assert.equal(requests[1].headers["If-None-Match"], 'W/"placement-v1-1"');
+	assert.deepEqual(app.errors, []);
+});
+
+test("the topics index and placement file are kept until the time the Worker names for the next ones, then revalidated", async (t) => {
+	const next = () => "\r\nx-topics-next-update: " + new Date(Date.now() + 60 * 60 * 1000).toISOString();
+	const placement = { match: (url) => url === placementURL, json: placementFixture(), get headers() { return 'content-type: application/json\r\netag: W/"placement-v1-1"' + next(); } };
+	const index = { get headers() { return 'content-type: application/json\r\netag: W/"topics-v1-1"' + next(); } };
+	const app = await openReader({ indexRoute: index,
+		responses: [placement, { match: (url) => url === api + "/article?id=" + encodeURIComponent(harborWeek.id), json: eventArticle() }],
+	});
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const indexTraffic = () => app.requests.filter(({ url }) => url === api);
+	const openEvent = async () => {
+		await page.goto(base + "?topic=" + encodeURIComponent(harborWeek.id));
+		await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	};
+	await openEvent();
+	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [1, 1]);
+	await openEvent();
+	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [1, 1], "fresh stored copies are used without a request");
+	await page.evaluate((shift) => Promise.all([["backchannel-topic-index", "index"], ["backchannel-topic-placement", "placement"]].map(([name, storeName]) =>
+		new Promise((resolve, reject) => {
+			const open = indexedDB.open(name);
+			open.onerror = () => reject(open.error);
+			open.onsuccess = () => {
+				const transaction = open.result.transaction(storeName, "readwrite");
+				const store = transaction.objectStore(storeName);
+				const read = store.get("current");
+				read.onsuccess = () => store.put({ ...read.result, fetchedAt: read.result.fetchedAt - shift, ...(read.result.until ? { until: read.result.until - shift } : {}) }, "current");
+				transaction.oncomplete = () => { open.result.close(); resolve(); };
+				transaction.onerror = () => reject(transaction.error);
+			};
+		}))), 70 * 60 * 1000);
+	for (const route of [index, placement]) Object.assign(route, { status: 304, text: "", json: undefined });
+	await openEvent();
+	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [2, 2], "copies past the named time are revalidated, though fetched under three hours ago");
+	assert.equal(indexTraffic()[1].headers["If-None-Match"], 'W/"topics-v1-1"');
+	assert.equal(placementTraffic(app)[1].headers["If-None-Match"], 'W/"placement-v1-1"');
+	await openEvent();
+	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [2, 2], "an unchanged answer carries the next time forward");
 	assert.deepEqual(app.errors, []);
 });
 

@@ -50679,6 +50679,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	const SHARED_TOPIC_FALLBACK_URL = "https://backchannel-topics.triglavis-llc.workers.dev/api/topics";
 	const SHARED_TOPIC_CACHE_REVISION = 13;
 	const SHARED_TOPIC_CACHE_MS = 3 * 60 * 60 * 1000;
+	const SHARED_TOPIC_NEXT_HEADER = "x-topics-next-update";
 	const SHARED_TOPIC_MAX_LINKS = 4000;
 	const TOPIC_INDEX_DB = "backchannel-topic-index";
 	const TOPIC_INDEX_STORE = "index";
@@ -50973,9 +50974,20 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		try { data = JSON.parse(record.text); } catch {}
 		const index = parseSharedTopicIndex(data);
 		return index && {
-			index, revision: record.revision, fetchedAt: Number(record.fetchedAt),
+			index, revision: record.revision, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
 			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
 		};
+	}
+
+	function sharedTopicUntil(next, fetchedAt) {
+		const at = typeof next === "string" ? Date.parse(next) : Number(next);
+		return Number.isFinite(at) && at > fetchedAt && at <= fetchedAt + 2 * SHARED_TOPIC_CACHE_MS
+			? Math.max(at, fetchedAt + 60_000) : fetchedAt + SHARED_TOPIC_CACHE_MS;
+	}
+
+	function sharedTopicFresh(saved) {
+		const now = Date.now();
+		return now >= saved.fetchedAt && now < saved.until;
 	}
 
 	function loadSharedTopicIndex() {
@@ -50984,9 +50996,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const saved = await storedSharedTopicIndex();
 			const stored = saved?.index || null;
 			const current = saved?.revision === SHARED_TOPIC_CACHE_REVISION;
-			const age = Date.now() - saved?.fetchedAt;
-			if (stored && current && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
-				sharedTopicCache = { index: stored, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+			if (stored && current && sharedTopicFresh(saved)) {
+				sharedTopicCache = { index: stored, until: saved.until };
 				return stored;
 			}
 
@@ -51001,8 +51012,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
 			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
 				const fetchedAt = Date.now();
-				sharedTopicCache = { index: stored, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepSharedTopicIndex({ revision: saved.revision, fetchedAt, etag, text: saved.text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				sharedTopicCache = { index: stored, until };
+				keepSharedTopicIndex({ revision: saved.revision, fetchedAt, until, etag, text: saved.text });
 				return stored;
 			}
 			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
@@ -51013,8 +51025,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const index = parseSharedTopicIndex(data);
 			if (index && (!fallback || index.generatedAt >= fallback.generatedAt)) {
 				const fetchedAt = Date.now();
-				sharedTopicCache = { index, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepSharedTopicIndex({ revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, etag: validETag(validator) ? validator : "", text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				sharedTopicCache = { index, until };
+				keepSharedTopicIndex({ revision: SHARED_TOPIC_CACHE_REVISION, fetchedAt, until, etag: validETag(validator) ? validator : "", text });
 			} else {
 				sharedTopicCache = { index: fallback, until: Date.now() + 60_000 };
 			}
@@ -51130,7 +51143,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		try { data = JSON.parse(record.text); } catch {}
 		const placement = parseTopicPlacement(data);
 		return placement && {
-			placement, revision: record.revision, fetchedAt: Number(record.fetchedAt),
+			placement, revision: record.revision, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
 			etag: typeof record.etag === "string" ? record.etag : "", text: record.text,
 		};
 	}
@@ -51140,9 +51153,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return topicPlacementRequest ??= (async () => {
 			const saved = await storedTopicPlacement();
 			const stored = saved?.revision === TOPIC_PLACEMENT_REVISION ? saved.placement : null;
-			const age = Date.now() - saved?.fetchedAt;
-			if (stored && age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
-				topicPlacementCache = { placement: stored, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+			if (stored && sharedTopicFresh(saved)) {
+				topicPlacementCache = { placement: stored, until: saved.until };
 				return stored;
 			}
 
@@ -51157,8 +51169,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const validator = parseResponseHeaders(response?.responseHeaders).get("etag");
 			if (etag && response?.status === 304 && (validator === undefined || validator.replace(/^W\//, "") === etag.replace(/^W\//, ""))) {
 				const fetchedAt = Date.now();
-				topicPlacementCache = { placement: stored, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepTopicPlacement({ revision: saved.revision, fetchedAt, etag, text: saved.text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				topicPlacementCache = { placement: stored, until };
+				keepTopicPlacement({ revision: saved.revision, fetchedAt, until, etag, text: saved.text });
 				return stored;
 			}
 			const text = response?.status === 200 && response.responseText?.length <= 2_000_000 ? response.responseText : "";
@@ -51169,8 +51182,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const placement = parseTopicPlacement(data);
 			if (placement && (!fallback || placement.generatedAt >= fallback.generatedAt)) {
 				const fetchedAt = Date.now();
-				topicPlacementCache = { placement, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				keepTopicPlacement({ revision: TOPIC_PLACEMENT_REVISION, fetchedAt, etag: validETag(validator) ? validator : "", text });
+				const until = sharedTopicUntil(parseResponseHeaders(response.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
+				topicPlacementCache = { placement, until };
+				keepTopicPlacement({ revision: TOPIC_PLACEMENT_REVISION, fetchedAt, until, etag: validETag(validator) ? validator : "", text });
 			} else {
 				topicPlacementCache = { placement: fallback, until: Date.now() + 60_000 };
 			}
@@ -51203,7 +51217,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		let data;
 		try { data = JSON.parse(record.text); } catch {}
 		const grades = parseCommentGrades(data);
-		return grades && { grades, fetchedAt: Number(record.fetchedAt), etag: validETag(record.etag) ? record.etag : "", text: record.text };
+		return grades && { grades, fetchedAt: Number(record.fetchedAt), until: sharedTopicUntil(record.until, Number(record.fetchedAt)),
+			etag: validETag(record.etag) ? record.etag : "", text: record.text };
 	}
 
 	function fetchCommentGrades(saved) {
@@ -51216,9 +51231,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const primary = await requestGrades(COMMENT_GRADES_URL);
 			const response = primary?.status ? primary : await requestGrades(SHARED_TOPIC_FALLBACK_URL + "/comment-grades");
 			const fetchedAt = Date.now();
+			const until = sharedTopicUntil(parseResponseHeaders(response?.responseHeaders).get(SHARED_TOPIC_NEXT_HEADER), fetchedAt);
 			if (saved && etag && response?.status === 304) {
-				commentGradesCache = { grades: saved.grades, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				await save(COMMENT_GRADES_KEY, { fetchedAt, etag, text: saved.text });
+				commentGradesCache = { grades: saved.grades, until };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, until, etag, text: saved.text });
 				return saved.grades;
 			}
 			const text = response?.status === 200 && response.responseText?.length <= 1_000_000 ? response.responseText : "";
@@ -51229,8 +51245,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const grades = parseCommentGrades(data);
 			if (grades && (!saved || grades.generatedAt >= saved.grades.generatedAt)) {
 				const validator = parseResponseHeaders(response.responseHeaders).get("etag");
-				commentGradesCache = { grades, until: fetchedAt + SHARED_TOPIC_CACHE_MS };
-				await save(COMMENT_GRADES_KEY, { fetchedAt, etag: validETag(validator) ? validator : "", text });
+				commentGradesCache = { grades, until };
+				await save(COMMENT_GRADES_KEY, { fetchedAt, until, etag: validETag(validator) ? validator : "", text });
 				return grades;
 			}
 			commentGradesCache = { grades: saved?.grades || null, until: fetchedAt + 60_000 };
@@ -51242,9 +51258,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (commentGradesCache?.until > Date.now()) return commentGradesCache.grades;
 		const saved = await storedCommentGrades();
 		if (saved) {
-			const age = Date.now() - saved.fetchedAt;
-			if (age >= 0 && age < SHARED_TOPIC_CACHE_MS) {
-				commentGradesCache = { grades: saved.grades, until: saved.fetchedAt + SHARED_TOPIC_CACHE_MS };
+			if (sharedTopicFresh(saved)) {
+				commentGradesCache = { grades: saved.grades, until: saved.until };
 				return saved.grades;
 			}
 			fetchCommentGrades(saved).catch(console.error);
