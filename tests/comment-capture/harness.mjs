@@ -391,6 +391,7 @@ export async function launchApp({
 
 		if (canned) {
 			if (canned.delay) await new Promise((resolve) => setTimeout(resolve, canned.delay));
+			if (canned.gate) await canned.gate;
 
 			return { status: canned.status ?? 200, finalUrl: options.url, responseHeaders: canned.headers || "content-type: application/json", text: canned.text ?? JSON.stringify(canned.json ?? {}) };
 		}

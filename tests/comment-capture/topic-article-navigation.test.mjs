@@ -1987,18 +1987,20 @@ test("By topic regroups the whole front page when the placement file arrives aft
 		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
 		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
 	});
-	let delivered = false;
+	let release;
+	const gate = new Promise((resolve) => { release = resolve; });
 	const app = await openReader({ catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), sources: { hn: true, lemmy: true }, refreshMinutes: 5,
 		local: reports.filter(({ topic }) => topic === 0), responses: [
 			{ match: (url) => url.startsWith("https://lemmy.world/api/v3/post/list"), delay: 300, json: { posts } },
-			{ match: (url) => url === placementURL, delay: 1500, get json() { delivered = true; return placement; } },
+			{ match: (url) => url === placementURL, gate, json: placement },
 		] });
-	t.after(() => app.browser.close());
+	t.after(() => { release(); return app.browser.close(); });
 	const { page } = app;
 	await page.goto(base);
+	await card(page, 0).waitFor();
 	await card(page, 1).waitFor();
-	const harbor = await card(page, 0).count();
-	if (!delivered) assert.equal(harbor, 1, "both events show before the placement file arrives");
+	assert.equal(placementTraffic(app).length, 1, "the placement file is asked for and held back while both events show");
+	release();
 	await page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]').waitFor({ timeout: 5000 });
 	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the later feed's event joins the topic card");
 	assert.deepEqual(app.errors, []);
