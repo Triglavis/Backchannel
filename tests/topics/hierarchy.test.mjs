@@ -1391,6 +1391,7 @@ test("the placement endpoint revalidates", async (t) => {
   assert.equal(placement.stories.length, 1);
   const revalidated = await request("/api/topics/placement", { headers: { "If-None-Match": etag } });
   assert.equal(revalidated.status, 304);
+  for (const each of [response, revalidated]) assert.ok(Date.parse(each.headers.get("X-Topics-Next-Update")) > Date.now());
   const head = await request("/api/topics/placement", { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");

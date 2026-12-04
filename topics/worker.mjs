@@ -416,13 +416,45 @@ function authorized(request, token) {
   return difference === 0;
 }
 
-function servePublished(request, body, validator, empty) {
+export const REFRESH_CRON = "17 */3 * * *";
+const REFRESH_MINUTE = 17;
+const REFRESH_EVERY_MS = 3 * 3_600_000;
+export const NEXT_UPDATE_HEADER = "X-Topics-Next-Update";
+export const NEXT_UPDATE_MARGIN_MS = 15 * 60_000;
+export const OVERDUE_RETRY_MS = 10 * 60_000;
+export const OVERDUE_LIMIT_MS = 45 * 60_000;
+
+export function nextScheduledRefresh(after) {
+  const day = new Date(after);
+  let at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, REFRESH_MINUTE);
+  while (at <= after) at += REFRESH_EVERY_MS;
+  return at;
+}
+
+export function nextUpdateAt(generatedAt, now) {
+  const expected = nextScheduledRefresh(generatedAt) + NEXT_UPDATE_MARGIN_MS;
+  if (now < expected) return expected;
+  if (now < expected + OVERDUE_LIMIT_MS) return now + OVERDUE_RETRY_MS;
+  return nextScheduledRefresh(now - NEXT_UPDATE_MARGIN_MS) + NEXT_UPDATE_MARGIN_MS;
+}
+
+function readPublished(request, db, table, prefix) {
+  const validators = (request.headers.get("If-None-Match") || "").split(",").map((value) => value.trim().replace(/^W\//, "")).filter(Boolean);
+  const skip = request.method === "HEAD" || validators.includes("*") ? 1 : 0;
+  return db.prepare("SELECT generated_at, CASE WHEN ? OR (? || generated_at || '\"') IN (SELECT value FROM json_each(?)) THEN NULL ELSE body END AS body " +
+    "FROM " + table + " WHERE id = 1").bind(skip, '"' + prefix, JSON.stringify(validators)).first();
+}
+
+function servePublished(request, body, validator, empty, generatedAt) {
+  const now = Date.now();
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Expose-Headers": "ETag",
+    "Access-Control-Expose-Headers": "ETag, " + NEXT_UPDATE_HEADER,
     "Cache-Control": "no-store",
+    [NEXT_UPDATE_HEADER]: new Date(Number.isFinite(generatedAt) ? nextUpdateAt(generatedAt, now)
+      : nextScheduledRefresh(now - NEXT_UPDATE_MARGIN_MS) + NEXT_UPDATE_MARGIN_MS).toISOString(),
   };
   if (validator) {
     headers["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600";
@@ -435,20 +467,20 @@ function servePublished(request, body, validator, empty) {
 }
 
 async function serveIndex(request, db) {
-  const current = await db.prepare("SELECT generated_at, body FROM topics_index WHERE id = 1").first();
+  const current = await readPublished(request, db, "topics_index", "topics-v1-");
   const stored = current || await readPreviewIndex(db);
   const validator = stored && '"topics-v1-' + (current ? "" : "preview-") + stored.generated_at + '"';
-  return servePublished(request, stored?.body, validator, EMPTY_INDEX);
+  return servePublished(request, stored?.body, validator, EMPTY_INDEX, stored?.generated_at);
 }
 
 async function servePlacement(request, db) {
-  const stored = await db.prepare("SELECT generated_at, body FROM topic_placement WHERE id = 1").first();
-  return servePublished(request, stored?.body, stored && '"placement-v1-' + stored.generated_at + '"', EMPTY_PLACEMENT);
+  const stored = await readPublished(request, db, "topic_placement", "placement-v1-");
+  return servePublished(request, stored?.body, stored && '"placement-v1-' + stored.generated_at + '"', EMPTY_PLACEMENT, stored?.generated_at);
 }
 
 async function serveCommentGrades(request, db) {
-  const stored = await db.prepare("SELECT generated_at, body FROM topic_comment_grade_file WHERE id = 1").first();
-  return servePublished(request, stored?.body, stored && '"comment-grades-v1-' + stored.generated_at + '"', EMPTY_COMMENT_GRADES);
+  const stored = await readPublished(request, db, "topic_comment_grade_file", "comment-grades-v1-");
+  return servePublished(request, stored?.body, stored && '"comment-grades-v1-' + stored.generated_at + '"', EMPTY_COMMENT_GRADES, stored?.generated_at);
 }
 
 async function readPublishedTopics(db) {

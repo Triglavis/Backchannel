@@ -193,7 +193,9 @@ test("the grades endpoint serves the published file and revalidates", async (t) 
   const etag = response.headers.get("ETag");
   assert.match(etag, /^W\/"comment-grades-v1-\d+"$/);
   assert.deepEqual((await response.json()).threads, [[1, [5], []]]);
-  assert.equal((await request({ headers: { "If-None-Match": etag } })).status, 304);
+  const unchanged = await request({ headers: { "If-None-Match": etag } });
+  assert.equal(unchanged.status, 304);
+  assert.match(unchanged.headers.get("X-Topics-Next-Update"), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   assert.equal(await (await request({ method: "HEAD" })).text(), "");
 });
 

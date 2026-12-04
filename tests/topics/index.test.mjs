@@ -6,7 +6,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { groupPages } from "../../topics/grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys } from "../../topics/index.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
-import worker, { pregenerateTopicArticles } from "../../topics/worker.mjs";
+import worker, { NEXT_UPDATE_HEADER, nextScheduledRefresh, nextUpdateAt, pregenerateTopicArticles, REFRESH_CRON } from "../../topics/worker.mjs";
 
 const DAY = 86_400_000;
 const START = Date.parse("2026-11-20T12:00:00.000Z");
@@ -519,6 +519,23 @@ test("the public API preserves validators and suppresses HEAD and 304 bodies", a
   const current = await request("/api/topics", { headers: { "If-None-Match": '"old"' } });
   assert.equal(current.status, 200);
   assert.deepEqual(await current.json(), await response.json());
+  const next = new Date(nextUpdateAt(Number(etag.match(/(\d+)"$/)[1]), START)).toISOString();
+  for (const each of [response, head, unchangedHead, current]) assert.equal(each.headers.get(NEXT_UPDATE_HEADER), next);
+  assert.match(response.headers.get("access-control-expose-headers"), new RegExp("ETag, " + NEXT_UPDATE_HEADER, "i"));
+});
+
+test("the public files say to look for the next one once the next scheduled refresh has had time to publish, and sooner while it is overdue", async () => {
+  const at = (time) => Date.parse("2026-12-04T" + time + "Z");
+  assert.equal(REFRESH_CRON, "17 */3 * * *");
+  assert.match(await readFile(new URL("../../topics/wrangler.jsonc", import.meta.url), "utf8"), /"crons": \["17 \*\/3 \* \* \*"\]/);
+  assert.equal(nextScheduledRefresh(at("09:17:40")), at("12:17:00"));
+  assert.equal(nextScheduledRefresh(at("12:17:00")), at("15:17:00"));
+  assert.equal(nextScheduledRefresh(at("00:10:00")), at("00:17:00"));
+  assert.equal(nextScheduledRefresh(at("23:20:00")), Date.parse("2026-12-05T00:17:00Z"));
+  assert.equal(nextUpdateAt(at("09:17:40"), at("10:00:00")), at("12:32:00"));
+  assert.equal(nextUpdateAt(at("09:17:40"), at("12:40:00")), at("12:50:00"), "an overdue file is looked for again in ten minutes");
+  assert.equal(nextUpdateAt(at("09:17:40"), at("13:20:00")), at("15:32:00"), "after 45 minutes overdue, wait for the next refresh");
+  assert.equal(nextUpdateAt(at("09:17:40"), at("15:20:00")), at("15:32:00"));
 });
 
 test("public refresh retains known assignments and counts until they age out of the index", async (t) => {
