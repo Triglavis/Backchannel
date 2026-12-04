@@ -7,12 +7,12 @@ import { ARTICLE_PIPELINE_VERSION, MAX_ARTICLE_SOURCES, articleDiscussionKey, ar
 import { articleMembers } from "./article-membership.mjs";
 import { prepareTopicDecision } from "./decisions.mjs";
 import { serveTopicReviewPage } from "./review-page.mjs";
-import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, indexStories, unpackVector, updateHierarchy } from "./hierarchy.mjs";
-import { attachStories } from "./attach.mjs";
-import { buildCommentGrades, gradeComments, publishCommentGrades } from "./comments.mjs";
-import { fileEventInterests } from "./filing.mjs";
-import { judgeOccurrences, occurrenceGroups } from "./occurrences.mjs";
-import { secondChanceAttachments } from "./whole-topics.mjs";
+import { EMBEDDING_BATCH_SIZE, EMBEDDING_MODEL as MODEL, encodeVector, indexStories, unpackVector, updateHierarchy, EVENT_NAME_BUDGET_MS, HIERARCHY_NAMING_BUDGET_MS, TOPIC_JUDGE_BUDGET_MS } from "./hierarchy.mjs";
+import { ATTACH_BUDGET_MS, attachStories } from "./attach.mjs";
+import { buildCommentGrades, COMMENT_BUDGET_MS, gradeComments, publishCommentGrades } from "./comments.mjs";
+import { FILING_BUDGET_MS, fileEventInterests } from "./filing.mjs";
+import { judgeOccurrences, OCCURRENCE_BUDGET_MS, occurrenceGroups } from "./occurrences.mjs";
+import { secondChanceAttachments, WHOLE_TOPIC_BUDGET_MS } from "./whole-topics.mjs";
 import { buildPlacement } from "./placement.mjs";
 
 const DAYS = 7;
@@ -40,7 +40,17 @@ const ARTICLE_HEADERS = {
 };
 const MAX_NEW_EMBEDDINGS = 200;
 const DIMENSIONS = 384;
-const LEASE_MS = 300_000;
+export const REFRESH_LEASE_MS = 15 * 60_000;
+export const REFRESH_DEADLINE_MS = 14 * 60_000;
+export const REFRESH_RESERVE_MS = 60_000;
+
+export function refreshBudget(startedAt, budgetMs, now = Date.now()) {
+  return Math.max(0, Math.min(budgetMs, startedAt + REFRESH_DEADLINE_MS - REFRESH_RESERVE_MS - now));
+}
+
+export function refreshStep(startedAt, budgetMs) {
+  return { get budgetMs() { return refreshBudget(startedAt, budgetMs); } };
+}
 const SOURCES_UNAVAILABLE = "sources-unavailable";
 const EMPTY_INDEX = JSON.stringify({ version: 1, generatedAt: null, topics: [], pages: [] });
 const EMPTY_PLACEMENT = buildPlacement({ index: null });
@@ -298,7 +308,7 @@ async function refresh(env) {
   const now = Date.now();
   const lease = await db.prepare(
     "UPDATE refresh_lease SET owner = ?, expires_at = ? WHERE id = 1 AND expires_at <= ? RETURNING id"
-  ).bind(owner, now + LEASE_MS, now).first();
+  ).bind(owner, now + REFRESH_LEASE_MS, now).first();
   if (!lease) return null;
   try {
     const since = now - DAYS * 86_400_000;
@@ -317,25 +327,26 @@ async function refresh(env) {
     const published = await readPublishedTopics(db);
     let hierarchy = null;
     try {
-      hierarchy = await updateHierarchy(env, published, now);
+      hierarchy = await updateHierarchy(env, published, now, refreshStep(now, HIERARCHY_NAMING_BUDGET_MS), refreshStep(now, TOPIC_JUDGE_BUDGET_MS),
+        refreshStep(now, EVENT_NAME_BUDGET_MS), refreshStep(now, WHOLE_TOPIC_BUDGET_MS));
     } catch (error) {
       console.warn("Topic hierarchy unavailable", error.message);
     }
     let attachments = null;
     try {
-      attachments = await attachStories(env, published, now);
+      attachments = await attachStories(env, published, now, refreshStep(now, ATTACH_BUDGET_MS));
     } catch (error) {
       console.warn("Topic attachments unavailable", error.message);
     }
     let secondChances = null;
     try {
-      secondChances = await secondChanceAttachments(env, published, now);
+      secondChances = await secondChanceAttachments(env, published, now, refreshStep(now, WHOLE_TOPIC_BUDGET_MS));
     } catch (error) {
       console.warn("Topic second chances unavailable", error.message);
     }
     let filings = null;
     try {
-      filings = await fileEventInterests(env, published, now);
+      filings = await fileEventInterests(env, published, now, refreshStep(now, FILING_BUDGET_MS));
     } catch (error) {
       console.warn("Topic filing unavailable", error.message);
     }
@@ -346,7 +357,7 @@ async function refresh(env) {
     }
     let comments = null;
     try {
-      comments = await gradeComments(env, published, now);
+      comments = await gradeComments(env, published, now, refreshStep(now, COMMENT_BUDGET_MS));
     } catch (error) {
       console.warn("Comment grades unavailable", error.message);
     }
@@ -357,13 +368,13 @@ async function refresh(env) {
     }
     let occurrences = null;
     try {
-      occurrences = await judgeOccurrences(env, published, now);
+      occurrences = await judgeOccurrences(env, published, now, refreshStep(now, OCCURRENCE_BUDGET_MS));
     } catch (error) {
       console.warn("Occurrence judging unavailable", error.message);
     }
     let articles = null;
     try {
-      articles = await pregenerateTopicArticles(env, now);
+      articles = await pregenerateTopicArticles(env, now, refreshStep(now, SCHEDULED_ARTICLES_BUDGET_MS));
     } catch (error) {
       console.warn("Scheduled topic articles unavailable", error.message);
     }
@@ -376,7 +387,8 @@ async function refresh(env) {
     } catch (error) {
       console.warn("Topic article cleanup unavailable", error.message);
     }
-    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, secondChances, filings, comments, occurrences, articles }));
+    console.log("Topics refresh", JSON.stringify({ ...snapshot.stats, sources: snapshot.sources, hierarchy, attachments, secondChances, filings, comments, occurrences, articles,
+      elapsedMs: Date.now() - now }));
     return { generatedAt: snapshot.generatedAt, sources: snapshot.sources, stats: snapshot.stats };
   } finally {
     await db.prepare("UPDATE refresh_lease SET expires_at = 0, owner = '' WHERE id = 1 AND owner = ?").bind(owner).run();

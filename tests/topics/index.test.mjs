@@ -6,7 +6,8 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { groupPages } from "../../topics/grouping.mjs";
 import { buildTopicsIndex, resolvePublishedTopic, retainedEvidenceKeys } from "../../topics/index.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
-import worker, { NEXT_UPDATE_HEADER, nextScheduledRefresh, nextUpdateAt, pregenerateTopicArticles, REFRESH_CRON } from "../../topics/worker.mjs";
+import worker, { NEXT_UPDATE_HEADER, nextScheduledRefresh, nextUpdateAt, pregenerateTopicArticles, REFRESH_CRON, REFRESH_DEADLINE_MS, REFRESH_LEASE_MS,
+  REFRESH_RESERVE_MS, refreshBudget, refreshStep } from "../../topics/worker.mjs";
 
 const DAY = 86_400_000;
 const START = Date.parse("2026-11-20T12:00:00.000Z");
@@ -2170,4 +2171,60 @@ test("an unnamed storyline has no article", async (t) => {
   const { request } = await storylineFixture(t, { name: null });
   assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("storyline:bridge"))).status, 404);
   assert.equal((await request("/api/topics/article?id=" + encodeURIComponent("theme:missing"))).status, 404);
+});
+
+test("a refresh step gets its own budget until the refresh nears its deadline, and none after", (t) => {
+  assert.ok(REFRESH_DEADLINE_MS < 15 * 60_000, "inside Cloudflare's fifteen-minute limit for a cron run");
+  assert.ok(REFRESH_LEASE_MS >= REFRESH_DEADLINE_MS + REFRESH_RESERVE_MS, "no second refresh starts while one can still be running");
+  const last = REFRESH_DEADLINE_MS - REFRESH_RESERVE_MS;
+  assert.equal(refreshBudget(0, 90_000, 0), 90_000);
+  assert.equal(refreshBudget(0, 90_000, last - 30_000), 30_000);
+  assert.equal(refreshBudget(0, 90_000, last), 0);
+  assert.equal(refreshBudget(0, 90_000, REFRESH_DEADLINE_MS + 60_000), 0);
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  const step = refreshStep(0, 90_000);
+  now = last - 45_000;
+  const { budgetMs, limit = "default" } = step;
+  assert.deepEqual([budgetMs, limit], [45_000, "default"], "read when the step starts, leaving its other options to their defaults");
+  now = last + 1;
+  assert.equal(step.budgetMs, 0);
+});
+
+test("a refresh past its deadline still publishes its index and placement, and asks no model", async (t) => {
+  const two = () => {
+    const created = new Date(START).toISOString();
+    return {
+      "hn.algolia.com": { hits: [
+        { objectID: "1", title: "Harbor council restores the seawall", url: "https://paper.example/seawall", created_at: created, num_comments: 4 },
+        { objectID: "2", title: "Port reopens after the seawall repair", url: "https://news.example/port", created_at: created, num_comments: 3 },
+      ] },
+      "lobste.rs": [], "lemmy.world": { posts: [] }, "public.api.bsky.app": { feed: [] },
+    };
+  };
+  const run = async (late) => {
+    const asked = [];
+    const AI = { run: async (_model, options) => {
+      if (options.messages) {
+        asked.push(options.messages[0].content);
+        return { response: null };
+      }
+      return { data: options.text.map(() => [1, ...Array(383).fill(0)]) };
+    } };
+    const { refresh, request } = await service(t, { AI });
+    let calls = 0;
+    const clock = t.mock.method(Date, "now", () => (late && calls++ > 0 ? START + REFRESH_DEADLINE_MS : START));
+    const fetches = t.mock.method(globalThis, "fetch", async (url) => Response.json(two()[new URL(url).hostname] ?? null, { status: new URL(url).hostname in two() ? 200 : 503 }));
+    const status = (await refresh()).status;
+    const index = await (await request()).json();
+    const placement = await (await request("/api/topics/placement")).json();
+    clock.mock.restore();
+    fetches.mock.restore();
+    return { status, asked, stories: index.topics.length, placed: placement.stories.length };
+  };
+  const onTime = await run(false);
+  assert.equal(onTime.status, 200);
+  assert.ok(onTime.asked.length > 0, "on time, the refresh names and files its event");
+  const late = await run(true);
+  assert.deepEqual(late, { status: 200, asked: [], stories: 2, placed: 2 });
 });
