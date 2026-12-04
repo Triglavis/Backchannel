@@ -371,6 +371,63 @@ test("specific story cards show an icon when the only artwork is generic or brok
 	}
 });
 
+test("Reader asks Wikipedia for photos as wide as the widest card its screen can show, and asks again when a saved photo is narrower", async () => {
+	const url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/Flag_of_Iran_%28official%29.svg/960px-Flag_of_Iran_%28official%29.svg.png";
+	const file = "File:Flag of Iran (official).svg";
+	const stories = [
+		{ ...guide, url: "https://framed.example.com/post/271", title: "Iran war escalates after renewed air strikes", topic: "technology" },
+		{ ...report, url: "https://plain.example.org/post/272", title: "Airstrikes intensify as Iran war enters a new phase", topic: "technology" },
+	];
+	const id = "topic:iran-war";
+	const isQuery = (value, host, title) => {
+		const request = new URL(value);
+		return request.hostname === host && request.searchParams.get("titles")?.split("|").includes(title);
+	};
+	const responses = [
+		{ match: (value) => value === catalogURL, json: { ...catalog, topics: [{ id, label: "Iran War", kind: "topic", curated: true }],
+			pages: stories.map(({ url: link }) => ({ key: link.replace(/^https:\/\//, ""), topicIds: [id] })) } },
+		{ match: (value) => isQuery(value, "en.wikipedia.org", "Iran"), json: { query: { pages: [{ ns: 0, pageid: 14579, title: "Iran", pageimage: "Flag_of_Iran_(official).svg" }] } } },
+		{ match: (value) => isQuery(value, "commons.wikimedia.org", file), json: { query: { pages: [
+			{ ns: 6, title: file, imagerepository: "local", imageinfo: [{
+				thumburl: url, descriptionurl: "https://commons.wikimedia.org/wiki/File:Flag_of_Iran_(official).svg", thumbwidth: 960, thumbheight: 548,
+				extmetadata: { Artist: { value: "SiBr4" }, LicenseShortName: { value: "Public domain" } },
+			}] },
+		] } } },
+	];
+	const open = async (options, saved) => {
+		const app = await launchTopics({ ...options, responses, stored: {
+			"HNewhere:app_browse_topics": true,
+			"HNewhere:frontpage_feed:technology/hn/front/": { timestamp: now * 1000, stories },
+			"HNewhere:frontpage_feed:technology/lemmy/community/technology@lemmy.world": { timestamp: now * 1000, stories: [] },
+			...(saved && { "HNewhere:wikipedia_topic_images": saved }),
+		} });
+		try {
+			await app.context.route(url, (route) => route.fulfill({ contentType: "image/png", body: previewPNG }));
+			await app.page.goto("https://backchnnl.app/");
+			if (options.phone) {
+				await app.page.locator("#app-rail-interests").click();
+				await app.page.locator("#app-list-body .app-interest-card").first().waitFor({ timeout: 5000 });
+			}
+			await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().waitFor({ timeout: 5000 });
+			await app.page.waitForTimeout(300);
+			const box = await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().evaluate((image) => image.closest(".app-topic-media").getBoundingClientRect().width);
+			return { box, widths: app.requests.filter(({ url: value }) => isQuery(value, "commons.wikimedia.org", file)).map(({ url: value }) => new URL(value).searchParams.get("iiurlwidth")),
+				saved: app.store.get("HNewhere:wikipedia_topic_images") };
+		} finally {
+			await app.browser.close();
+		}
+	};
+	const phone = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true });
+	assert.equal(Math.round(phone.box), 358);
+	assert.deepEqual(phone.widths, ["1280"], "a 390-point screen at 3x needs 1170 pixels: Wikimedia's next size is 1280");
+	const desktop = await open({ viewport: { width: 1280, height: 800 } }, phone.saved);
+	assert.deepEqual(desktop.widths, [], "a saved photo at least as wide as this screen needs is used as is");
+	assert.deepEqual((await open({ viewport: { width: 1280, height: 800 } })).widths, ["960"], "720 points at 1x needs 720 pixels: Wikimedia's next size is 960");
+	const older = phone.saved.map(([key, entry]) => [key, { images: entry.images, expires: entry.expires }]);
+	const again = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true }, older);
+	assert.deepEqual(again.widths, ["1280"], "a photo saved before sizes were recorded is asked for again");
+});
+
 test("Reader gets a Wikipedia image for a published subject topic and caches its credit", async () => {
 	const url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/Flag_of_Iran_%28official%29.svg/250px-Flag_of_Iran_%28official%29.svg.png";
 	const file = "File:Flag of Iran (official).svg";

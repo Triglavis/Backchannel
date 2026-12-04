@@ -50705,6 +50705,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	).split(/\s+/));
 	const WIKI_TOPIC_PHOTOS_KEY = "HNewhere:wikipedia_topic_images";
 	const WIKI_TOPIC_PHOTO_DAY = 86_400_000;
+	const WIKI_TOPIC_PHOTO_WIDTHS = [330, 500, 960, 1280];
+	const WIKI_TOPIC_PHOTO_FIRST_WIDTH = 240;
+	const WIKI_TOPIC_PHOTO_READER_POINTS = 720;
+	const WIKI_TOPIC_PHOTO_SIDEBAR_POINTS = 420;
 	const WIKI_TOPIC_ARTICLE_PROPS = {
 		prop: "pageimages|pageprops|pageterms|images", piprop: "name", pilicense: "free",
 		ppprop: "disambiguation", wbptterms: "alias", imlimit: "320",
@@ -52364,12 +52368,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		} catch { return null; }
 	}
 
-	async function wikiTopicArticlePhotos(articles) {
+	async function wikiTopicArticlePhotos(articles, width) {
 		const candidates = articles.map((article) => article ? wikiTopicArticleFiles(article) : []);
 		const files = [...new Set(candidates.flatMap((entries) => entries.map(({ name }) => "File:" + name)))];
 		if (!files.length) return articles.map(() => []);
 		const commons = await wikiTopicQuery("https://commons.wikimedia.org", {
-			titles: files.join("|"), prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: "240",
+			titles: files.join("|"), prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: String(width),
 			iiextmetadatafilter: "Artist|Attribution|ImageDescription|LicenseShortName|NonFree",
 		});
 		if (!commons) return null;
@@ -52381,7 +52385,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}).filter(Boolean));
 	}
 
-	async function fetchWikiTopicPhotos(titles) {
+	async function fetchWikiTopicPhotos(titles, width) {
 		const variants = [...new Set(titles.flatMap((title) => [title, title.toLowerCase()]))];
 		const query = await wikiTopicQuery("https://en.wikipedia.org", { ...WIKI_TOPIC_ARTICLE_PROPS, titles: variants.join("|") });
 		if (!query) return null;
@@ -52392,10 +52396,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const key = wikiTopicPageKey(title);
 			const article = pages.get(aliases.get(key) || key);
 			return article && wikiTopicConflictMatches(wikiTopicTerms(title), article.title) ? article : null;
-		}));
+		}), width);
 	}
 
-	async function searchWikiTopicPhotos(title) {
+	async function searchWikiTopicPhotos(title, width) {
 		const terms = wikiTopicTerms(title);
 		const query = await wikiTopicQuery("https://en.wikipedia.org", {
 			...WIKI_TOPIC_ARTICLE_PROPS, generator: "search", gsrnamespace: "0", gsrsearch: title, gsrlimit: "6", imlimit: "120",
@@ -52406,7 +52410,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const names = [article.title, ...(article.terms?.alias || [])].map(wikiTopicTerms);
 			return names.some((name) => wikiTopicOverlap(terms, name) >= Math.max(2, Math.ceil(terms.size * .6)));
 		}).sort((a, b) => a.index - b.index).slice(0, 3);
-		const photos = await wikiTopicArticlePhotos(articles);
+		const photos = await wikiTopicArticlePhotos(articles, width);
 		return photos?.flat() || null;
 	}
 
@@ -52417,32 +52421,43 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		});
 	}
 
-	function loadWikiTopicPhotos(titles, searchTitles, onUpdate) {
+	function wikiTopicPhotoWidth() {
+		const points = Math.min(window.innerWidth || 0, onStartPage() ? WIKI_TOPIC_PHOTO_READER_POINTS : WIKI_TOPIC_PHOTO_SIDEBAR_POINTS);
+		const needed = points * (window.devicePixelRatio || 1);
+		return WIKI_TOPIC_PHOTO_WIDTHS.find((width) => width >= needed) ?? WIKI_TOPIC_PHOTO_WIDTHS.at(-1);
+	}
+
+	function loadWikiTopicPhotos(titles, searchTitles, onUpdate, width) {
 		const request = wikiTopicPhotoQueue.then(async () => {
 			if (!wikiTopicPhotos) {
 				const stored = await load(WIKI_TOPIC_PHOTOS_KEY, []);
 				wikiTopicPhotos = new Map((Array.isArray(stored) ? stored : []).filter((entry) =>
 					Array.isArray(entry) && typeof entry[0] === "string" && Number.isFinite(entry[1]?.expires))
-					.map(([key, { image, images, expires }]) => [key, {
+					.map(([key, { image, images, expires, width: fetched }]) => [key, {
 						images: (Array.isArray(images) ? images : [image]).map(parseSharedTopicImage).filter(Boolean),
 						expires: Array.isArray(images) ? expires : 0,
+						width: Number.isFinite(fetched) ? fetched : WIKI_TOPIC_PHOTO_FIRST_WIDTH,
 					}]));
 			}
 			onUpdate();
 			const now = Date.now();
-			const missing = normalizeTopicLabels(titles).filter((title) => !(wikiTopicPhotos.get(topicFilterKey(title))?.expires > now));
+			const missing = normalizeTopicLabels(titles).filter((title) => {
+				const saved = wikiTopicPhotos.get(topicFilterKey(title));
+				return !(saved?.expires > now) || (saved.images.length > 0 && saved.width < width);
+			});
 			let updated = false;
 			const remember = (title, images) => {
 				const key = topicFilterKey(title);
 				const unique = new Map();
-				for (const image of [...images, ...wikiTopicCachedImages([title])]) if (!unique.has(image.source)) unique.set(image.source, image);
-				wikiTopicPhotos.set(key, { images: [...unique.values()].slice(0, 5), expires: now + WIKI_TOPIC_PHOTO_DAY * (images.length ? 7 : 1) });
+				const kept = (wikiTopicPhotos.get(key)?.width ?? 0) >= width ? wikiTopicCachedImages([title]) : [];
+				for (const image of [...images, ...kept]) if (!unique.has(image.source)) unique.set(image.source, image);
+				wikiTopicPhotos.set(key, { images: [...unique.values()].slice(0, 5), expires: now + WIKI_TOPIC_PHOTO_DAY * (images.length ? 7 : 1), width });
 				updated = true;
 			};
 			const searches = [];
 			for (let position = 0; position < missing.length && now >= wikiTopicPhotoRetryAt; position += 12) {
 				const batch = missing.slice(position, position + 12);
-				const results = await fetchWikiTopicPhotos(batch);
+				const results = await fetchWikiTopicPhotos(batch, width);
 				if (!results) {
 					wikiTopicPhotoRetryAt = Date.now() + 60_000;
 					break;
@@ -52456,7 +52471,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			for (let position = 0; position < searches.length && now >= wikiTopicPhotoRetryAt; position += 2) {
 				const batch = searches.slice(position, position + 2);
-				const results = await Promise.all(batch.map(searchWikiTopicPhotos));
+				const results = await Promise.all(batch.map((title) => searchWikiTopicPhotos(title, width)));
 				for (const [index, title] of batch.entries()) {
 					if (results[index]) remember(title, results[index]);
 					else wikiTopicPhotoRetryAt = Date.now() + 60_000;
@@ -52694,7 +52709,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					verified.add(group.id);
 				}
 			}
-		}).catch(console.error);
+		}, wikiTopicPhotoWidth()).catch(console.error);
 	}
 
 	async function hydrateAppTopicPhotos(cards, selection) {
