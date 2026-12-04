@@ -8,6 +8,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version in `HNewhere.user.js`'s `@version` header is what userscript managers
 use to detect updates, so every release bumps it.
 
+## [1.6.21] — 2026-12-04
+
+### Added
+
+- Reports of one developing story are gathered into one topic with one
+  Topic Article. Events have their own Topic Articles, named with a short,
+  plain headline written from their stories, and a story inside a larger event
+  or topic opens that event’s or topic’s Topic Article.
+- Topic Articles show a trail above the title, from the interest down to the
+  event, and each step opens that level. They have sections for the parts of
+  the story and a timeline of its developments, each citing its sources, with
+  each day’s date shown once.
+- Topic Articles say who reports each claim instead of stating it as fact,
+  lead with the same photo as their topic card, and style quoted text in their
+  discussion the same way as Discussion.
+- A link to a topic that merged into another opens the topic it joined.
+- The Sidebar’s Backchannel tab shows Front Pages By topic and By link, like
+  Reader. By topic cards open their Topic Article on backchnnl.app. An
+  Interests tab shows the row of your Front Pages.
+- A page nobody has discussed yet shows its event’s discussions from other
+  links covering the same topic in the Sidebar, under a notice that names the
+  topic and links to its Topic Article. Extended discussion brings in the
+  event’s whole conversation.
+- Best mixes in a few strong comments from related discussions of the same
+  event. Related discussions in Sources turns them off. Best also moves
+  Hacker News comments that only react (praise, jokes, quotes, complaints about
+  the site) below ones that add to the discussion.
+- The comment composer opens from a button at the bottom right of the
+  discussion and minimizes from its corner. A saved draft opens it by itself.
+- On phones, Interests in the floating app rail opens a page with a card for
+  each Front Page, led by its top story’s picture and headline. The title menu
+  shows when the Front Page last synced.
+- Every icon button in Reader and the Sidebar shows a tooltip. The Sync
+  tooltip also shows when the Front Page last synced.
+
+### Changed
+
+- All Front Pages is now called Front Pages, and By topic comes before By
+  link.
+- By topic shows each topic once, with all its stories’ links on one card,
+  ranks topics by how much they’re discussed as well as how recent they are,
+  and shows comment and discussion counts as icons.
+- By topic and Topic Articles pick up each topics refresh within about 20
+  minutes, instead of up to three hours later.
+- In the Sidebar, Front Pages no longer shows an unread count.
+- Sign-in pages and web apps that the address rules miss get no lookup,
+  unless you arrived from a discussion.
+- Tooltips no longer list keyboard shortcuts.
+
+### Fixed
+
+- Topic names no longer start with #.
+- More Topic Articles are written as articles instead of falling back to
+  quoted excerpts.
+- Copies of one article reached through Substack, YouTube, WSJ and Atlantic
+  share links count as one story. Reports of one death worded differently
+  count as one story.
+- Wikipedia photos for topics look sharp on phones and high-resolution
+  screens.
+- In the Sidebar, Queue, Collection and the composer no longer look zoomed in
+  or cut off in Safari. Collection shows New discussion activity and Saved
+  pages, and its rows look like Front Pages. The loading animation no longer
+  restarts while a discussion loads.
+
+### Security
+
+- Backchannel places a page in its topic and event on your device. It
+  downloads the same placement file for everyone and sends nothing about the
+  page to Backchannel.
+- Best reads which comments only react from one file that is the same for
+  everyone. Nothing about the discussion you open is sent to Backchannel.
+
 ## [1.6.20.3] — 2026-11-30
 
 ### Changed
