@@ -51960,9 +51960,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	let placedTopicsRefresh = null;
+	const placedTopicsChecks = [];
 	function refreshPlacedTopics(changes) {
+		placedTopicsChecks.push(changes);
 		placedTopicsRefresh ??= loadTopicPlacement().then((placement) => {
-			if (!placement || !changes(placement)) return;
+			const checks = placedTopicsChecks.splice(0);
+			if (!placement || !checks.some((check) => check(placement))) return;
 			const ui = activeFrontPageUI();
 			if (!ui || document.visibilityState === "hidden") return;
 			return appState ? renderAppList() : renderBrowseView(ui);

@@ -43,7 +43,7 @@ function responseFor(i, more = []) {
 }
 
 async function openReader({ phone, phoneWidth = 320, hidden, more = [], responses = [], local = reports, catalogTopics = topics, byTopic = true,
-	redirects, sourceEnabled = true, seen = {} } = {}) {
+	redirects, sourceEnabled = true, sources = { hn: sourceEnabled }, refreshMinutes = 0, seen = {} } = {}) {
 	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
 	for (const story of local.filter(({ topic }) => topic >= topics.length)) {
 		pages.push({ key: story.url.slice(8), topicIds: [catalogTopics[story.topic].id] });
@@ -53,7 +53,7 @@ async function openReader({ phone, phoneWidth = 320, hidden, more = [], response
 	const app = await launchApp({
 		...(phone && { viewport: { width: phoneWidth, height: 720 }, hasTouch: true }),
 		settings: {
-			sources: { hn: sourceEnabled }, updateCheck: false, sourceRefreshMinutes: 0,
+			sources, updateCheck: false, sourceRefreshMinutes: refreshMinutes,
 			frontPageMode: "topics", frontPageTopics: ["technology"],
 		},
 		values: {
@@ -1931,6 +1931,32 @@ test("By topic shows one card for a topic that spans two events", async (t) => {
 	await sagaCard.click();
 	await articlePane(page).getByRole("heading", { name: saga.name, exact: true }).waitFor();
 	assert.equal(new URL(page.url()).searchParams.get("topic"), saga.id, "the card opens the topic's own article");
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic regroups the whole front page when the placement file arrives after later feeds", async (t) => {
+	const saga = { id: "theme:harbor-and-dome", name: "Harbor bridge and observatory openings" };
+	const posts = reports.filter(({ topic }) => topic === 1).map((story, i) => ({
+		post: { id: 9400 + i, url: story.url, name: story.title, published: new Date(story.time * 1000).toISOString() },
+		community: { name: "technology" }, counts: { score: 20, comments: story.descendants },
+	}));
+	const app = await openReader({ catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), sources: { hn: true, lemmy: true }, refreshMinutes: 5,
+		local: reports.filter(({ topic }) => topic === 0), responses: [
+			{ match: (url) => url.startsWith("https://lemmy.world/api/v3/post/list"), delay: 300, json: { posts } },
+			placementRoute({
+				nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
+					["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
+				stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
+				pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
+			}, { delay: 1500 }),
+		] });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	assert(!placementTraffic(app).length || await card(page, 0).count(), "both events show before the placement file arrives");
+	await page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]').waitFor({ timeout: 5000 });
+	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the later feed's event joins the topic card");
 	assert.deepEqual(app.errors, []);
 });
 
