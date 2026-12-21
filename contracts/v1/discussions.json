@@ -1,0 +1,138 @@
+{
+  "reddit": {
+    "listing": {
+      "threads": [
+        {
+          "source": "reddit",
+          "kind": "thread",
+          "id": "abc",
+          "threadId": "abc",
+          "parentId": null,
+          "permalink": "https://www.reddit.com/r/science/comments/abc",
+          "articleUrl": "https://journal.example.org/native-merge",
+          "title": "Reddit discussion",
+          "body": null,
+          "author": null,
+          "publishedAt": 1767225580000,
+          "observedAt": 1767225600000
+        }
+      ],
+      "nextCursor": null
+    },
+    "detail": {
+      "thread": {
+        "source": "reddit",
+        "kind": "thread",
+        "id": "abc",
+        "threadId": "abc",
+        "parentId": null,
+        "permalink": "https://www.reddit.com/r/science/comments/abc",
+        "articleUrl": "https://journal.example.org/native-merge",
+        "title": "Reddit discussion",
+        "body": null,
+        "author": null,
+        "publishedAt": 1767225580000,
+        "observedAt": 1767225600000
+      },
+      "comments": [
+        {
+          "source": "reddit",
+          "kind": "comment",
+          "id": "def",
+          "threadId": "abc",
+          "parentId": null,
+          "permalink": "https://www.reddit.com/comments/abc/_/def/",
+          "articleUrl": null,
+          "title": null,
+          "body": "First Reddit comment",
+          "author": "ada",
+          "publishedAt": 1767225580001,
+          "observedAt": 1767225600000
+        },
+        {
+          "source": "reddit",
+          "kind": "comment",
+          "id": "ghi",
+          "threadId": "abc",
+          "parentId": "def",
+          "permalink": "https://www.reddit.com/comments/abc/_/ghi/",
+          "articleUrl": null,
+          "title": null,
+          "body": "Nested Reddit reply",
+          "author": "lin",
+          "publishedAt": 1767225580002,
+          "observedAt": 1767225600000
+        }
+      ],
+      "nextCursor": null
+    }
+  },
+  "x": {
+    "listing": {
+      "threads": [
+        {
+          "source": "x",
+          "kind": "thread",
+          "id": "123",
+          "threadId": "123",
+          "parentId": null,
+          "permalink": "https://x.com/alice/status/123",
+          "articleUrl": "https://journal.example.org/native-merge",
+          "title": null,
+          "body": "X discussion",
+          "author": "alice",
+          "publishedAt": 1767225590000,
+          "observedAt": 1767225600000
+        }
+      ],
+      "nextCursor": null
+    },
+    "detail": {
+      "thread": {
+        "source": "x",
+        "kind": "thread",
+        "id": "123",
+        "threadId": "123",
+        "parentId": null,
+        "permalink": "https://x.com/alice/status/123",
+        "articleUrl": "https://journal.example.org/native-merge",
+        "title": null,
+        "body": "X discussion",
+        "author": "alice",
+        "publishedAt": 1767225590000,
+        "observedAt": 1767225600000
+      },
+      "comments": [
+        {
+          "source": "x",
+          "kind": "comment",
+          "id": "124",
+          "threadId": "123",
+          "parentId": "123",
+          "permalink": "https://x.com/bob/status/124",
+          "articleUrl": null,
+          "title": null,
+          "body": "First X reply",
+          "author": "bob",
+          "publishedAt": 1767225590001,
+          "observedAt": 1767225600000
+        },
+        {
+          "source": "x",
+          "kind": "comment",
+          "id": "125",
+          "threadId": "123",
+          "parentId": "124",
+          "permalink": "https://x.com/carol/status/125",
+          "articleUrl": null,
+          "title": null,
+          "body": "Nested X reply",
+          "author": "carol",
+          "publishedAt": 1767225590002,
+          "observedAt": 1767225600000
+        }
+      ],
+      "nextCursor": null
+    }
+  }
+}

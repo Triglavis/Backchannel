@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { frontPageHTML, launchApp, showAllFrontPages, waitFor } from "./harness.mjs";
-import { reinstatement, otherDevelopments } from "../topics/leadership-fixture.mjs";
+import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
 
 const catalogURL = "https://topics.backchnnl.app/api/topics";
 const fallbackCatalogURL = "https://backchannel-topics.triglavis-llc.workers.dev/api/topics";

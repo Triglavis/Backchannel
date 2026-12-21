@@ -1,7 +1,9 @@
 import test from 'node:test';
+import { readFile as readContract } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {fillComposer, frontPageHTML, launchApp, STORIES, waitFor} from './harness.mjs';
 
+const accountStatus = JSON.parse(await readContract(new URL('../../contracts/v1/account.json', import.meta.url), 'utf8'));
 const appURL = 'https://backchnnl.app/';
 const storage = 'HNewhere:account_sync';
 const queueStorage = 'HNewhere:queue';
@@ -361,7 +363,7 @@ function mockAccount(app, remote) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     requests.push(path);
-    if (path === '/account/status') return route.fulfill({json: {available: !remote.offline, ...remote.capabilities}});
+    if (path === '/account/status') return route.fulfill({json: remote.offline ? accountStatus.unavailable : { ...accountStatus.passkeys, ...remote.capabilities }});
     if (remote.offline) return route.abort('failed');
     if (path === '/account/diagnostics') return route.fulfill({status: 204});
     assert.equal(request.headers().authorization, 'Bearer test-session');

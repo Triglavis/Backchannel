@@ -577,9 +577,7 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 	const editorURL = "https://topics.backchnnl.app/sidebar-composer";
 	const sourceHost = "news.ycombinator.com";
 	const discussionURL = `https://${sourceHost}/item?id=${article.id}`;
-	const { default: topicsWorker } = await import("../../topics/worker.mjs");
-	const response = await topicsWorker.fetch(new Request(editorURL), {}, {});
-	const body = await response.text();
+	const response = JSON.parse(await readFile(new URL("../../contracts/v1/composer.json", import.meta.url), "utf8"));
 	const app = await launchApp({
 		source, topHosts: [new URL(article.url).hostname, new URL(editorURL).hostname, sourceHost], sharedStore: true, contentPages: [editorURL],
 		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true } },
@@ -592,7 +590,7 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 	await app.context.route(editorURL, async (route) => {
 		assert.equal(route.request().headers().referer, undefined);
 		assert.equal(route.request().postData(), null);
-		await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body });
+		await route.fulfill({ status: response.status, headers: response.headers, body: response.body });
 	});
 	const { page } = app;
 	await page.addInitScript(() => {

@@ -1,13 +1,12 @@
 # Most test fixtures and probes remain local. The core regression suite is tracked;
 # HNewhere.user.js is the only file the install URL serves.
 tests/*
+!tests/contracts.test.mjs
 !tests/package.json
 !tests/package-lock.json
 !tests/run.mjs
 !tests/thread-cache.html
 !tests/comment-capture/
-!tests/account/
-!tests/topics/
 tests/comment-capture/node_modules/
 
 # Local Cloudflare secrets and database state.
@@ -32,3 +31,12 @@ CLAUDE.md
 /*.jpg
 
 .DS_Store
+
+# Separate repositories and private build inputs.
+/Apple/
+/Services/
+/account/
+/discussions/
+/topics/
+/worker.js
+/wrangler*.jsonc
