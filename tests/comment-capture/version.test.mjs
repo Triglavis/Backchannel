@@ -19,4 +19,11 @@ test('the update checker recognizes installed alpha versions', async()=>{
   assert.deepEqual(api.newerReleases(releases,'1.6.19-alpha').map(release=>release.version),['1.6.19']);
   assert.equal(api.releaseVersion('v1.6.19-alpha'),'','prerelease tags remain excluded');
   assert.deepEqual(api.newerReleases(releases,'invalid'),[]);
+  const published = [
+    {tag_name:'macos-v2.0.0',html_url:'https://example.com/mac'},
+    {tag_name:'v2.0.1',html_url:'https://example.com/draft',draft:true},
+    {tag_name:'v2.0.0',html_url:'https://example.com/script'},
+  ];
+  assert.deepEqual(api.newerReleases(published,'1.6.21').map(release=>release.url),['https://example.com/script']);
+  assert.deepEqual(api.newerReleases(published,'2.0.0'),[]);
 });

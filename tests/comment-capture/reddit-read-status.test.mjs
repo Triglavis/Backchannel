@@ -34,6 +34,8 @@ for(const timing of ['during','after','shared']) test(`a completed Reddit feed r
   });
   try{
     await app.page.goto('https://backchnnl.app/');await app.page.locator('#app-list-body .browse-title-link').first().waitFor();
+    const warning=app.page.locator('#settings-toggle[data-source-warning]');
+    await warning.waitFor({timeout:3000});
     await app.page.evaluate(()=>{window.__finishOldRedditFailure()});
     await app.page.waitForFunction(()=>window.__releaseOldFailure);
     if(timing==='shared'){
@@ -43,9 +45,12 @@ for(const timing of ['during','after','shared']) test(`a completed Reddit feed r
       assert(await waitFor(()=>requestedFeed,5000));releaseFeed();
       await other.locator('#app-list-body .browse-title-link',{hasText:title}).waitFor();
       assert(await waitFor(async()=>await other.locator('#app-list-sync').getAttribute('aria-busy')!=='true',5000));
+      await app.page.bringToFront();
     }
     await app.page.locator('#app-list-sync').click();
     assert(await waitFor(()=>requestedFeed,5000),'the new refresh is fetching Reddit');
+    assert(await waitFor(()=>app.store.get('HNewhere:source_account:reddit')==='signed-in',3000));
+    await warning.waitFor({state:'detached',timeout:3000});
     if(timing==='during'){
       await app.page.evaluate(()=>window.__releaseOldFailure());
       await app.page.waitForFunction(()=>window.__oldFailureFinished);
@@ -95,9 +100,10 @@ for(const unrelatedToast of [false,true]) test(`a successful Reddit discussion c
     releaseQueries();
     await app.page.locator('#comments-content').getByText('A freshly loaded Reddit comment',{exact:true}).waitFor();
     assert(await waitFor(()=>opened.length>0&&opened.every(page=>page.isClosed()),5000),'the successful discussion finishes and closes its helper');
+    assert.equal(await app.page.locator('#app-list-sync').getAttribute('data-issue'),null);
     if(unrelatedToast){
       assert.equal(await app.page.locator('#toast').textContent(),'A different user action completed.');
-      assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),true);
+      assert.equal(await app.page.locator('#toast.is-showing').count(),1);
     }else{
       assert(await waitFor(async()=>!await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),3000),'newly loaded Reddit comments resolve the old visible transport error');
     }
@@ -113,11 +119,12 @@ for(const sourceName of ['Reddit','article','X']) test(`an old transport failure
     await app.page.evaluate(()=>{window.__independentCleanup();window.__reportReadFailure(1,'unresponsive')});
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
     assert.equal(await app.page.locator('#toast .toast-action').count(),0,'another attempt uses the standard Sync control');
-    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),true);
+    assert.equal(await app.page.locator('#toast.is-showing').count(),0);
+    assert.equal(await app.page.locator('#app-list-sync').getAttribute('data-issue'),'');
   }finally{await app.browser.close()}
 });
 
-test('a genuine timeout after a successful Reddit refresh briefly reports Partial sync',{timeout:20000},async()=>{
+test('a genuine timeout after a successful Reddit refresh badges Refresh without a toast',{timeout:20000},async()=>{
   const source=(await readFile(process.env.BC_SCRIPT||new URL('../../HNewhere.user.js',import.meta.url),'utf8'))
     .replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 2500;');
   const app=await launchApp({source,sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com'],...manualFeeds});
@@ -142,8 +149,8 @@ test('a genuine timeout after a successful Reddit refresh briefly reports Partia
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',7000));
     assert.equal(await app.page.locator('#app-list-body .browse-title-link',{hasText:title}).count(),1,'saved data survives a genuine newer failure');
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
-    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),true,'a prior success must not dismiss a newer real timeout');
-    assert(await waitFor(async()=>!await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),3000),'the partial result expires without user action');
+    assert.equal(await app.page.locator('#toast.is-showing').count(),0);
+    assert.equal(await app.page.locator('#app-list-sync').getAttribute('data-issue'),'','a prior success must not clear a newer failure');
     assert.deepEqual(app.errors,[]);
   }finally{releaseIdentity();await app.browser.close()}
 });
@@ -164,7 +171,8 @@ for(const newerStatus of ['transport','article-cleanup','X-cleanup']) test(`an o
     await app.page.evaluate(()=>window.__releaseSuccess());
     await app.page.waitForFunction(()=>window.__successFinished);
     assert.equal(await app.page.locator('#toast').textContent(),warning,'an older completion does not acknowledge a newer unresolved error');
-    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),true);
+    assert.equal(await app.page.locator('#toast.is-showing').count(),0);
+    assert.equal(await app.page.locator('#app-list-sync').getAttribute('data-issue'),'');
     assert.equal(await app.page.locator('#toast .toast-action').count(),0);
   }finally{await app.browser.close()}
 });
@@ -177,8 +185,8 @@ test('a successful archive recovery resolves an older Reddit transport error',{t
   await app.context.route('https://www.reddit.com/**',route=>{
     const path=new URL(route.request().url()).pathname;
     const info=path==='/api/info.json';
-    const body=path==='/'?'<title>Reddit fixture</title>':path==='/api/me.json'?JSON.stringify({data:{name:'fixture'}}):info?'{}':JSON.stringify({data:{children:[]}});
-    return route.fulfill({status:info?403:200,contentType:path==='/'?'text/html':'application/json',body}).catch(()=>{});
+    const body=path==='/'?'<title>Reddit fixture</title>':path==='/api/me.json'?JSON.stringify({data:{name:'fixture'}}):JSON.stringify({data:{children:info?[{kind:'t3',data:{...post,title:'a'.repeat(2_000_001)}}]:[]}});
+    return route.fulfill({status:200,contentType:path==='/'?'text/html':'application/json',body}).catch(()=>{});
   });
   try{
     await app.page.goto('https://backchnnl.app/');await app.page.locator('#app-list-body .browse-title-link').first().waitFor();

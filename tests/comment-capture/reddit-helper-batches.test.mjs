@@ -7,7 +7,7 @@ const nonce='0123456789abcdef0123456789abcdef';
 const payloadKey='HNewhere:bridge_payload:'+nonce;
 const resultKey='HNewhere:bridge_result:'+nonce;
 
-async function helperApp({requests=[],status=200,identityName='fixture',settings={sources:{hn:true,reddit:true}}}={}) {
+async function helperApp({requests=[],status=200,identityStatus=200,identityName='fixture',settings={sources:{hn:true,reddit:true}}}={}) {
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   source=source.replace('init().catch(console.error);',`globalThis.__dispatchBatch = dispatchRedditReadWindow;
     globalThis.__consumeStaged = async (nonce,path) => {
@@ -21,7 +21,7 @@ async function helperApp({requests=[],status=200,identityName='fixture',settings
   await app.context.route('https://www.reddit.com/**',async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path==='/') return route.fulfill({status:200,contentType:'text/html',body:'<title>Reddit fixture</title>'});
-    if(path==='/api/me.json') return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({data:{name:identityName}})});
+    if(path==='/api/me.json') return route.fulfill({status:identityStatus,contentType:'application/json',body:JSON.stringify(identityStatus===200?{data:{name:identityName}}:{error:identityStatus})});
     fetched.push(path);active++;peak=Math.max(peak,active);
     await new Promise(resolve=>setTimeout(resolve,35));active--;
     const responseStatus=typeof status==='function'?status(path):status;
@@ -48,6 +48,16 @@ test('staged Reddit work starts after authentication and drains without polling 
     assert.equal(app.peak(),3,'at most three requests are active');
     assert.equal(app.fetched.length,7);
   } finally {await app.browser.close()}
+});
+
+test('a forbidden Reddit identity check settles without waiting for a new login', async t=>{
+  const app=await helperApp({identityStatus:403,requests:[{id:1,path:'/comments/1yhovt7.json'}]});
+  t.after(()=>app.browser.close());
+  assert(await waitFor(()=>['error','login'].includes(app.store.get(resultKey)?.phase),2500));
+  const result=app.store.get(resultKey);
+  assert.equal(result.phase,'error');
+  assert.equal(result.error,'unavailable');
+  assert.deepEqual(app.fetched,[]);
 });
 
 test('a staged Reddit rate limit stops the remaining queue before the caller consumes results', {timeout:15000}, async()=>{

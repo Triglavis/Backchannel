@@ -153,7 +153,8 @@ test("Reader shows related links between an embedded article and the queue", asy
 		assert.equal(await coverage.getByRole("link", { name: related.title, exact: true }).count(), 0, "the old coverage clears when switching articles");
 
 		await clickView(page, "all");
-		await page.getByRole("button", { name: "Unread only", exact: true }).click();
+		await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+		await page.getByRole("menuitemradio", { name: "All items", exact: true }).click();
 		await story.locator(".browse-title-link").waitFor();
 		await story.locator(".browse-comments-total").click();
 		await discussion.locator('.comment[data-comment-id="hn:926000"]').getByText("Comment 1 on " + original.title).waitFor();

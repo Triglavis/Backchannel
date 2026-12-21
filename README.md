@@ -21,15 +21,23 @@ Skip the two-tab tango. Backchannel checks the pages you visit against your chos
 
 ### Follow the conversation through the article
 
-Quoted passages can be highlighted in the article. Click a highlight to focus the discussion on comments about that passage. Turn on **Annotations** in settings to try it, and enable **Enhanced PDF support** for highlights directly on PDFs (not supported on Firefox).
+On phones, drag the handle at the top of the discussion sheet to expand it or swipe down to dismiss it. Tap the handle to switch heights. On wider screens, drag the left edge of the floating panel to resize it. Switch between **Discussion** and **Notes** without leaving the page.
+
+Quoted passages can be highlighted in the article. Click a highlight to focus the discussion on comments about that passage. Choose **Settings → General → Annotations in Reader** for articles in Reader. The userscript has a separate **Settings → Sidebar → Annotations on websites** checkbox. The bundled Safari extension calls this **Annotations in Safari**. Enable **Enhanced PDF support** for highlights directly on PDFs (unavailable in Firefox).
 
 <img src="site/src/shot-annotations.webp" width="750" alt="An article with a quoted passage highlighted and the sidebar focused on comments about it." />
 
 ### Make your own front page
 
+Click **Backchannel** above the discussion for more to read. Recognized sites such as Reddit open their enabled source Timeline. Otherwise, Front Pages puts stories from the same publisher first when available. From Queue or Collection, the same link opens regular Front Pages. The Safari extension opens the installed app and the userscript uses the web link. Your original page and discussion stay open.
+
 Blend the sources you choose into a custom front page at [backchnnl.app](https://backchnnl.app), and open articles in the Reader alongside their discussions.
 
-Choose **Sync schedule** in **Settings → Sources**. Front Pages
+Front Pages keeps links on this device for 30 days after they last appear in a feed. Its Sidebar badge counts unread articles in both **By topic** and **By link**. Opening a topic leaves its individual articles unread. Turn off **Unread only** to see links you’ve already read. Save a link to Collection to keep it longer.
+
+To enable Reddit or X in the userscript, sign in on the provider’s site. The sign-in tab closes when Backchannel confirms the session. Closing it early leaves the source off. If a saved source needs attention, follow the badges to **Settings → Content**. A dash in the checkbox means the browser has no confirmed sign-in. Select the account icon to reconnect.
+
+In **Settings → Content**, choose the article language and sync schedule for Front Pages. The language filter follows your browser by default and keeps articles whose language is unknown. Front Pages
 refresh while you use that view. Opening an article checks its discussions,
 with saved comments available during the check. **Manual** pauses automatic
 feed and Collection checks; you can still press Sync or open an article.
@@ -38,11 +46,17 @@ feed and Collection checks; you can still press Sync or open an article.
 
 ### Make it yours
 
-- **Take notes:** Add your own notes to pages and PDFs; they're stored locally.
+- **Follow saved discussions.** In **Settings → Notifications**, pause or resume checks for new activity on saved stories. Supported browsers can show alerts while Reader is open and an unread count on the installed web app.
+- **Take notes.** Open **Notes** in the discussion panel to edit an article’s private notepad in formatted text or Markdown. Edits save automatically.
 - **Read comfortably:** Indent guides, OP marking, and new comment highlighting help you follow a thread.
 - **Customize the view:** Adjust the button shape and size, sidebar width, theme, and annotation layers, or switch Backchannel off on individual sites. It's one file with no build step, so the source is there if you want to go further.
 
 ## FAQ
+
+### Can I run Backchannel as a native app?
+
+Native macOS and iOS apps are coming soon. You’ll find the download for your
+device on [backchnnl.app](https://backchnnl.app) when it’s available.
 
 ### How do I install Backchannel?
 
@@ -58,19 +72,21 @@ The sources you enable determine where Backchannel looks for discussions.
 Optional Account sync uses Cloudflare to store an encrypted snapshot and
 related account metadata.
 
-In Reader, **By link** lists individual links. **By topic** groups links about
-the same development under a headline drawn from their coverage. Each topic
-shows how many comments, discussions, and links it includes. Opening a topic
+In Reader, **By link** shows the publisher above each headline. **By topic**
+groups links about the same development under one headline and shows the
+total comment count and the age of the latest article. Opening a topic
 keeps your place in the list. Its article brings together the reported
 development, attributed photos, and a timeline when the reporting gives dates.
 The article and its discussions scroll independently on desktop. On phones,
 tap **Discussion** to open the comments over the article. Use **Sort** to
 change the order or prioritize unread comments, and **Sources** to choose or
-refresh discussions. Each comment links back to its source. Select **Read
-thread** to see the conversation in place. The message bar stays at the bottom
-of Discussions. On phones, the compose button in the right-hand stack opens
-it. Choose a discussion to post a comment or a source article to keep a note
-with. Open an individual link’s original page from **Aa**.
+refresh discussions. Each comment links back to its source. Open its **…**
+menu to focus a thread, save a comment, or reply and vote where supported.
+Switch to **Notes** to write in the topic or article notepad.
+The compose button in the discussion header opens the message bar.
+Click a comment’s header or the line under its source icon to fold or expand it.
+Choose a discussion to post a comment or a source article to keep a note with.
+Open an individual link’s original page from **Aa**.
 Source links are collected at the end. Select a number beside a passage to
 inspect the supporting text or open the publisher’s page in a new tab.
 Opening a topic marks the topic as read. Each link keeps its own read status.
@@ -78,7 +94,10 @@ Opening a topic marks the topic as read. Each link keeps its own read status.
 For a published topic, Reader requests the brief by public topic ID. The Topics Worker uses discussion activity to choose which originals to read, draws on
 distinct publishers for details, and caches the cited brief across readers.
 If the brief is empty, Reader checks the linked publishers for short excerpts
-and can show available shared link previews. Imported bookmarks marked for
+and can show available shared link previews. Public Timeline rows can also
+request images from linked publishers. For YouTube links, Reader can request
+a thumbnail and a missing title from YouTube using the video ID.
+Imported bookmarks marked for
 preview on open use saved metadata until you open the individual link.
 You can share a published
 topic by copying the Reader address. Reader also groups
@@ -106,8 +125,10 @@ Constellation names. No account is needed and neither host sets a cookie.
 - X is off by default. When enabled, Backchannel searches for the page address
 in a temporary X tab using your signed-in session, verifies matching public
 posts through X's public post service, and checks shortened links. Search results
-are incomplete and replies that don't link the page are not included. X does not
-yet provide a front-page feed or background Collection update checks.
+are incomplete and replies that don't link the page are not included. Backchannel
+flags persistent search errors on Settings and Content and keeps X enabled. If X reports an account
+restriction or requires verification, searches pause until access is restored.
+Previously verified discussions and posts cited by the publisher may still appear.
 - Lobsters sends only the domain of each page you visit to lobste.rs, to find that domain's submissions. Signed in or out, the request
 carries no account.
 - Wikipedia sends the pages you visit to Wikipedia's API, to find the Talk and

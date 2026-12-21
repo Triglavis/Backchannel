@@ -62,10 +62,12 @@ test('Escape cancels a drag and keyboard reordering preserves temporarily disabl
     assert.deepEqual(await order(app),['source:lemmy','topic:technology','source:hn']);
     assert.equal(await app.page.locator('#app-rail-sources .rail-button').first().getAttribute('data-app-view'),'top-stories');
     assert(await waitFor(()=>app.store.get('HNewhere:app_rail_order')?.[0]==='source:lemmy',3000));
-    await app.page.locator('#settings-toggle').click();await app.page.locator('[data-settings-section="sources"]').click();
+    await app.page.locator('#settings-toggle').click();await app.page.locator('[data-settings-section="content"]').click();
     await app.page.locator('#setting-source-lemmy').uncheck();
     assert(await waitFor(async()=>await app.page.locator('#app-rail-sources [data-app-view="source:lemmy"]').count()===0,5000));
-    await app.page.locator('#setting-source-lemmy').check();
+    // Enabling a source verifies it asynchronously before restoring the checkbox.
+    await app.page.locator('#setting-source-lemmy').click();
+    assert(await waitFor(()=>app.page.locator('#setting-source-lemmy').isChecked(),5000));
     assert(await waitFor(async()=>await app.page.locator('#app-rail-sources [data-app-view="source:lemmy"]').count()===1,5000));
     assert.deepEqual(await order(app),['source:lemmy','topic:technology','source:hn']);
     assert.deepEqual(app.errors,[]);

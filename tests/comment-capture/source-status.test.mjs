@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {launchApp, openFrontPages, STORIES, waitFor} from './harness.mjs';
 
 function feedFixture() {
   let healthy=false;
@@ -166,32 +166,23 @@ for (const surface of ['Reader', 'Sidebar']) test(`${surface} distinguishes a co
       {match: url => url.includes('/app.bsky.feed.getFeed') && url.includes('flipboard-tech'), json: {feed: []}},
     ],
   });
-  const {page, store} = app;
+  const {store} = app;
   try {
-    await page.clock.install();
-    await page.goto(url);
-    if (sidebar) {
-      await page.locator('#comments-content .comment[data-comment-id^="hn:"]').first().waitFor({timeout:10000});
-      await page.locator('#browse-toggle .wordmark-root').click();
-      await page.locator('#browse-tab-all').click();
-    }
-    const list = page.locator(sidebar ? '#browse-list' : '#app-list-body');
+    await app.page.clock.install();
+    await app.page.goto(url);
+    const page = sidebar ? await openFrontPages(app.page) : app.page;
+    const list = page.locator('#app-list-body');
     await list.getByRole('link', {name: STORIES[5].title, exact: true}).waitFor();
     assert(await waitFor(() => store.get(businessKey)?.status === 'unavailable', 5000));
 
-    if (sidebar) {
-      await page.locator('#browse-tab-interests').click();
-      await page.locator('#browse-home-filters [data-browse-view="topic:business"]').click();
-    } else {
-      await page.locator('#app-rail [data-app-view="topic:business"]').click();
-    }
+    await page.locator('#app-rail [data-app-view="topic:business"]').click();
     const empty = list.locator('.browse-empty').filter({hasNotText: 'Loading Front Pages…'});
     await empty.waitFor({timeout:5000});
     assert.match(await empty.textContent(), /Could not load Front\sPages/);
 
     healthy = true;
     await page.clock.fastForward(31_000);
-    await page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync').click();
+    await page.locator('#app-list-sync').click();
     assert(await waitFor(() => store.get(businessKey)?.status === 'ok', 5000));
     await list.getByText('Nothing here right now.', {exact: true}).waitFor();
     assert.deepEqual(app.errors, []);
@@ -207,22 +198,20 @@ test('Sidebar confines feed failure notices to the selected source', {timeout:30
   try {
     await app.page.goto(url);
     await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').first().waitFor({timeout:15000});
-    await app.page.locator('#browse-toggle .wordmark-root').click();
-    const list=app.page.locator('#browse-list');
+    const reader = await openFrontPages(app.page);
+    const list = reader.locator('#app-list-body');
     await list.locator('.browse-title-link',{hasText:'Saved Lemmy article'}).first().waitFor({timeout:10000});
-    assert.doesNotMatch(await app.page.locator('#toast').textContent(),/Lemmy.*unavailable/i,'the combined view does not show a source failure toast');
+    assert.doesNotMatch(await reader.locator('#toast').textContent(),/Lemmy.*unavailable/i,'the combined view does not show a source failure toast');
     assert.equal(await list.locator('.browse-feed-status').count(),0);
 
-    await app.page.locator('#browse-tab-all').click();
-    await app.page.locator('#browse-tab-interests').click();
-    await app.page.locator('#browse-home-filters [data-browse-view="source:lemmy"]').click();
+    await reader.locator('#app-rail [data-app-view="source:lemmy"]').click();
     await list.locator('.browse-feed-status').waitFor({timeout:10000});
     assert.match(await list.locator('.browse-feed-status').textContent(),/Lemmy.*unavailable.*Showing saved articles/i);
 
-    await app.page.locator('#browse-tab-all').click();
+    await reader.locator('#app-rail [data-app-view="all"]').click();
     assert(await waitFor(async()=>await list.locator('.browse-title-link',{hasText:STORIES[0].title}).count()>0,10000));
     assert.equal(await list.locator('.browse-feed-status').count(),0,'the message clears when leaving the source view');
-    assert.doesNotMatch(await app.page.locator('#toast').textContent(),/Lemmy.*unavailable/i);
+    assert.doesNotMatch(await reader.locator('#toast').textContent(),/Lemmy.*unavailable/i);
     assert.deepEqual(app.errors,[]);
   } finally {await app.browser.close()}
 });
@@ -237,8 +226,8 @@ test('Sidebar explains when every front-page source is unavailable', {timeout:30
   try {
     await app.page.goto(url);
     await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').first().waitFor({timeout:15000});
-    await app.page.locator('#browse-toggle .wordmark-root').click();
-    const list=app.page.locator('#browse-list');
+    const reader = await openFrontPages(app.page);
+    const list = reader.locator('#app-list-body');
     assert(await waitFor(async()=>/could not load front\s+pages/i.test(await list.innerText()),10000));
     assert.equal(await list.locator('.browse-title-link').count(),0);
     assert.deepEqual(app.errors,[]);

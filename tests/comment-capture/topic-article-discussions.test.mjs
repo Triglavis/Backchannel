@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { fillComposer, launchApp, openComposer, waitFor } from "./harness.mjs";
+import { discussionRowMetrics, fillComposer, launchApp, openComposer, waitFor } from "./harness.mjs";
 
 const api = "https://topics.backchnnl.app/api/topics";
 const now = Math.floor(Date.now() / 1000);
@@ -14,13 +14,17 @@ const threadURL = (id) => "https://news.ycombinator.com/item?id=" + id;
 const hnItem = (id) => "https://hacker-news.firebaseio.com/v0/item/" + id + ".json";
 const address = "https://backchnnl.app/?topic=" + encodeURIComponent(topic.id);
 
-async function openTopic(t, { phone, discussion = true, compose = false, viewport, brief = ["Inspectors published the harbor report."], extraSources = [], responses = [], signedIn = false, local = stories, threads = [], values = {}, enabled = {}, holdURL, topHosts } = {}) {
+async function openTopic(t, { accentColor, phone, commentSort = "best", discussion = true, compose = false, viewport, brief = ["Inspectors published the harbor report."], extraSources = [], responses = [], signedIn = false, local = stories, threads = [], indexedPosts = [], values = {}, enabled = {}, holdURL, topHosts } = {}) {
 	const sources = stories.map((story, i) => ({ id: "s" + i, title: story.title, url: story.url,
 		publisher: new URL(story.url).hostname, excerpt: story.title + ".", publishedAt: null, sharedAt: null,
 		discussions: [{ source: "hn", url: threadURL(story.id), title: story.title, comments: story.comments }] }));
 	sources[0].discussions.push({ source: "reddit", title: "Reddit discussion", url: "https://www.reddit.com/r/ports/comments/abcde/harbor/", comments: 9000 });
 	sources[0].discussions.push({ source: "x", title: "Harbor update on X", url: "https://x.com/ports/status/123456", comments: 8000 });
-	for (const { sourceIndex = 0, ...thread } of threads) sources[sourceIndex].discussions.push(thread);
+	for (const { sourceIndex = 0, ...thread } of threads) {
+		const source = sources[sourceIndex];
+		if (thread.provenance === "publisher") (source.publisherDiscussions ||= []).push(thread);
+		else source.discussions.push(thread);
+	}
 	sources.push(...extraSources);
 	const article = { version: 1, topic, generatedAt: new Date().toISOString(), method: "synthesis", sources,
 		sections: [{ heading: "What happened", paragraphs: brief.map((text) => ({ text, sourceIds: ["s0","s1"] })) }], timeline: [] };
@@ -29,7 +33,7 @@ async function openTopic(t, { phone, discussion = true, compose = false, viewpor
 		hasTouch: Boolean(phone),
 		topHosts,
 		sharedStore: true,
-		settings: { sources: { hn: true, reddit: signedIn, x: signedIn, ...Object.fromEntries(threads.map(({ source }) => [source, true])), ...enabled },
+		settings: { accentColor, commentSort, sources: { hn: true, reddit: signedIn, x: signedIn, ...Object.fromEntries(threads.map(({ source }) => [source, true])), ...enabled },
 			updateCheck: false, sourceRefreshMinutes: 0,
 			frontPageMode: "topics", frontPageTopics: ["technology"] },
 		values: { ...values, "HNewhere:app_browse_topics": true,
@@ -37,7 +41,7 @@ async function openTopic(t, { phone, discussion = true, compose = false, viewpor
 		extraStories: stories,
 		responses: [
 			{ match: (url) => url === api, json: { version: 1, generatedAt: article.generatedAt, topics: [topic],
-				pages: stories.map(({ url }) => ({ key: url.slice(8), topicIds: [topic.id] })) } },
+				pages: stories.map(({ url }, i) => ({ key: url.slice(8), topicIds: [topic.id], posts: indexedPosts[i] })) } },
 			{ match: (url) => url === api + "/article?id=" + encodeURIComponent(topic.id), json: article }, ...responses,
 		],
 	});
@@ -68,6 +72,11 @@ async function openPhoneDiscussion(page, compose = false) {
 	if (compose) await page.locator("#app-bar-compose").tap();
 }
 
+async function commentAction(button, name = "Focus comment", method = "click") {
+	await button[method]();
+	await button.page().getByRole("menuitem", { name, exact:true })[method === "tap" ? "tap" : "click"]();
+}
+
 const feedList = (aside) => aside.getByRole("list", { name: "Comments across discussions" });
 const threadDetail = (aside) => aside.getByRole("region", { name: "Thread comments" });
 const threadContent = (detail) => detail.locator(".app-topic-thread-content");
@@ -75,6 +84,44 @@ const inspectionSources = count => Array.from({length: count}, (_, i) => ({
 	id: "ref" + i, publisher: "Survey station " + i, title: "Measurements from station " + i,
 	url: "https://station" + i + ".example/harbor", discussions: [],
 }));
+
+test("Topic Article keeps publisher citations link-only and uses published thread permalinks", async t => {
+	const known = "https://www.reddit.com/r/science/comments/real1";
+	const cited = "https://x.com/Reporter/status/818172";
+	const { page, aside, requests } = await openTopic(t, {
+		indexedPosts: [[["reddit:real1", 7, known], ["x:123", 3, "https://x.com/Reporter/status/999"]]],
+		threads: [{ source: "x", url: cited, title: "The publisher cited this post", provenance: "publisher", comments: null }],
+		enabled: { reddit: true, x: true }
+	});
+	await feedList(aside).getByText(/Comment 1 on Inspectors/).waitFor();
+	const indexed = page.locator('.app-topic-thread-title[data-topic-thread="' + known + '"]');
+	await indexed.waitFor({ state: "attached" });
+	assert.equal(await indexed.getAttribute("href"), known);
+	assert.equal(await page.locator('.app-topic-thread-title[data-topic-thread*="/status/999"]').count(), 0);
+	const reference = page.locator('.app-topic-thread-title[data-topic-thread="' + cited + '"]');
+	assert.equal(await reference.getAttribute("href"), cited);
+	await asideSources(aside).click();
+	assert.equal(await aside.locator('[data-discussion-key="x:818172"]').count(), 0);
+	assert.equal(requests.some(({url}) => url.includes("818172")), false);
+});
+
+test("topic Sources keeps indexed Reddit submissions and counts when only other replies can load", async (t) => {
+	const { aside } = await openTopic(t, {
+		enabled: { reddit: true, lemmy: true },
+		indexedPosts: [
+			[["reddit:abcde", 9010], ["reddit:cafe", 1200], ["lemmy:120", 0], ["x:123456", 8000]],
+			[["reddit:cafe", 1100]],
+		],
+		responses: [{ match: (url) => url.includes("photon-reddit.com"), status: 503 }],
+	});
+	await feedList(aside).getByText(/Comment 1 on Inspectors/).waitFor();
+	await asideSources(aside).click();
+	const menu = aside.getByRole("group", { name: "Filter discussions by source" });
+	assert.equal(await menu.locator("[data-discussion-key]").count(), 5);
+	assert.equal(await menu.locator('[data-discussion-key="reddit:cafe"]').locator("..").locator(".source-menu-count").textContent(), "1200");
+	assert.equal(await menu.locator('[data-discussion-key="reddit:cafe"]').count(), 1);
+	assert.equal(await aside.locator('[data-comment-key^="reddit:"]').count(), 0);
+});
 
 test("the phone Discussion button opens Topic Article replies over the current reading position", async (t) => {
 	const {page, aside} = await openTopic(t, {phone: true, discussion: false, extraSources: inspectionSources(22)});
@@ -94,6 +141,26 @@ test("the phone Discussion button opens Topic Article replies over the current r
 	await toggle.tap();
 	await aside.waitFor({state: "hidden"});
 	assert(Math.abs(await page.evaluate(() => window.scrollY) - articleTop) <= 1, "closing Discussion keeps the article at the same visible position");
+});
+
+for (const phone of [false, true]) test(`Topic Notes uses the discussion column on ${phone ? "phone" : "desktop"}`, async t => {
+	const { aside, errors } = await openTopic(t, { phone });
+	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
+	await aside.getByRole("button", { name: "Notes", exact: true }).click();
+	const pad = aside.getByRole("region", { name: "Article notes" });
+	const editor = pad.getByRole("textbox", { name: "Formatted article notes" });
+	await editor.waitFor();
+	assert(await waitFor(() => editor.evaluate(el => el.matches(":focus"))));
+	const box = await editor.boundingBox(), column = await aside.boundingBox();
+	assert(box.width >= column.width - 2 && box.height >= column.height - 160, JSON.stringify({ box, column }));
+	assert.equal(await editor.evaluate(el => getComputedStyle(el).borderTopWidth), "0px");
+	assert(await aside.locator(".app-discussion-actions").isHidden());
+	await editor.pressSequentially("Observations from the harbor");
+	await pad.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+	assert.equal(await pad.getByRole("textbox", { name: "Markdown article notes" }).inputValue(), "Observations from the harbor");
+	await aside.getByRole("button", { name: "Discussion", exact: true }).click();
+	await feedList(aside).waitFor();
+	assert.deepEqual(errors, []);
 });
 
 test("desktop Topic Articles and their discussions can scroll independently", async (t) => {
@@ -141,32 +208,32 @@ for (const phone of [false, true]) {
 		assert(await waitFor(async () => (await replies.count()) > firstPage), "scrolling the discussion loads the next comments");
 		const keys = await list.locator(".app-topic-comment-source").evaluateAll((nodes) => nodes.map((node) => node.href));
 		assert.equal(new Set(keys).size, keys.length);
-		const anchor = locator.getByRole("button", { name: /^focus$/i });
+		const anchor = locator.getByRole("button", { name: "Comment actions" });
 		await anchor.focus();
 		const scroller = aside.locator(".app-topic-discussion-scroll");
 		const position = await scroller.evaluate((node) => node.scrollTop);
-		await anchor.press("Enter");
+		await commentAction(anchor);
 		const detail = threadDetail(aside);
 		await threadContent(detail).getByText(/Comment 1 on Operators/).waitFor();
 		const banner = detail.locator(".app-topic-focus-banner");
 		const source = banner.getByRole("link", { name: "Hacker News" });
 		assert.equal(await source.getAttribute("href"), threadURL(stories[1].id));
 		assert.equal(await source.getAttribute("target"), "_blank");
-		assert(await banner.getByText("Focused comment", { exact: true }).isVisible());
+		assert(await aside.locator(".reader-discussion-tools").getByText("Focus mode", { exact: true }).isVisible());
 		assert.match(await banner.locator(".filter-banner-quote").textContent(), /commenter1.*Comment 1 on Operators/);
-		const clear = banner.getByRole("button", { name: "Show all comments" });
-		assert.equal(await banner.getByRole("button").count(), 1);
-		const appearance = await clear.evaluate((button) => {
-			const { width, height } = button.getBoundingClientRect();
-			const focus = button.closest(".app-discussion-focus-banner");
+		const clear = aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" });
+		assert.equal(await banner.getByRole("button").count(), 0);
+		const size = await clear.boundingBox();
+		assert(size.width > 80 && size.height >= 28);
+		const appearance = await banner.evaluate((focus) => {
 			const quote = getComputedStyle(focus.querySelector(".filter-banner-quote"));
 			const head = getComputedStyle(focus.querySelector(".filter-banner-head"));
-			return { width, height, quoteRule: quote.borderLeftWidth, divider: getComputedStyle(focus).borderBottomWidth,
+			return { quoteRule: quote.borderLeftWidth, divider: getComputedStyle(focus).borderBottomWidth,
 				sharedFont: quote.fontFamily === head.fontFamily, fontSize: quote.fontSize };
 		});
-		assert.deepEqual(appearance, { width: 15, height: 15, quoteRule: "2px", divider: "1px", sharedFont: true, fontSize: "12px" });
+		assert.deepEqual(appearance, { quoteRule: "2px", divider: "1px", sharedFont: true, fontSize: "12px" });
 		const body = threadContent(detail).locator(".app-topic-comment-body").first();
-		assert.equal(await body.evaluate((element) => getComputedStyle(element).fontSize), "13px");
+		assert.equal(await body.evaluate((element) => getComputedStyle(element).fontSize), phone ? "15px" : "13px");
 		assert.equal(await detail.getByRole("heading").count(), 0);
 		assert.equal(page.url(), address);
 		assert.equal(context.pages().length, 1);
@@ -176,7 +243,7 @@ for (const phone of [false, true]) {
 		await detail.waitFor({ state: "hidden" });
 		assert(await waitFor(() => anchor.evaluate((node) => node.getRootNode().activeElement === node)));
 		assert.equal(await scroller.evaluate((node) => node.scrollTop), position);
-		await anchor.press("Enter");
+		await commentAction(anchor);
 		await threadContent(detail).getByText(/Comment 1 on Operators/).waitFor();
 		await page.keyboard.press("Escape");
 		await detail.waitFor({ state: "hidden" });
@@ -214,6 +281,24 @@ test("scrolling one busy topic thread reaches its final comment without duplicat
 	assert.equal(links.length, comments.length);
 	assert.equal(reads().length, comments.length, "a comment is fetched once across scrolls");
 	assert.deepEqual(errors, []);
+});
+
+test("Newest waits for another source before showing a Topic Article’s first comments", async t => {
+	const thread = { source: "lemmy", url: "https://lemmy.world/post/15192", title: "Harbor inspection", comments: 1 };
+	const { aside, page } = await openTopic(t, { commentSort: "newest", threads: [thread], holdURL: hnItem(9741), responses: [
+		{ match: url => url === hnItem(9742), json: { id: 9742, kids: [] } },
+		{ match: url => new URL(url).searchParams.get("post_id") === "15192", json: { comments: [{
+			comment: { id: 920040, path: "0.920040", content: "Early report" }, creator: { name: "observer" },
+			counts: { score: 5 },
+		}] } },
+	] });
+	await page.waitForFunction(() => typeof window.__releaseTopicResponse === "function");
+	const bodies = feedList(aside).locator(".app-topic-comment-body");
+	await page.waitForTimeout(500);
+	assert.equal(await bodies.count(), 0);
+	await page.evaluate(() => window.__releaseTopicResponse());
+	await bodies.filter({ hasText: "Early report" }).waitFor();
+	await bodies.filter({ hasText: /Comment 1 on Inspectors/ }).waitFor();
 });
 
 test("Best ranks a slower core discussion ahead of the first reply batch from a side story", async (t) => {
@@ -309,7 +394,7 @@ test("Best appends a slow discussion after the comments already visible", async 
 	await items.nth(1).waitFor();
 	const first = await keys();
 	assert.deepEqual(first, ["lemmy:920010", "lemmy:920011"]);
-	const focus = items.first().getByRole("button", { name: "Focus" });
+	const focus = items.first().getByRole("button", { name: "Comment actions" });
 	await focus.focus();
 	await page.evaluate(() => window.__releaseTopicResponse());
 	await items.nth(3).waitFor();
@@ -440,13 +525,13 @@ test("a slow conversation lets earlier comments appear and cannot overwrite an o
 	await list.getByText(/Comment 1 on Inspectors/).waitFor();
 	await page.waitForFunction(() => typeof window.__releaseTopicResponse === "function");
 	assert.equal(await list.getByText(/Comment 1 on Operators/).count(), 0);
-	const trigger = list.getByRole("button", { name: /^focus$/i }).first();
-	await trigger.click();
+	const trigger = list.getByRole("button", { name: "Comment actions" }).first();
+	await commentAction(trigger);
 	const detail = threadDetail(aside);
 	await threadContent(detail).getByText(/Comment 1 on Inspectors/).waitFor();
 	await page.evaluate(() => window.__releaseTopicResponse());
 	assert(await threadContent(detail).getByText(/Comment 1 on Inspectors/).isVisible());
-	await detail.getByRole("button", { name: "Show all comments" }).click();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	const items = list.getByRole("listitem");
 	if (!(await list.getByText(/Comment 1 on Operators/).count())) await items.last().evaluate((node) => node.scrollIntoView({ block: "start" }));
 	await list.getByText(/Comment 1 on Operators/).waitFor();
@@ -457,7 +542,7 @@ test("phone Back closes a discussion before leaving a public topic with no local
 	const local = [{ ...stories[0], id: 9750, title: "Autumn harvest sets a new record", url: "https://orchard.example/harvest" }];
 	const { page, aside } = await openTopic(t, { phone: true, local });
 	const entry = feedList(aside).getByRole("listitem").filter({ hasText: /Comment 1 on Operators/ });
-	await entry.getByRole("button", { name: /^focus$/i }).tap();
+	await commentAction(entry.getByRole("button", { name: "Comment actions" }), "Focus comment", "tap");
 	assert.equal(await page.locator("#app-list-topic").isVisible(), false);
 	const detail = threadDetail(aside);
 	await threadContent(detail).getByText(/Comment 1 on Operators/).waitFor();
@@ -483,15 +568,16 @@ test("an unavailable and an empty conversation give way to replies from another 
 	] });
 	await feedList(aside).getByText(reply, { exact: true }).waitFor();
 	await aside.getByRole("button", { name: "Discussion sources" }).click();
-	const sourceChoice = aside.getByRole("checkbox", { name: thread.title, exact: true }).locator("xpath=ancestor::div[contains(@class, 'source-menu-entry')][1]");
-	assert.equal(await sourceChoice.getByRole("link", { name: "1 comment", exact: true }).textContent(), "1");
+	const sourceChoice = aside.locator(".source-menu-entry").filter({ has:page.locator('.discussion-thread-link[href="' + thread.url + '"]') });
+	assert.equal(await sourceChoice.locator(".source-menu-count").textContent(), "1");
 	await sourceChoice.getByRole("checkbox").press("Escape");
 	assert.equal(await aside.getByText("Comments couldn’t be loaded.", { exact: true }).count(), 0);
 	assert(requests.filter(({ url }) => url.includes("/api/v3/comment/list?post_id=112233")).every(({ anonymous }) => anonymous));
 	const first = await sourceThread(page, threadURL(stories[0].id));
 	await first.click();
 	const detail = threadDetail(aside);
-	await detail.getByRole("button", { name: "Retry comments" }).waitFor();
+	await detail.getByText("Comments couldn’t be loaded.", {exact:true}).waitFor();
+	assert.equal(await detail.getByRole("button", { name: "Retry comments" }).count(), 0);
 	const opened = context.waitForEvent("page");
 	const banner = detail.locator(".app-topic-focus-banner");
 	assert.equal(await banner.textContent(), "Only showing 1 discussion: Hacker\u00a0News");
@@ -503,7 +589,8 @@ test("an unavailable and an empty conversation give way to replies from another 
 	await original.close();
 	await page.bringToFront();
 	available = true;
-	await detail.getByRole("button", { name: "Retry comments" }).click();
+	await asideSources(aside).click();
+	await aside.getByRole("button", {name: "Refresh discussions"}).click();
 	await threadContent(detail).getByText(/Comment 1 on Inspectors/).waitFor();
 	await banner.getByRole("button", { name: "Show all discussions" }).click();
 	assert(await first.evaluate((node) => node.getRootNode().activeElement === node));
@@ -511,6 +598,9 @@ test("an unavailable and an empty conversation give way to replies from another 
 	const second = await sourceThread(page, threadURL(stories[1].id));
 	await second.click();
 	await threadContent(detail).getByText("No comments yet.", { exact: true }).waitFor();
+	assert(await aside.locator(".app-discussion-sort").isHidden(), "comments in the hidden feed do not count");
+	await detail.getByRole("button", { name: "Show all discussions" }).click();
+	await aside.locator(".app-discussion-sort").waitFor();
 });
 
 test("a feed with only failed reads can retry and distinguishes an empty thread", async (t) => {
@@ -520,10 +610,16 @@ test("a feed with only failed reads can retry and distinguishes an empty thread"
 		{ match: (url) => stories.some((story) => url === hnItem(story.id)), json: { kids: [] } },
 	] });
 	await aside.getByText("Comments couldn’t be loaded.", { exact: true }).waitFor();
+	const tools = aside.locator(".app-discussion-sort");
+	assert(await tools.isHidden(), "failed reads leave no empty tools row");
 	fail = false;
-	await aside.getByRole("button", { name: "Retry comments" }).click();
+	assert.equal(await aside.getByRole("button", {name: "Retry comments"}).count(), 0);
+	await asideSources(aside).click();
+	await aside.getByRole("button", {name: "Refresh discussions"}).click();
 	await aside.getByText("No comments yet.", { exact: true }).waitFor();
 	assert.equal(await aside.locator(".app-topic-comment-body").count(), 0);
+	assert(await tools.isHidden());
+	assert(await asideSources(aside).isVisible());
 });
 
 test("automatic comments avoid social sessions even when those sources are enabled", async (t) => {
@@ -603,11 +699,14 @@ test("the feed includes public Lobsters, Lemmy and Bluesky replies from their kn
 	for (const [index, thread] of threads.entries()) {
 		const row = list.getByRole("listitem").filter({ hasText: expected[index] });
 		await row.getByText(expected[index], { exact: true }).waitFor();
-		await row.getByRole("button", { name: /^focus$/i }).click();
+		const metrics = { source: thread.source, visible: true, centered: true, aligned: true, collapseIcons: 0 };
+		assert.deepEqual(await discussionRowMetrics(row), metrics);
+		await commentAction(row.getByRole("button", { name: "Comment actions" }));
 		const detail = threadDetail(aside);
 		await threadContent(detail).getByText(expected[index], { exact: true }).waitFor();
+		assert.deepEqual(await discussionRowMetrics(detail.locator("[data-comment-key]").filter({ hasText: expected[index] })), metrics);
 		assert.equal(await detail.locator(".app-topic-focus-banner .app-discussion-byline a").getAttribute("href"), thread.url);
-		await detail.getByRole("button", { name: "Show all comments" }).click();
+		await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	}
 	assert.equal(await aside.getByText("An observer explains the inspection.", { exact: true }).count(), 0);
 	assert(requests.filter(({ url }) => /public\.api\.bsky\.app|lobste\.rs|lemmy\.world/.test(url)).every(({ method, anonymous, hasBody }) => method === "GET" && anonymous && hasBody === undefined));
@@ -964,7 +1063,7 @@ test("cached X replies remain available without accessing X or showing the origi
 	await row.getByText("An actual saved X reply").waitFor();
 	assert.equal(await aside.getByText("Original X post").count(), 0);
 	assert.equal(await row.getByRole("link", { name: "Open comment on X in a new tab" }).getAttribute("href"), "https://x.com/pilot/status/123459");
-	await row.getByRole("button", { name: /^focus$/i }).click();
+	await commentAction(row.getByRole("button", { name: "Comment actions" }));
 	await threadContent(threadDetail(aside)).getByText("An actual saved X reply").waitFor();
 	assert.equal(requests.some(({ url }) => /(^|\.)x\.com$/.test(new URL(url).hostname)), false);
 });
@@ -1136,13 +1235,13 @@ test("clearing focus after a full Reddit read restores the original archived rep
 		{ match: (url) => new URL(url).hostname === "www.reddit.com" && url.includes("/comments/abcde/") && url.includes(".json"), json: [null, { data: { children } }] },
 	] });
 	const list = feedList(aside);
-	const original = list.getByRole("listitem").filter({ hasText: "Archived observation 0" }).getByRole("button", { name: /^focus$/i });
+	const original = list.getByRole("listitem").filter({ hasText: "Archived observation 0" }).getByRole("button", { name: "Comment actions" });
 	await original.focus();
 	const keys = await list.locator(".app-topic-comment-source").evaluateAll((links) => links.map((link) => link.href));
-	await original.press("Enter");
+	await commentAction(original);
 	const detail = threadDetail(aside);
 	await threadContent(detail).getByText("Archived observation 0", { exact: true }).waitFor();
-	await detail.getByRole("button", { name: "Show all comments" }).click();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	await list.waitFor();
 	assert.deepEqual(await list.locator(".app-topic-comment-source").evaluateAll((links) => links.map((link) => link.href)), keys);
 	assert(await original.evaluate((node) => node.getRootNode().activeElement === node));
@@ -1152,18 +1251,39 @@ const asideSort = (aside) => aside.getByRole("button", { name: /^Sort (Best|Olde
 const asideSources = (aside) => aside.getByRole("button", { name: /discussion sources/i });
 
 test("the topic header matches the regular discussion header's controls and alignment", async (t) => {
-	const { aside } = await openTopic(t);
+	const { page, aside } = await openTopic(t, { viewport: {width: 1600, height: 850} });
 	const measure = (button) => {
 		const bar = button.closest("aside, header");
 		const sort = bar.querySelector(".settings-select-toggle");
 		const left = sort.getBoundingClientRect(), right = button.getBoundingClientRect();
 		const heading = bar.querySelector("h2")?.getBoundingClientRect();
+		const inset = bar.getBoundingClientRect().left + parseFloat(getComputedStyle(bar).paddingLeft);
 		const size = (node, box) => [box.width, box.height, getComputedStyle(node).borderTopLeftRadius, getComputedStyle(node).borderTopWidth];
-		return { buttons: [size(sort, left), size(button, right)], gap: right.left - left.right,
-			titleAligned: heading && heading.right <= left.left && Math.abs((heading.top + heading.bottom - right.top - right.bottom) / 2) <= 2 };
+		const compose = bar.querySelector("#app-bar-compose").getBoundingClientRect();
+		const noSearch = !bar.querySelector("input[type=search]");
+		const aligned = (a, b) => a.right <= b.left && Math.abs((a.top + a.bottom - b.top - b.bottom) / 2) <= 2;
+		return { buttons: [size(sort, left), size(button, right)],
+			headerAligned: !bar.querySelector(".discussion-close") && aligned(heading, right) && Math.abs(heading.left - inset) < 1,
+			toolsAligned: noSearch && aligned(right, left) && aligned(left, compose) && left.width === right.width && left.height === right.height };
 	};
 	const sources = asideSources(aside);
+	await asideSort(aside).waitFor();
 	const topic = await sources.evaluate(measure);
+	const divider = aside.locator(".app-topic-divider");
+	assert.equal(await divider.evaluate(node => getComputedStyle(node, "::after").content), "none");
+	const box = await divider.boundingBox();
+	const header = await sources.evaluate(button => {
+		const rect = button.closest("header").getBoundingClientRect();
+		return {left: rect.left, right: rect.right};
+	});
+	const panel = await aside.boundingBox();
+	assert(Math.abs(header.left - box.x - box.width / 2) <= 1, JSON.stringify({header, box}));
+	assert(Math.abs(header.right - panel.x - panel.width) <= 1);
+	await page.mouse.move(box.x + box.width/2, box.y + box.height/2);
+	await page.mouse.down();
+	await page.mouse.move(box.x - 30, box.y + box.height/2, {steps: 4});
+	await page.mouse.up();
+	assert((await divider.boundingBox()).x < box.x - 15);
 	const regular = await launchApp({ sharedStore: true, settings: { sources: { hn: true }, frontPageMode: "sources", updateCheck: false } });
 	t.after(() => regular.browser.close());
 	await regular.page.goto("https://backchnnl.app/");
@@ -1172,8 +1292,10 @@ test("the topic header matches the regular discussion header's controls and alig
 	await regular.page.locator(".discussion-progress-strip:not([aria-hidden=true])").waitFor({ state: "hidden" });
 	const sidebar = await regular.page.locator("#app-discussion-meta .page-header-disclosure:visible").evaluate(measure);
 	assert.deepEqual(topic.buttons, sidebar.buttons);
-	assert(Math.abs(topic.gap - sidebar.gap) <= 1, `topic gap ${topic.gap}, sidebar gap ${sidebar.gap}`);
-	assert(topic.titleAligned);
+	for (const metrics of [topic, sidebar]) {
+		assert(metrics.headerAligned);
+		assert(metrics.toolsAligned);
+	}
 	assert(await sources.evaluate((button) => button.textContent.trim() === "" && Boolean(button.title)));
 });
 
@@ -1190,10 +1312,16 @@ for (const [width, withoutPopover, paper] of [[1280, false, "paper"], [320, fals
 		await page.setViewportSize({ width, height: width === 320 ? 450 : 600 });
 		await feedList(aside).getByText(/Comment 1 on Inspectors/).waitFor();
 		const sources = asideSources(aside);
+		assert(await aside.locator(".discussion-switch").evaluate(tabs => {
+			const header = tabs.closest("header");
+			const start = header.getBoundingClientRect().left + parseFloat(getComputedStyle(header).paddingLeft);
+			return Math.abs(tabs.getBoundingClientRect().left - start) < 1 &&
+				tabs.getBoundingClientRect().right <= header.querySelector(".app-discussion-actions").getBoundingClientRect().left;
+		}));
 		await sources.click();
 		const menu = aside.getByRole("group", { name: "Filter discussions by source" });
 		if (withoutPopover) assert(await page.locator("#app-bar-back").isHidden(), "the floating Back button yields to the open menu");
-		assert.equal(await menu.locator(".source-group-disclosure").count(), 0);
+		await menu.getByRole("button", { name: /Hacker News discussions/ }).click();
 		const last = menu.getByRole("checkbox").last();
 		await menu.evaluate((el) => { el.scrollTop = el.scrollHeight; });
 		const geometry = await menu.evaluate((el) => {
@@ -1208,7 +1336,7 @@ for (const [width, withoutPopover, paper] of [[1280, false, "paper"], [320, fals
 				box.top >= Math.max(0, pane.top) && box.bottom <= Math.min(innerHeight, pane.bottom) + 1,
 				usable: edgesReachable && el.contains(hit) && el.scrollWidth <= el.clientWidth + 1 };
 		});
-		assert.deepEqual(geometry, { width: 300, within: true, usable: true });
+		assert.deepEqual(geometry, { width: 280, within: true, usable: true });
 		await last.uncheck();
 		assert.equal(await last.isChecked(), false);
 		await last.press("Escape");
@@ -1225,7 +1353,7 @@ for (const [width, withoutPopover, paper] of [[1280, false, "paper"], [320, fals
 	});
 }
 
-test("scrolling a phone topic toolbar out of view dismisses its Sources menu", async (t) => {
+test("scrolling phone comments dismisses Sources and keeps the discussion toolbar visible", async (t) => {
 	const { page, aside } = await openTopic(t, { phone: true });
 	const toggle = asideSources(aside);
 	await feedList(aside).getByText(/Comment 1 on Inspectors/).waitFor();
@@ -1233,7 +1361,7 @@ test("scrolling a phone topic toolbar out of view dismisses its Sources menu", a
 	const menu = aside.getByRole("group", { name: "Filter discussions by source" });
 	await menu.waitFor();
 	await toggle.evaluate((el) => el.closest(".app-topic-discussion-scroll").scrollBy(0, 160));
-	assert(await waitFor(() => toggle.evaluate((el) => el.getBoundingClientRect().bottom <= el.closest(".app-topic-discussion-scroll").getBoundingClientRect().top)));
+	assert(await toggle.evaluate(el => el.getBoundingClientRect().top >= el.closest(".app-topic-discussion-scroll").getBoundingClientRect().top));
 	await menu.waitFor({ state: "hidden" });
 	assert.equal(await toggle.getAttribute("aria-expanded"), "false");
 });
@@ -1463,6 +1591,7 @@ test("topic Sources retains focus on a flat source when comment counts arrive", 
 	const trigger = asideSources(aside);
 	await trigger.press("Enter");
 	const menu = aside.getByRole("group", { name: "Filter discussions by source" });
+	await menu.getByRole("button", { name: /Hacker News discussions/ }).click();
 	const leaf = menu.getByRole("checkbox", { name: threads[0].title, exact: true });
 	assert(await leaf.isVisible(), "Hacker News threads are directly visible in Sources");
 	const entry = menu.locator(".source-menu-entry").filter({ has: page.getByRole("checkbox", { name: title, exact: true }) });
@@ -1470,21 +1599,21 @@ test("topic Sources retains focus on a flat source when comment counts arrive", 
 		const height = label.getBoundingClientRect().height;
 		return Math.round(height / parseFloat(getComputedStyle(label).lineHeight));
 	});
-	assert.equal(lines, 2);
-	const initialCount = entry.getByRole("link", { name: "3 comments" });
-	assert.equal(await initialCount.textContent(), "3");
+	assert.equal(lines, 1);
+	const initialCount = entry.getByRole("link");
+	assert.equal(await entry.locator(".source-menu-count").textContent(), "3");
 	await initialCount.focus();
 	await page.evaluate(() => window.__releaseTopicResponse());
-	const updatedCount = entry.getByRole("link", { name: "4 comments" });
+	const updatedCount = entry.getByRole("link");
 	await updatedCount.waitFor();
-	assert.equal(await updatedCount.textContent(), "4");
+	assert(await waitFor(async () => await entry.locator(".source-menu-count").textContent() === "4"));
 	assert(await updatedCount.evaluate((link) => link.matches(":focus")));
 	await updatedCount.press("Escape");
 	assert(await trigger.evaluate((button) => button.matches(":focus")));
 	await trigger.press("Enter");
 	assert(await leaf.isVisible());
 	assert(await updatedCount.evaluate((link) => link.matches(":focus")));
-	assert.equal(await menu.getByRole("checkbox", { name: "All sources", exact: true }).isChecked(), true);
+	assert.equal(await menu.getByRole("button", {name:"Show all discussions"}).count(),0);
 	assert.deepEqual(errors, []);
 });
 
@@ -1502,28 +1631,32 @@ test("topic Sources filters all, platforms and individual threads and syncs the 
 	assert(await sources.count(), "the Topic Article exposes its own discussion source picker");
 	await sources.press("Enter");
 	const group = aside.getByRole("group", { name: "Filter discussions by source" });
-	const all = group.getByRole("checkbox", { name: "All sources", exact: true });
+	const all = group.getByRole("button", {name:"Show all discussions",exact:true});
 	const platform = group.getByRole("checkbox", { name: "Hacker News", exact: true });
 	await platform.uncheck();
 	await aside.getByText("No discussions selected.").waitFor();
-	assert.equal(await all.isChecked(), false);
+	assert(await aside.locator(".app-discussion-sort").isHidden());
+	assert(await all.isVisible());
+	const heights = await group.locator(".source-menu-row, .source-menu-actions button").evaluateAll(nodes =>
+		nodes.map(node => node.getBoundingClientRect().height).filter(Boolean));
+	assert(heights.length >= 3 && heights.every(height => height === heights[0]), JSON.stringify(heights));
 	await group.getByRole("checkbox", { name: stories[1].title, exact: true }).check();
 	assert(await platform.evaluate((box) => box.indeterminate));
-	assert(await all.evaluate((box) => box.indeterminate));
+	assert(await all.isVisible());
 	await list.getByText(/Comment 1 on Operators/).waitFor();
 	assert.equal(await list.getByText(/Comment 1 on Inspectors/).count(), 0);
 	const before = requests.filter(({ url }) => url === hnItem(stories[0].id)).length;
 	revised = true;
-	await group.getByRole("button", { name: "Sync" }).click();
+	await group.getByRole("button", { name: "Refresh discussions" }).click();
 	await list.getByText(published).waitFor();
 	assert.equal(requests.filter(({ url }) => url === hnItem(stories[0].id)).length, before);
-	if (await group.isVisible()) await group.getByRole("checkbox", { name: "All sources" }).press("Escape");
+	if (await group.isVisible()) await all.press("Escape");
 	assert(await sources.evaluate((button) => button.matches(":focus")));
 	const filtered = aside.locator(".app-topic-feed .app-discussion-focus-banner");
 	assert.equal(await filtered.getByRole("link", { name: "Hacker News" }).getAttribute("href"), threadURL(stories[1].id));
-	const focus = list.getByRole("listitem").filter({ hasText: published }).getByRole("button", { name: /^focus$/i });
-	await focus.tap();
-	await threadDetail(aside).getByRole("button", { name: "Show all comments" }).tap();
+	const focus = list.getByRole("listitem").filter({ hasText: published }).getByRole("button", { name: "Comment actions" });
+	await commentAction(focus, "Focus comment", "tap");
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).tap();
 	assert(await waitFor(() => focus.evaluate((button) => button.matches(":focus"))));
 	assert.equal(await list.getByText(/Comment 1 on Inspectors/).count(), 0);
 	await filtered.getByRole("button", { name: "Show all discussions" }).tap();
@@ -1533,25 +1666,27 @@ test("topic Sources filters all, platforms and individual threads and syncs the 
 	assert.deepEqual(errors, []);
 });
 
-test("mixed Topic Article comments have inline reply, focus, save and collapse actions", async (t) => {
+test("mixed Topic Article comments have inline replies and menu actions for focusing and saving", async (t) => {
 	const { aside, store } = await openTopic(t);
 	const feed = feedList(aside);
 	const row = feed.getByRole("listitem").filter({ hasText: /Comment 2 on Operators/ });
 	const byline = row.locator(".comment-attribution");
-	const controls = byline.locator(".comment-attribution-actions button");
-	await controls.last().waitFor();
-	assert.deepEqual(await controls.allTextContents(), ["reply", "focus", "save", "[–]"]);
+	await byline.locator(".comment-more").waitFor();
+	assert.equal(await byline.locator("button:visible").count(), 1);
 	assert(await byline.evaluate((node) => node.nextElementSibling.matches(".app-topic-comment-body")));
-	const reply = byline.getByRole("button", { name: /^reply$/i });
-	await reply.click();
+	await commentAction(byline.locator(".comment-more"), "Reply");
 	await row.getByRole("textbox").fill("A reply started in the mixed feed");
-	await reply.click();
-	await byline.getByRole("button", { name: /^save$/i }).click();
+	await commentAction(byline.locator(".comment-more"), "Close reply");
+	await commentAction(byline.locator(".comment-more"), "Save comment");
 	assert(await waitFor(() => store.get("HNewhere:favorites")?.some((item) =>
 		item.focus === "hn:974201" && item.parent === "9742" && item.page === "journal.example/findings")));
-	await byline.getByRole("button", { name: "Collapse comment" }).click();
+	assert.equal(await byline.locator(".toggle").count(), 0);
+	const gutter = row.locator(".comment-gutter");
+	await gutter.hover();
+	assert.equal(await gutter.evaluate(node => getComputedStyle(node, "::before").content), "none");
+	await gutter.click();
 	await row.locator(".app-topic-comment-body").waitFor({ state: "hidden" });
-	await byline.getByRole("button", { name: "Expand comment" }).click();
+	await byline.click();
 	assert(await row.locator(".app-topic-comment-body").isVisible());
 	assert(await feed.isVisible());
 });
@@ -1574,14 +1709,24 @@ test("Focus keeps the selected comment, its ancestors and its replies", async (t
 	const { aside, page } = await openTopic(t, { responses, values: { "HNewhere:collapsed_comments": ["hn:" + parent] } });
 	const feed = feedList(aside);
 	await feed.getByText("Reply to selected comment", { exact: true }).waitFor();
-	const focus = feed.locator('[data-comment-key="hn:' + selected + '"]').getByRole("button", { name: /^focus$/i });
-	await focus.click();
+	const focus = feed.locator('[data-comment-key="hn:' + selected + '"]').getByRole("button", { name: "Comment actions" });
+	await commentAction(focus);
 	const detail = threadDetail(aside);
 	const visible = () => detail.locator(".app-topic-comment-body:visible").allTextContents();
 	await threadContent(detail).getByText("Reply to selected comment", { exact: true }).waitFor();
 	assert.deepEqual(await visible(), ["Root context", "Selected comment", "Reply to selected comment"]);
+	const tree = detail.locator("li[data-comment-key]");
+	assert.deepEqual(await tree.evaluateAll(nodes => nodes.map(node => [
+		node.dataset.branch, node.classList.contains("has-children"), getComputedStyle(node).borderTopWidth,
+		getComputedStyle(node,"::before").display, node.querySelectorAll(".branch-rail").length,
+	])), [["0",true,"0px","none",0],["1",true,"0px","block",0],["2",false,"0px","block",0]]);
+	await tree.nth(1).locator(".comment-gutter").click();
+	await tree.nth(2).waitFor({state:"detached"});
+	assert.equal(await tree.nth(1).evaluate(node=>node.classList.contains("has-children")), false);
+	await tree.nth(1).locator(".comment-gutter").click();
+	await tree.nth(2).waitFor();
 	assert.equal(await detail.getByRole("button", { name: "Show more replies" }).count(), 0);
-	await detail.getByRole("button", { name: "Show all comments" }).click();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	await feed.waitFor();
 	assert.equal(await feed.locator('[data-comment-key="hn:' + parent + '"] .app-topic-comment-body').isVisible(), false);
 	assert(await focus.evaluate((button) => button.getRootNode().activeElement === button));
@@ -1591,25 +1736,24 @@ test("Focus keeps the selected comment, its ancestors and its replies", async (t
 test("thread controls target the chosen comment, preserve drafts, and save under its source article", async (t) => {
 	const { aside, store, page, errors } = await openTopic(t, { values: { "HNewhere:comment_draft:9742": "Draft from the Reader discussion" } });
 	const root = feedList(aside).getByRole("listitem").filter({ hasText: /Comment 2 on Operators/ });
-	await root.getByRole("button", { name: /^focus$/i }).click();
+	await commentAction(root.getByRole("button", { name: "Comment actions" }));
 	const detail = threadDetail(aside);
 	const row = detail.getByRole("listitem").filter({ hasText: /Comment 2 on Operators/ });
 	await row.waitFor();
 	assert.equal(await detail.getByRole("listitem").count(), 1);
-	const reply = row.getByRole("button", { name: /^reply$/i });
-	assert(await reply.count(), "thread actions are available for the selected source comment");
+	const actions = row.locator(".comment-more");
 	assert(await row.evaluate((li) => li.matches(":focus")));
-	await reply.click();
+	await commentAction(actions, "Reply");
 	const field = row.getByRole("textbox");
 	await field.fill("Comment draft for the second port report");
-	await detail.getByRole("button", { name: "Show all comments" }).click();
-	assert(await root.getByRole("button", { name: /^focus$/i }).evaluate((button) => button.matches(":focus")));
-	await root.getByRole("button", { name: /^focus$/i }).click();
-	await reply.click();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
+	assert(await root.getByRole("button", { name: "Comment actions" }).evaluate((button) => button.matches(":focus")));
+	await commentAction(root.getByRole("button", { name: "Comment actions" }));
+	await commentAction(actions, "Reply");
 	await field.waitFor();
 	assert(await waitFor(async () => (await field.inputValue()) === "Comment draft for the second port report"));
-	await reply.click();
-	await row.getByRole("button", { name: /^save$/i }).click();
+	await commentAction(actions, "Close reply");
+	await commentAction(row.locator(".comment-more"), "Save comment");
 	assert(await waitFor(() => store.get("HNewhere:favorites")?.some((item) => item.focus === "hn:974201" && item.parent === "9742" && item.url === stories[1].url && item.page === "journal.example/findings")));
 	await row.getByRole("button", { name: "Collapse comment" }).click();
 	assert.equal(await row.locator(".app-topic-comment-body").isVisible(), false);
@@ -1632,12 +1776,15 @@ test("the thread vote and reply controls address the selected Hacker News item",
 		text: '<a id="up_974201" href="vote?id=974201&amp;how=up">up</a>' }] });
 	await context.route("https://news.ycombinator.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<p>Fixture discussion</p>" }));
 	const origin = feedList(aside).getByRole("listitem").filter({ hasText: /Comment 2 on Operators/ });
-	await origin.getByRole("button", { name: /^focus$/i }).click();
+	await origin.locator(".reader-comment-vote:not(.hidden)").waitFor({ state: "attached" });
+	await origin.locator(".comment-more").click();
+	await page.getByRole("menuitem", { name: "Upvote on Hacker News" }).waitFor();
+	await page.keyboard.press("Escape");
+	assert.equal(await origin.locator(".comment-vote-slot .vote-button").count(), 0);
+	await commentAction(origin.getByRole("button", { name: "Comment actions" }));
 	const row = threadDetail(aside).getByRole("listitem").filter({ hasText: /Comment 2 on Operators/ });
 	await row.waitFor();
-	const reply = row.getByRole("button", { name: /^reply$/i });
-	assert(await reply.count(), "reply is available on this source");
-	await reply.click();
+	await commentAction(row.locator(".comment-more"), "Reply");
 	const composer = row.locator(".comment-composer");
 	await composer.getByRole("textbox").fill("A reply for this harbor survey");
 	const popup = context.waitForEvent("page");
@@ -1648,7 +1795,7 @@ test("the thread vote and reply controls address the selected Hacker News item",
 	await helper.close();
 	await page.bringToFront();
 	const votePopup = context.waitForEvent("page");
-	await row.getByRole("button", { name: "Upvote on Hacker News" }).click();
+	await commentAction(row.locator(".comment-more"), "Upvote on Hacker News");
 	const voter = await votePopup;
 	await voter.waitForURL((url) => url.hostname === "news.ycombinator.com" && url.searchParams.get("id") === String(comment));
 	assert([...store.values()].some((value) => value?.kind === "vote" && value.storyID === "9742" && value.item === String(comment)));
@@ -1714,8 +1861,9 @@ test("a topic draft survives an immediate reload after opening and leaving a thr
 		const target = box.querySelector(".compose-target");
 		target.focus();
 		target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-		pane.querySelector(".app-topic-feed-focus").click();
-		pane.querySelector('.app-topic-thread-detail button[aria-label="Show all comments"]').click();
+		pane.querySelector(".comment-more").click();
+		[...pane.getRootNode().querySelectorAll("#app-row-menu button")].find(button => button.textContent === "Focus comment").click();
+		pane.querySelector('.reader-discussion-tools button[aria-label="Show all comments"]').click();
 		return !pane.querySelector(".app-topic-thread-detail") && field.textContent === message;
 	}, text);
 	assert(entered);
@@ -1738,9 +1886,9 @@ test("the mixed topic message bar keeps its draft and saves a note to the select
 	const field = aside.getByRole("textbox", { name: /Add a comment/ });
 	assert(await field.isVisible(), "the phone feed offers the message bar");
 	await fillComposer(field, "A local note about the operator interviews");
-	await feedList(aside).getByRole("button", { name: /^focus$/i }).first().tap();
+	await commentAction(feedList(aside).getByRole("button", { name: "Comment actions" }).first(), "Focus comment", "tap");
 	assert.equal(await threadDetail(aside).getByRole("textbox", { name: /Add a comment/ }).innerText(), "");
-	await threadDetail(aside).getByRole("button", { name: "Show all comments" }).tap();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).tap();
 	assert.equal(await field.innerText(), "A local note about the operator interviews");
 	assert(await waitFor(() => [...store.values()].includes("A local note about the operator interviews")));
 	await page.reload();
@@ -1764,17 +1912,18 @@ test("the mixed topic message bar keeps its draft and saves a note to the select
 });
 
 test("the phone message bar keeps its app-sized typography, Aa colors and draft", async (t) => {
-	const { aside, page, store, errors } = await openTopic(t, { phone: true, compose: true, values: { "HNewhere:reader_font": "georgia" } });
+	const { aside, page, store, errors } = await openTopic(t, { accentColor: "#6334b2", phone: true, compose: true, values: { "HNewhere:reader_font": "georgia" } });
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
 	const field = aside.getByRole("textbox", { name: /Add a comment/ });
 	const send = aside.getByRole("button", { name: "Add a comment", exact: true });
 	const destination = aside.getByRole("group", { name: "Choose a discussion" });
+	await page.locator("#app-bar-expand").tap();
 	const appearance = page.getByRole("button", { name: "Style settings", exact: true }).filter({ visible: true });
 	assert(await aside.evaluate((node) => node.scrollWidth <= node.clientWidth + 1), "the blank field fits on a phone");
 	await fillComposer(field, "Keep the harbor report draft while filtering");
-	for (const [paper, background, ink, link] of [
-		["night", "rgb(18, 18, 18)", "rgb(216, 216, 216)", "rgb(143, 201, 165)"],
-		["sepia", "rgb(244, 236, 216)", "rgb(59, 46, 30)", "rgb(123, 74, 18)"],
+	for (const [paper, background, ink] of [
+		["night", "rgb(18, 18, 18)", "rgb(216, 216, 216)"],
+		["sepia", "rgb(244, 236, 216)", "rgb(59, 46, 30)"],
 	]) {
 		await appearance.tap();
 		await page.locator('[data-reader-page="' + paper + '"]').tap();
@@ -1795,7 +1944,12 @@ test("the phone message bar keeps its app-sized typography, Aa colors and draft"
 				size: parseFloat(getComputedStyle(node).fontSize),
 			};
 		});
-		assert.deepEqual([style.paper, style.ink, style.comment, style.label], [background, ink, link, background]);
+		assert.deepEqual([style.paper, style.ink], [background, ink]);
+		const tab = aside.locator('.discussion-switch [aria-pressed="true"]');
+		assert.deepEqual([style.comment, style.label], await tab.evaluate(el =>
+			[getComputedStyle(el).backgroundColor, getComputedStyle(el).color]));
+		const [r, g, b] = style.comment.match(/\d+/g).map(Number);
+		assert(b > r && r > g, "the composer uses the selected purple across light and dark paper");
 		assert.match(style.articleFace, /Georgia/);
 		assert.notEqual(style.face, style.articleFace);
 		assert.equal(style.placeholder, style.secondary);
@@ -1860,10 +2014,10 @@ test("a source discussion can load the next replies and resume there after focus
 	await more.click();
 	await threadContent(detail).getByText(/Comment 17 on Inspectors/).waitFor();
 	await threadContent(detail).getByText(/Comment 1 on Inspectors/).waitFor();
-	const trigger = detail.getByRole("listitem").filter({ hasText: /Comment 17 on Inspectors/ }).getByRole("button", { name: /^focus$/i });
-	await trigger.click();
+	const trigger = detail.getByRole("listitem").filter({ hasText: /Comment 17 on Inspectors/ }).getByRole("button", { name: "Comment actions" });
+	await commentAction(trigger);
 	assert.equal(await more.count(), 0);
-	await detail.getByRole("button", { name: "Show all comments" }).click();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	await threadContent(detail).getByText(/Comment 1 on Inspectors/).waitFor();
 	assert(await trigger.evaluate((button) => button.matches(":focus")));
 	assert(await more.isVisible());
@@ -1881,7 +2035,7 @@ test("sync in an open topic thread reloads comments beyond the mixed feed previe
 	await threadContent(detail).getByText(/Comment 12 on Inspectors/).waitFor();
 	revised = true;
 	await asideSources(aside).click();
-	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Sync" }).click();
+	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Refresh discussions" }).click();
 	assert(await waitFor(async () => (await threadContent(detail).getByText("Revised after the hydrographic survey.").count()) === 1), "sync retrieves fresh bodies throughout the inline discussion");
 });
 
@@ -1905,12 +2059,12 @@ for (const phone of [false, true]) {
 		await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
 		const offset = () => row.evaluate((element) => element.getBoundingClientRect().top - element.closest(".app-topic-discussion-scroll").getBoundingClientRect().top);
 		const before = await offset();
-		await row.getByRole("button", { name: /^focus$/i }).click();
-		const clear = detail.getByRole("button", { name: "Show all comments", exact: true });
+		await commentAction(row.getByRole("button", { name: "Comment actions" }));
+		const clear = aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments", exact: true });
 		await clear.waitFor();
 		revised = true;
 		await asideSources(aside).click();
-		await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Sync" }).click();
+		await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Refresh discussions" }).click();
 		assert(await waitFor(async () => (await detail.getByText(updatedSelection, { exact: true }).count()) ||
 			(await detail.getByText(updatedFirst, { exact: true }).count())), "the updated thread has rendered");
 		assert(await clear.isVisible(), "the focused reply remains selected during Sync");
@@ -1943,11 +2097,12 @@ test("topic thread sync keeps unavailable replies while applying confirmed chang
 	await detail.getByText(/Comment 32 on Inspectors/).waitFor();
 	const sync = async () => {
 		await asideSources(aside).click();
-		await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Sync" }).click();
+		await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Refresh discussions" }).click();
 	};
 	phase = "offline";
 	await sync();
-	await detail.getByRole("button", { name: "Retry comments", exact: true }).waitFor();
+	assert(await waitFor(async () => !await detail.locator('[aria-busy="true"]').count()));
+	assert.equal(await detail.getByRole("button", {name: "Retry comments"}).count(), 0);
 	assert(await detail.getByText(/Comment 32 on Inspectors/).isVisible(), "an unavailable discussion retains the previously loaded replies");
 	phase = "partial";
 	await sync();
@@ -1980,7 +2135,7 @@ test("a pending thread sync leaves a newly opened topic discussion selected", as
 	await detail.getByText(/Comment 1 on Inspectors/).waitFor();
 	revised = true;
 	await asideSources(aside).click();
-	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Sync" }).click();
+	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Refresh discussions" }).click();
 	await page.waitForFunction(() => typeof window.__releaseTopicResponse === "function");
 	await (await sourceThread(page, threadURL(stories[1].id))).click();
 	const second = detail.getByText(/Comment 1 on Operators/);
@@ -2001,8 +2156,8 @@ test("syncing an opened Reddit thread updates its reply in the mixed topic feed"
 	const { aside, page, errors } = await openTopic(t, { signedIn: true, enabled: { x: false }, responses: [
 		{ match: (url) => url.includes("/api/comments/search?"), json: { data: [record(old)] } },
 		{ match: (url) => url.includes("/api/comments/tree?"), get json() { return { data: children() }; } },
-		{ match: (url) => new URL(url).hostname === "www.reddit.com" && url.includes("/comments/abcde/") && url.includes(".json"),
-			get json() { return [null, { data: { children: children() } }]; } },
+		{ match: (url) => new URL(url).origin === "https://www.reddit.com" && new URL(url).pathname === "/r/ports/comments/abcde.json",
+			get json() { return [{ data: { children: [{ kind: "t3", data: { id: "abcde" } }] } }, { data: { children: children() } }]; } },
 		...stories.map(({ id }) => ({ match: (url) => url === hnItem(id), json: { id, type: "story", kids: [id * 100] } })),
 	] });
 	const list = feedList(aside);
@@ -2015,7 +2170,7 @@ test("syncing an opened Reddit thread updates its reply in the mixed topic feed"
 	await detail.getByText(old, { exact: true }).waitFor();
 	revised = true;
 	await asideSources(aside).click();
-	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Sync" }).click();
+	await aside.getByRole("group", { name: "Filter discussions by source" }).getByRole("button", { name: "Refresh discussions" }).click();
 	await detail.getByText(edited, { exact: true }).waitFor();
 	await detail.getByRole("button", { name: "Show all discussions" }).click();
 	assert(await list.getByText(edited, { exact: true }).isVisible(), "the mixed feed reflects the refreshed Reddit reply");
@@ -2023,29 +2178,72 @@ test("syncing an opened Reddit thread updates its reply in the mixed topic feed"
 	assert.deepEqual(errors, []);
 });
 
-test("a wide Topic Article keeps its composers behind a toggle at the discussion column's bottom right", async (t) => {
+test("a wide Topic Article opens both composers from its discussion header", async (t) => {
 	const { aside, page, errors } = await openTopic(t, { viewport: { width: 1400, height: 820 } });
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
 	const check = async (prefix) => {
-		const toggle = page.locator(`#${prefix}-toggle`);
+		const toggle = aside.locator("header #app-bar-compose");
 		const bar = page.locator(`#${prefix}`);
 		await toggle.waitFor();
-		assert.equal(await bar.isVisible(), false, prefix + " starts closed");
-		const column = await aside.boundingBox();
-		const button = await toggle.boundingBox();
-		const gaps = [column.x + column.width - (button.x + button.width), column.y + column.height - (button.y + button.height)].map(Math.round);
-		assert(gaps.every((gap) => Math.abs(gap - 14) <= 3), "14px from the column's right and bottom, like the other composers: " + JSON.stringify({ prefix, gaps }));
-		assert.deepEqual([Math.round(button.width), Math.round(button.height)], [24, 24]);
+		assert.equal(await toggle.getAttribute("aria-controls"), prefix);
+		assert.equal(await bar.isVisible(), false);
+		assert.equal(await aside.locator(".compose-area .compose-toggle").count(), 0);
 		await toggle.click();
 		await bar.waitFor();
-		await toggle.waitFor({ state: "hidden" });
-		await page.locator(`#${prefix}-minimize`).click();
+		assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+		await toggle.click();
 		await bar.waitFor({ state: "hidden" });
-		await toggle.waitFor();
+		assert.equal(await toggle.getAttribute("aria-expanded"), "false");
 	};
 	await check("app-topic-feed-compose");
-	await aside.locator(".app-topic-feed-focus").first().click();
+	await commentAction(aside.locator(".comment-more").first());
 	await aside.locator(".app-topic-thread-detail").waitFor();
 	await check("app-topic-thread-compose");
+	assert.deepEqual(errors, []);
+});
+
+test("Topic discussion sorting yields to Focus mode and returns on exit", async t => {
+	const { page, aside, errors } = await openTopic(t);
+	const list = feedList(aside);
+	await list.getByText(/Comment 1 on Inspectors/).waitFor();
+	assert.equal(await aside.getByRole("searchbox").count(), 0);
+	await asideSort(aside).waitFor();
+	await commentAction(list.locator(".comment-more").first());
+	const detail = threadDetail(aside);
+	await detail.locator(".app-topic-comment-body").first().waitFor();
+	await aside.locator(".reader-discussion-tools .focus-mode-badge").waitFor();
+	assert(await aside.locator(".app-discussion-sort").isHidden());
+	await aside.getByRole("button", { name: "Notes", exact: true }).click();
+	await aside.getByRole("textbox", { name: "Formatted article notes" }).waitFor();
+	assert(await detail.isHidden());
+	await aside.getByRole("button", { name: "Discussion", exact: true }).click();
+	await detail.waitFor();
+	await page.locator("#app-toggle-discussion").click();
+	await aside.waitFor({ state: "hidden", timeout: 2500 });
+	await page.locator("#app-toggle-discussion").click();
+	await detail.waitFor();
+	await aside.locator(".focus-mode-badge").click();
+	assert(await aside.locator(".app-discussion-sort").isVisible());
+	assert.deepEqual(errors, []);
+});
+
+test("Compact phone discussion fits a single row of controls and returns to the topic article", async t => {
+	const { page, aside, errors } = await openTopic(t, { phone: true });
+	await page.setViewportSize({ width: 300, height: 640 });
+	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
+	assert.equal(await aside.getByRole("searchbox").count(), 0);
+	const sort = asideSort(aside);
+	const compose = aside.locator("#app-bar-compose");
+	const bounds = await Promise.all([asideSources(aside), sort, compose].map(button => button.boundingBox()));
+	assert(bounds.every(b => b && b.x >= 0 && b.x + b.width <= 300 && b.y === bounds[0].y), JSON.stringify(bounds));
+	await sort.tap();
+	const menu = aside.getByRole("menu", {name: "Sort", exact: true});
+	await menu.waitFor();
+	const box = await menu.boundingBox();
+	assert(box.x >= 0 && box.x + box.width <= 300);
+	await menu.getByRole("menuitemradio", {name: "Newest"}).tap();
+	await aside.getByRole("button", {name: "Sort Newest"}).waitFor();
+	await page.locator("#app-bar-discussion").tap();
+	await page.locator('#app[data-stage="article"]:not([data-moving]) .app-topic-article').waitFor();
 	assert.deepEqual(errors, []);
 });

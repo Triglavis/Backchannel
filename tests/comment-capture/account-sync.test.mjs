@@ -61,7 +61,7 @@ for (const notes of [false, true]) test(`two Reader tabs keep both ${notes ? 'no
       const list = page.locator('#app-list-body');
       if (!notes) {
         const row = list.locator('.browse-row').filter({has: page.getByRole('link', {name: stories[i].title, exact: true})});
-        await row.locator('.browse-more').click();
+        await row.click({button:'right'});
         return page.locator('#app-row-menu').getByRole('menuitem', {name: 'Queue', exact: true});
       }
       await page.locator('#app-rail [data-app-view="queue"]').click();
@@ -326,6 +326,7 @@ test('Reader source diagnostics require a signed-in account with sharing enabled
     await syncFrontPage();
     assert.deepEqual(reports,[]);
     await app.page.locator('#settings-toggle').click();
+    await app.page.locator('[data-settings-section="disclosures"]').click();
     await app.page.locator('#settings-privacy').waitFor();
     assert.equal(await app.page.locator('#settings-privacy').getByRole('checkbox',{name:'Share diagnostics',exact:true,includeHidden:true}).count(),0);
     await app.page.locator('#app-settings-close').click();
@@ -396,7 +397,7 @@ function mockAccount(app, remote) {
       return route.fulfill({status:204});
     }
     if (path === '/account/devices') {
-      return route.fulfill({json:{devices:[
+      return route.fulfill({json:{devices:remote.devices ?? [
         {id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', name:'Mac · Safari', current:true, lastSeenAt:Date.now()},
         {id:'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', name:'iPhone · Safari', current:false, lastSeenAt:Date.now()},
       ]}});
@@ -420,6 +421,49 @@ function mockAccount(app, remote) {
   });
   return {start, requests};
 }
+
+for (const [label, hadX, sources] of [
+  ['legacy checkpoint', false, {hn: true}],
+  ['current checkpoint', true, {hn: true}],
+  ['legacy unset sources', true, null],
+]) test(`Account sync preserves X with ${label} and syncs an explicit disable`, {timeout: 30000}, async t => {
+  const remote = {revision: 0, ciphertext: null};
+  const settingsKey = 'HNewhere:settings';
+  const localSettings = {sources, sourceRefreshMinutes: 0, updateCheck: false};
+  const other = await launchApp({sharedStore: true, values: {[storage]: session}, settings: localSettings});
+  t.after(() => other.browser.close());
+  await mockAccount(other, remote).start;
+  const otherPanel = await settings(other);
+  assert(await waitFor(() => other.store.get(storage)?.revision === 1));
+  const checkpoint = structuredClone(other.store.get(storage));
+  if (hadX) checkpoint.base.settings.sources = {hn: true, x: true};
+
+  await other.page.getByRole('button', {name: 'Appearance', exact: true}).click();
+  await other.page.locator('#settings-panel label:has(input[data-setting="theme"][value="dark"])').click();
+  assert(await waitFor(() => other.store.get(storage)?.revision === 2));
+  assert.equal(Object.hasOwn(other.store.get(storage).base.settings.sources ?? {}, 'x'), false);
+
+  const reader = await launchApp({sharedStore: true, values: {[storage]: checkpoint},
+    settings: {...localSettings, sources: {hn: true, x: true}}});
+  t.after(() => reader.browser.close());
+  await mockAccount(reader, remote).start;
+  const readerPanel = await settings(reader);
+  await readerPanel.getByRole('button', {name: 'Sync now', exact: true}).click();
+  assert(await waitFor(() => reader.store.get(settingsKey)?.theme === 'dark'));
+  assert.equal(reader.store.get(settingsKey).sources?.x, true, 'an older writer omitted X while changing the theme');
+  assert(await waitFor(() => reader.store.get(storage)?.base?.settings?.sources?.x === true));
+
+  await other.page.getByRole('button', {name: 'Account', exact: true}).click();
+  await otherPanel.getByRole('button', {name: 'Sync now', exact: true}).click();
+  assert(await waitFor(() => other.store.get(settingsKey).sources?.x === true));
+  await other.page.locator('[data-settings-section="content"]').click();
+  await other.page.locator('#settings-panel input[data-source="x"]').uncheck();
+  assert(await waitFor(() => other.store.get(storage)?.base?.settings?.sources?.x === false));
+  await readerPanel.getByRole('button', {name: 'Sync now', exact: true}).click();
+  assert(await waitFor(() => reader.store.get(settingsKey).sources.x === false));
+  assert.equal(reader.store.get(settingsKey).sources.hn, true);
+  assert.deepEqual([...other.errors, ...reader.errors], []);
+});
 
 test('diagnostics consent follows the signed-in account across devices', {timeout: 24000}, async () => {
   const remote = {revision:0, ciphertext:null, email:'birb@example.com', capabilities:{emailAvailable:true}};
@@ -518,7 +562,8 @@ test('Account sync uploads a private snapshot and another local profile can appl
     await firstPanel.locator('#account-last-sync time[datetime]').waitFor({timeout:4000});
     const nav = first.page.locator('.app-settings-nav button').first();
     assert.equal(await nav.getAttribute('data-settings-section'), 'account');
-    await nav.getByText('birb@example.com', {exact:true}).waitFor({timeout:2500});
+    await nav.getByText('Account', {exact:true}).waitFor({timeout:2500});
+    assert.equal(await nav.getAttribute('aria-describedby'), 'account-nav-title');
     assert.equal(await nav.locator('.app-account-tab-title').textContent(), 'birb@example.com');
     assert.equal(await nav.locator('.app-account-tab-subtitle').textContent(), 'Backchannel\u00a0Account');
     assert.equal(await nav.evaluate(node => getComputedStyle(node).borderTopWidth), '0px');
@@ -647,7 +692,7 @@ test('Account sync uploads a private snapshot and another local profile can appl
     assert.equal(remote.email,'birb@example.com');
     assert.equal(await address.getAttribute('placeholder'),'birb@example.com');
     await manage.getByRole('button',{name:'Verify email',exact:true}).click({scroll:'none'});
-    await first.page.locator('#toast.is-showing').filter({hasText:'Email updated.'}).waitFor();
+    await first.page.locator('#toast[data-announcement]').filter({hasText:'Email updated.'}).waitFor({state:'attached'});
     await codeField.waitFor({state:'hidden'});
     assert.equal(await address.getAttribute('placeholder'),'new-birb@example.com');
     assert.equal(await address.inputValue(),'');
@@ -1135,7 +1180,8 @@ test('email updates confirm the passkey before sending a code and anchor request
     await code.fill('123456');
     await verify.click({scroll:'none'});
     const confirmation = app.page.locator('#toast').filter({hasText:'Email updated.'});
-    await confirmation.and(app.page.locator('.is-showing')).waitFor();
+    await confirmation.and(app.page.locator('[data-announcement]')).waitFor({state:'attached'});
+    assert.equal(await confirmation.evaluate(node => node.classList.contains('is-showing')),false);
     assert.equal(await confirmation.getAttribute('data-kind'),'system');
     await code.waitFor({state:'hidden'});
     assert.equal(await address.getAttribute('placeholder'),'new-birb+nest@sub.example.com');
@@ -1377,7 +1423,10 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
     topHosts:[new URL(article).hostname], sharedStore:true, hasTouch:true, isMobile:true,
     viewport:{width:393,height:852}, contentPages:[shell],
     settings:{autoOpenSidebar:true,keepSidebarSize:true,updateCheck:false},
-    pages:{[article]:{html:'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Account fixture</title></head><body><article>Account layout fixture</article></body></html>'}},
+    pages:{[article]:{
+      headers:{'permissions-policy': 'publickey-credentials-get=()'},
+      html:'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Account fixture</title></head><body><article>Account layout fixture</article></body></html>',
+    }},
     values:{[storage]:{...session,lastSync},['HNewhere:account_avatar:' + account]:{shape:'wide',color:'blue',background:'sky'}},
   });
   try {
@@ -1414,6 +1463,10 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
     const accountFrame = () => app.page.frames().find((frame) => frame.url().startsWith(shell));
     assert(await waitFor(accountFrame, 4500), 'Account is loaded inside Sidebar Settings');
     const frame = accountFrame();
+    assert.equal(await frame.evaluate(() => location.origin), new URL(appURL).origin);
+    if ((process.env.ENGINE || 'chromium') === 'chromium') {
+      assert.equal(await frame.evaluate(() => document.featurePolicy.allowsFeature('publickey-credentials-get')), false);
+    }
     const panel = frame.locator('#settings-account-sync');
     const sync = panel.getByRole('button', {name:'Sync now',exact:true});
     await sync.waitFor();
@@ -1470,6 +1523,9 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
       panel.getByRole('button', {name:'Delete account…',exact:true}).click(),
     ]);
     await passkeyWindow.waitForURL(appURL + '#settings/account');
+    if ((process.env.ENGINE || 'chromium') === 'chromium') {
+      assert.equal(await passkeyWindow.evaluate(() => document.featurePolicy.allowsFeature('publickey-credentials-get')), true);
+    }
     const windowAccount = passkeyWindow.locator('#settings-account-sync');
     assert.equal(await windowAccount.getByRole('heading', {name:'Linked devices',exact:true}).isVisible(), false);
     await windowAccount.getByRole('button', {name:'Manage account',exact:true}).click();
@@ -1484,7 +1540,64 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
   } finally { await app.browser.close(); }
 });
 
-for (const phone of [true, false]) test(`the Settings navigation names the signed-in account ${phone ? '"Account" on a phone' : 'by its email on desktop'}`, {timeout: 20000}, async () => {
+test.todo('Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked');
+
+test('Reader confirms the selected linked device before signing it out and preserves the current device', {timeout:15000}, async t => {
+  const phone = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
+  const remote = {
+    revision:0, ciphertext:null, email:'birb@example.com', capabilities:{emailAvailable:true, deviceStepUp:true},
+    devices:[
+      {id:'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', name:'Mac · Safari', current:true, lastSeenAt:Date.now()},
+      {id:phone, name:'iPhone · Safari', current:false, lastSeenAt:Date.now()},
+      {id:'cccccccc-cccc-4ccc-cccc-cccccccccccc', name:'iPad · Safari', current:false, lastSeenAt:Date.now()},
+    ],
+  };
+  const app = await launchApp({sharedStore:true, values:{[storage]:session}});
+  t.after(() => app.browser.close());
+  await mockAccount(app, remote).start;
+  const calls = [];
+  await app.context.route(appURL + 'account/devices/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/account/devices/current') return route.fallback();
+    assert.equal(request.headers().authorization, 'Bearer test-session');
+    if (path === '/account/devices/revoke/options') {
+      assert.equal(request.method(), 'POST');
+      const {target} = request.postDataJSON();
+      calls.push(['challenge',target]);
+      return route.fulfill({json:{
+        ceremony:'confirm-' + target, mode:'device-revoke:' + target,
+        options:{challenge:key, rpId:'backchnnl.app', userVerification:'required'},
+      }});
+    }
+    const target = path.split('/').at(-1);
+    assert.equal(request.method(), 'DELETE');
+    assert.deepEqual(request.postDataJSON(), {ceremony:'confirm-' + target, credential:{id:'fixture-passkey',clientExtensionResults:{}}});
+    calls.push(['delete',target]);
+    remote.devices = remote.devices.filter(device => device.current || (target !== 'others' && device.id !== target));
+    return route.fulfill({status:204});
+  });
+  const panel = await settings(app);
+  await app.page.evaluate(() => {
+    Object.defineProperty(navigator.credentials, 'get', { value: async () => ({ toJSON: () => ({id:'fixture-passkey'}) }) });
+  });
+  await panel.getByRole('button',{name:'Manage account',exact:true}).click();
+  const devices = await linkedDevicesIn(panel);
+  const phoneButton = devices.getByRole('button',{name:'Sign out iPhone · Safari',exact:true});
+  const tabletButton = devices.getByRole('button',{name:'Sign out iPad · Safari',exact:true});
+  await phoneButton.click();
+  await phoneButton.waitFor({state:'detached'});
+  assert.deepEqual(calls, [['challenge',phone], ['delete',phone]]);
+  assert(await tabletButton.isVisible());
+  await panel.getByRole('button',{name:'Sign out other sessions',exact:true}).click();
+  await tabletButton.waitFor({state:'detached'});
+  assert.deepEqual(calls.slice(2), [['challenge','others'], ['delete','others']]);
+  await devices.getByText('Mac · Safari · This device', {exact:true}).waitFor();
+  assert.equal(app.store.get(storage)?.token, session.token);
+  assert.deepEqual(app.errors, []);
+});
+
+for (const phone of [true, false]) test(`the Settings navigation names the signed-in account ${phone ? '"Account" on a phone' : '"Account" on desktop'}`, {timeout: 20000}, async () => {
   const remote = {revision:0, ciphertext:null, email:'a.rather.long.reader.address@example.com', capabilities:{emailAvailable:true}};
   const app = await launchApp({sharedStore:true, values:{[storage]:session}, ...(phone ? {viewport:{width:390,height:844}, hasTouch:true} : {})});
   try {
@@ -1493,10 +1606,30 @@ for (const phone of [true, false]) test(`the Settings navigation names the signe
     const tab = app.page.locator('#account-nav-tab');
     assert(await waitFor(async () => await app.page.locator('#account-nav-title').textContent() === remote.email, 6000), 'the account is signed in');
     const shown = (await tab.innerText()).replace(/\s+/g, ' ').trim();
-    if (phone) {
-      assert.equal(shown, 'Account');
-      assert.equal(await tab.getAttribute('aria-label'), 'Account');
-    } else assert.match(shown, /a\.rather\.long\.reader\.address@example\.com/);
+    assert.equal(shown, 'Account');
+    assert.equal(await tab.getAttribute('aria-label'), 'Account');
     assert.deepEqual(app.errors, []);
   } finally { await app.browser.close(); }
+});
+
+test('Sidebar search opens private Account settings from a keyboard selection', async t => {
+  const article=STORIES[0].url;
+  const shell=appURL+'sidebar-settings';
+  const app=await launchApp({topHosts:[new URL(article).hostname],sharedStore:true,contentPages:[shell],
+    settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(5000);
+  await app.context.route(shell,route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
+  await page.goto(article);
+  await page.locator('#sidebar-library').click();
+  await page.locator('#browse-home-search-toggle').click();
+  const input=page.locator('#browse-home-search');
+  await input.fill('account');
+  await input.press('Enter');
+  await page.locator('#app-settings-modal[data-section=account]').waitFor();
+  assert(await waitFor(()=>page.frames().some(f=>f.url().startsWith(shell))));
+  assert.equal(page.url(),article);
+  assert.equal(app.context.pages().length,1);
+  assert.deepEqual(app.errors,[]);
 });

@@ -1,0 +1,11 @@
+:root { font: -apple-system-body; color-scheme: light dark; accent-color: var(--accent, auto); }
+body { margin: 0; color: CanvasText; background: Canvas; font-family: system-ui, sans-serif; }
+main { max-width: 28rem; margin: clamp(2rem, 12vh, 8rem) auto; padding: 1.5rem; }
+h1 { font-size: 1.6rem; line-height: 1.2; }
+p { line-height: 1.5; }
+label, input { display: block; }
+input { box-sizing: border-box; width: 100%; margin: .4em 0 1em; padding: .35em; font: inherit; }
+button { appearance: auto; font: inherit; color: var(--accent, ButtonText); }
+:focus-visible { outline: 2px solid var(--accent, Highlight); outline-offset: 2px; }
+@media (pointer: coarse) { button, input { min-height: 44px; } }
+[hidden] { display: none !important; }

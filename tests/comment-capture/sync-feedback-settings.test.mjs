@@ -11,7 +11,7 @@ test('Reader starts one automatic sync for a stale feed on arrival', {timeout:15
   const feed = 'https://news.ycombinator.com/news';
   const app = await launchApp({sharedStore:true,
     settings:{sources:{hn:true},sourceRefreshMinutes:5,updateCheck:false},
-    values:{[key]:{timestamp:lastAttemptAt,status:'ok',stories:[{...STORIES[0],source:'hn'}]}},
+    values:{'HNewhere:app_sidebar_expanded':true,[key]:{timestamp:lastAttemptAt,status:'ok',stories:[{...STORIES[0],source:'hn'}]}},
     responses:[{match:url=>url===feed,delay:1200,text:frontPageHTML(STORIES)}],
   });
   try {
@@ -20,8 +20,19 @@ test('Reader starts one automatic sync for a stale feed on arrival', {timeout:15
     await sync.waitFor();
     assert(await waitFor(() => app.requests.some(({url})=>url===feed), 3000));
     assert.equal(await sync.getAttribute('aria-busy'), 'true');
+    const status = app.page.locator('#app-rail-status');
+    await status.waitFor({timeout: 1000});
+    assert.equal(await status.locator('.toast-glimmer').textContent(), 'Refreshing feeds…');
+    const progress = await status.boundingBox();
+    const brand = await app.page.locator('#app-rail-brand').boundingBox();
+    const settings = await app.page.locator('#settings-toggle').boundingBox();
+    assert(progress.width > 100 && progress.y + progress.height <= brand.y);
+    assert.equal(brand.y + brand.height / 2, settings.y + settings.height / 2);
+    assert(brand.x + brand.width < settings.x);
     assert(await waitFor(() => app.store.get(key)?.lastSuccessAt > lastAttemptAt, 4000));
     assert(await waitFor(async () => (await sync.getAttribute('aria-busy')) !== 'true', 4000));
+    await status.waitFor({state:'hidden',timeout:1000});
+    assert.deepEqual(await app.page.locator('#app-rail-brand').boundingBox(), brand);
     await app.page.reload();
     await app.page.locator('#app-list-sync').waitFor();
     assert.equal(app.requests.filter(({url})=>url===feed).length, 1);
@@ -142,36 +153,28 @@ async function syncPhoneList(page){
   await page.getByRole('menuitem',{name:'Sync',exact:true}).tap();
 }
 
-for (const surface of ['phone Reader', 'desktop Reader', 'Sidebar']) test(`${surface} Sync reports a feed failure after switching from Unread to All`, {timeout:18000}, async () => {
+for (const surface of ['phone Reader', 'desktop Reader']) test(`${surface} Sync reports a feed failure after switching from Unread to All`, {timeout:18000}, async () => {
   const mobile = surface === 'phone Reader';
-  const sidebar = surface === 'Sidebar';
   const readStory = STORIES[5];
   const readURL = new URL(readStory.url);
   const lastSuccessAt = Date.now() - 60_000;
   const app = await launchApp({
     ...(mobile && phone),
-    ...(sidebar && {appHost: new URL(STORIES[0].url).hostname}),
     sharedStore: true,
-    settings: {sources: {hn: true}, sourceRefreshMinutes: 0, updateCheck: false, autoOpenSidebar: sidebar},
+    settings: {sources: {hn: true}, sourceRefreshMinutes: 0, updateCheck: false},
     values: {
       [hnKey]: {timestamp: lastSuccessAt, lastSuccessAt, status: 'ok', stories: [STORIES[0], readStory].map(story => ({...story, source: 'hn'}))},
       'HNewhere:seen_comments': {['url:' + readURL.host + readURL.pathname]: Math.floor(lastSuccessAt / 1000)},
     },
   });
   const {page} = app;
-  const sync = page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
-  const list = page.locator(sidebar ? '#browse-list' : '#app-list-body');
+  const sync = page.locator('#app-list-sync');
+  const list = page.locator('#app-list-body');
   const readRow = list.getByRole('link', {name: readStory.title, exact: true});
   try {
     await page.emulateMedia({reducedMotion: 'reduce'});
-    await page.goto(sidebar ? STORIES[0].url : 'https://backchnnl.app/');
-    if (sidebar) {
-      await page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-      await page.locator('#browse-toggle .wordmark-root').click();
-      await page.locator('#panel.browsing').waitFor({timeout:5000});
-    } else {
-      await list.getByRole('link', {name: STORIES[0].title, exact: true}).first().waitFor({timeout:5000});
-    }
+    await page.goto('https://backchnnl.app/');
+    await list.getByRole('link', {name: STORIES[0].title, exact: true}).first().waitFor({timeout:5000});
     assert.equal(await readRow.count(), 0, 'Unread hides the previously read link');
     await page.evaluate(url => {
       const request = window.__gmXHR;
@@ -185,12 +188,13 @@ for (const surface of ['phone Reader', 'desktop Reader', 'Sidebar']) test(`${sur
     else await sync.click();
     await page.waitForFunction(() => typeof window.__releaseFeed === 'function', null, {timeout:5000});
     assert.equal(await sync.getAttribute('aria-busy'), 'true');
-    const filter = sidebar ? '#browse-home-unread-filter' : mobile ? '#app-heading-unread-filter' : '#app-unread-filter';
+    const filter = mobile ? '#app-heading-unread-filter' : '#app-unread-filter';
     const unread = page.locator(filter);
     await unread[mobile ? 'tap' : 'click']();
-    assert(await waitFor(async () => await unread.getAttribute('aria-pressed') === 'false', 4000));
+    await page.getByRole('menuitemradio', {name: 'All items', exact: true})[mobile ? 'tap' : 'click']();
+    assert(await waitFor(async () => await unread.getAttribute('data-unread') === 'false', 4000));
     await page.evaluate(() => window.__releaseFeed());
-    assert.equal(await syncResult(app, sidebar ? '#header-subtitle' : '#toast'), 'Partial sync');
+    assert.equal(await syncResult(app, '#toast'), 'Partial sync');
     assert.equal(app.store.get(hnKey).status, 'unavailable');
     assert.equal(app.store.get(hnKey).lastSuccessAt, lastSuccessAt);
     await readRow.waitFor({timeout:5000});
@@ -491,7 +495,7 @@ test('phone list sync refreshes the feed without rechecking the hidden article',
   } finally {await app.browser.close();}
 });
 
-for(const failed of [false,true])test(`Reader shows transient sync progress followed by ${failed?'Partial sync':'Synced'}`,{timeout:15000},async()=>{
+for(const failed of [false,true])test(`Reader badges Refresh during sync and announces ${failed?'Partial sync':'Synced'}`,{timeout:15000},async()=>{
   const app=await launchApp({source:await script(),sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
   try{
     await app.page.goto('https://backchnnl.app/');
@@ -509,28 +513,39 @@ for(const failed of [false,true])test(`Reader shows transient sync progress foll
     await app.page.locator('#app-list-sync').click();
     await app.page.waitForFunction(()=>window.__releaseFeed);
     assert.equal(await app.page.locator('#toast').textContent(),'Syncing…');
+    const button = app.page.locator('#app-list-sync');
+    assert.equal(await app.page.locator('#toast.is-showing').count(), 0);
+    assert.equal(await button.evaluate(node => getComputedStyle(node, '::after').borderTopWidth), '2px');
     await new Promise(resolve=>setTimeout(resolve,500));
-    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false,'progress expires even while a source is still running');
+    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false,'progress stays on the button while a source is running');
     assert.equal(await app.page.locator('#app-list-sync').getAttribute('aria-busy'),'true','the Sync button keeps indicating the ongoing work');
     await app.page.evaluate(()=>window.__releaseFeed());
     const text=failed?'Partial sync':'Synced';
     assert(await waitFor(async()=>await app.page.locator('#toast').textContent()===text,3000),'completion reports the whole sync outcome');
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',3000));
     await new Promise(resolve=>setTimeout(resolve,500));
-    assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false,'the final result also dismisses itself');
+    assert.equal(await app.page.locator('#toast.is-showing').count(), 0);
+    assert.equal(await button.getAttribute('aria-description'), text);
+    assert.equal(await button.evaluate(node => node.hasAttribute('data-issue')), failed);
+    assert.equal(await button.evaluate(node => getComputedStyle(node,'::after').content.includes('!')), failed);
     assert(await app.page.locator('#app-list-body .browse-title-link').count()>0,'the saved article list remains available');
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });
 
-test('a Reddit transport failure is a transient Partial sync result',{timeout:15000},async()=>{
+test('a Reddit transport failure badges Refresh until a successful sync',{timeout:15000},async()=>{
   const source=(await script()).replace('init().catch(console.error);',`window.__failedRead=()=>finishRedditReadBatch({nonce:'fixture-failed',actionId:redditReadActionId,sequence:0,unresponsive:true,startedSyncRun:syncRunId});init().catch(console.error);`);
   const app=await launchApp({source,sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
   try{
     await app.page.goto('https://backchnnl.app/');await app.page.locator('#app-list-body .browse-title-link').first().waitFor();
     await app.page.evaluate(()=>window.__failedRead());
+    const button = app.page.locator('#app-list-sync');
+    assert.equal(await button.getAttribute('data-issue'), '');
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
     assert.equal(await app.page.locator('#toast .toast-action').count(),0,'sync outcomes use the standard Sync control for another attempt');
+    await button.click();
+    assert(await waitFor(async () => await button.getAttribute('aria-description') === 'Synced', 4500));
+    assert.equal(await button.getAttribute('data-issue'), null);
     await new Promise(resolve=>setTimeout(resolve,500));
     assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false);
     assert.deepEqual(app.errors,[]);
@@ -555,8 +570,6 @@ test('a new Sidebar Sync briefly reports an unresolved cleanup after its previou
   const app=await launchApp({source,appHost:new URL(STORIES[0].url).hostname,sharedStore:true,settings:{sources:{hn:true},autoOpenSidebar:true,frontPageMode:'sources',updateCheck:false}});
   try{
     await app.page.goto(STORIES[0].url);await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-    await app.page.locator('#browse-toggle .wordmark-root').click();
-    assert(await waitFor(async()=>await app.page.locator('#panel.browsing').count()===1,3000),'the test is in the inline Front Pages sync view');
     await app.page.locator('#browse-home-sync').waitFor();
     await app.page.evaluate(()=>window.__pendingCleanup());
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
@@ -569,7 +582,7 @@ test('a new Sidebar Sync briefly reports an unresolved cleanup after its previou
   }finally{await app.browser.close()}
 });
 
-test('searching Settings for Sync schedule opens the Sources section',{timeout:15000},async()=>{
+test('searching Settings for Sync schedule opens the Content section',{timeout:15000},async()=>{
   const app=await launchApp({sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
   try{
     await app.page.goto('https://backchnnl.app/');
@@ -578,7 +591,7 @@ test('searching Settings for Sync schedule opens the Sources section',{timeout:1
     await app.page.locator('#app-search-input').fill('Sync schedule');
     await app.page.locator('#app-search-results .app-search-item').filter({hasText:'Sync schedule'}).first().click({timeout:3000});
     await app.page.locator('#app-settings-modal').waitFor({state:'visible',timeout:3000});
-    assert.equal(await app.page.locator('#app-settings-modal').getAttribute('data-section'),'sources','the setting search result points to its own section');
+    assert.equal(await app.page.locator('#app-settings-modal').getAttribute('data-section'),'content','the setting search result points to its own section');
     assert.equal(await app.page.locator('#setting-source-refresh').isVisible(),true);
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
@@ -589,7 +602,7 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
   try{
     await app.page.goto(reader?'https://backchnnl.app/':STORIES[0].url);
     await app.page.locator('#settings-toggle').click();
-    await app.page.locator('[data-settings-section="sources"]').click();
+    await app.page.locator('[data-settings-section="content"]').click();
     const row=app.page.locator('.settings-sync-schedule');
     await row.waitFor({timeout:3000});
     const toggle=row.getByRole('button',{name:/Sync schedule/});
@@ -601,9 +614,15 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
       return{row:box(element),label:box(element.querySelector('.appearance-row-label')),hint:box(element.querySelector('.appearance-row-hint')),toggle:box(element.querySelector('button')),previous:box(element.previousElementSibling)};
     });
     assert(geometry.toggle.x-geometry.label.right>=12,'the label and dropdown have a minimum horizontal gap');
-    assert(Math.abs(geometry.row.right-geometry.toggle.right)<2,'the dropdown aligns to the far right');
-    assert(geometry.hint.y>=geometry.label.bottom&&geometry.hint.y-geometry.label.bottom<=4,'the hint sits tightly below the label');
-    assert(geometry.label.y-geometry.previous.bottom>=10,'the schedule is separated from the preceding radio group');
+    if (width > 700) {
+      assert(Math.abs(geometry.toggle.x-geometry.previous.x)<2,'the dropdown aligns with the Sources table');
+      assert(Math.abs(geometry.hint.x-geometry.toggle.x)<2,'the desktop hint shares the dropdown’s leading edge');
+      assert(geometry.hint.y>=geometry.toggle.bottom&&geometry.hint.y-geometry.toggle.bottom<=6,'the hint sits beneath the dropdown');
+    } else {
+      assert(Math.abs(geometry.row.right-geometry.toggle.right)<2,'the dropdown aligns to the far right');
+      assert(geometry.hint.y>=geometry.label.bottom&&geometry.hint.y-geometry.label.bottom<=4,'the hint sits tightly below the label');
+    }
+    assert(geometry.label.y-geometry.previous.bottom>=10,'the schedule is separated from the Sources table');
     await toggle.click();
     const list=row.getByRole('listbox');
     assert.equal(await list.isVisible(),true);
@@ -621,11 +640,146 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
     await toggle.click();await app.page.keyboard.press('Escape');
     await list.waitFor({state:'hidden',timeout:2000});
     assert.equal(await toggle.evaluate(node=>node.getRootNode().activeElement===node),true,'Escape returns focus to the dropdown');
-    await toggle.click();await app.page.locator('#app-settings-heading').click();
+    await toggle.click();await app.page.locator('#app-settings-title').click();
     await list.waitFor({state:'hidden',timeout:2000});
     await app.page.reload();await app.page.locator('#settings-toggle').click();
-    await app.page.locator('[data-settings-section="sources"]').click();
+    await app.page.locator('[data-settings-section="content"]').click();
     assert.match(await app.page.locator('.settings-sync-schedule').getByRole('button',{name:/Sync schedule/}).innerText(),/Every 5 minutes/,'the schedule survives reload');
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
+});
+
+for (const sourceName of ['article', 'X']) test(`Sidebar Sync honors a late ${sourceName} tab closure during refresh`, {timeout: 15000}, async t => {
+  const source = (await script()).replace('init().catch(console.error);', `
+    window.__syncWithLateReceipt = async (kind, status) => {
+      const nonce = redditReadID();
+      const ts = Date.now() - 1000;
+      if (kind === 'X') {
+        await save(X_HELPER_INDEX_KEY, [{nonce, ts}]);
+        await save(BRIDGE_PAYLOAD_PREFIX + nonce, {kind: 'x-search', nonce, ts, done: true});
+      } else {
+        pendingReadHelpers.add(nonce);
+      }
+      return runSync(async () => {
+        if (kind === 'X') {
+          await save(BRIDGE_RESULT_PREFIX + nonce + ':closed', {source: 'backchannel-x-search', nonce, ts: Date.now()});
+        } else {
+          await save(readHelperRecordKey(nonce), {source: 'backchannel-read-helper', nonce, state: 'released', ts: Date.now()});
+        }
+        return {feedStates: [{source: 'hn', status}]};
+      }, {feedOnly: true, allowHelper: false});
+    };
+    init().catch(console.error);`);
+  const app = await launchApp({source, appHost: new URL(STORIES[0].url).hostname, sharedStore: true,
+    settings: {sources: {hn: true}, autoOpenSidebar: true, sourceRefreshMinutes: 0, updateCheck: false}});
+  t.after(() => app.browser.close());
+  await app.page.goto(STORIES[0].url);
+  await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
+  for (const status of ['unavailable', 'ok']) {
+    await app.page.evaluate(([kind, status]) => window.__syncWithLateReceipt(kind, status), [sourceName, status]);
+    assert.equal(await app.page.locator('#toast').textContent(), status === 'ok' ? 'Synced' : 'Partial sync');
+  }
+});
+
+for (const feedFails of [false,true]) test(`Reader fades refresh progress and keeps preferences during ${feedFails?'partial':'successful'} sync across article switches`, async t=>{
+  const app=await launchApp({sharedStore:true,viewport:{width:1500,height:820},
+    settings:{sources:{hn:true},frontPageMode:'sources',accentColor:'#6334b2',updateCheck:false,sourceRefreshMinutes:0},
+    values:{'HNewhere:app_sidebar_expanded':true,[hnKey]:{timestamp:Date.now(),status:'ok',stories:STORIES.map(s=>({...s,source:'hn'}))}}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  const status=page.locator('#app-rail-status');
+  const gear=page.locator('#settings-toggle');
+  const start=await gear.boundingBox();
+  await status.evaluate((node,fail)=>{
+    const animate=node.animate.bind(node);
+    node.animate=(frames,options)=>{
+      (window.railFades ||= []).push(frames.map(frame=>Number(frame.opacity)));
+      return animate(frames,options);
+    };
+    const request=window.__gmXHR;
+    window.__gmXHR=async options=>{
+      if(options.url==='https://news.ycombinator.com/news'){
+        await new Promise(resolve=>window.releaseFeed=resolve);
+        if(fail) return {status:503,finalUrl:options.url,responseHeaders:'content-type: text/html',text:'Unavailable'};
+      }
+      return request(options);
+    };
+  },feedFails);
+  await page.locator('#app-list-sync').click();
+  await page.waitForFunction(()=>window.releaseFeed);
+  await status.waitFor();
+  const titles=page.locator('#app-list-body .browse-title-link');
+  await titles.first().click();
+  await titles.filter({hasText:STORIES[7].title}).first().click();
+  await page.locator('#comments-content [data-comment-id="hn:900801"]').waitFor();
+  await status.evaluate(node=>Promise.all(node.getAnimations().map(anim=>anim.finished)));
+  assert.deepEqual(await gear.boundingBox(),start);
+  await page.evaluate(()=>window.releaseFeed());
+  assert.equal(await syncResult(app),feedFails?'Partial sync':'Synced');
+  await status.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.railFades),[[0,1],[1,0]]);
+  assert.equal(await page.locator('#app-rail').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(99, 52, 178)');
+  assert.deepEqual(await gear.boundingBox(),start);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('a failed feed cache write keeps the fresh Timeline without a sync loop', async t=>{
+  const source=(await script()).replace('init().catch(console.error);',`
+    const write=GM.setValue;
+    GM.setValue=async (key,value)=>{
+      if(key.startsWith("HNewhere:frontpage_") && !window.allowCacheWrite){
+        window.blockedWrites=(window.blockedWrites||0)+1;
+        throw new Error("Fixture cache unavailable");
+      }
+      return write(key,value);
+    };
+    init().catch(console.error);`);
+  const app=await launchApp({source,sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',sourceRefreshMinutes:5,updateCheck:false},
+    values:{[hnKey]:{timestamp:Date.now()-360000,status:'ok',stories:[{...STORIES[0],source:'hn'}]}},
+    responses:[{match:url=>url===hnURL,text:frontPageHTML(STORIES)}]});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  const count=()=>app.requests.filter(({url})=>url===hnURL).length;
+  await page.goto('https://backchnnl.app/');
+  await page.waitForFunction(()=>window.blockedWrites>=2,null,{timeout:4000});
+  const title=page.locator('#app-list-body .browse-title-link',{hasText:STORIES[7].title}).first();
+  await title.waitFor({timeout:3000});
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(600);
+  assert.equal(count(),1);
+  await page.evaluate(()=>{window.allowCacheWrite=true});
+  await page.locator('#app-list-navigation #app-list-sync').click();
+  assert(await waitFor(()=>app.store.get(hnKey)?.lastSuccessAt>0,4000));
+  assert.equal(count(),2);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Reader leaves an inline Undo available through sync and announces routine successes quietly', async t => {
+  const source = (await script()).replace('init().catch(console.error);', `
+    window.showUndo = () => showToast("Removed from Collection", {persist: true, action: {
+      label: "Undo", onAct: () => { window.restored = true; }
+    }});
+    window.confirmCopy = () => showToast("Link copied", {announce: true});
+    init().catch(console.error);`);
+  const app = await launchApp({source, sharedStore:true,
+    values:{'HNewhere:frontpage_feed:/hn/front/': {timestamp:Date.now(),status:'ok',stories:[{...STORIES[0],source:'hn'}]}},
+    settings:{sources:{hn:true}, sourceRefreshMinutes:0, frontPageMode:'sources', updateCheck:false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  await page.evaluate(() => window.showUndo());
+  const undo = page.locator('#app-list #toast').getByText('Undo',{exact:true});
+  const banner = page.locator('#app-list #toast');
+  assert.equal(await banner.evaluate(node => getComputedStyle(node).position), 'static');
+  await page.locator('#app-list-sync').click();
+  assert(await waitFor(async () => await page.locator('#app-list-sync').getAttribute('aria-description') === 'Synced', 5000));
+  await undo.click({timeout:3000});
+  assert(await page.evaluate(() => window.restored));
+  await page.evaluate(() => window.confirmCopy());
+  assert.equal(await banner.textContent(), 'Link copied');
+  assert.equal(await page.locator('#toast.is-showing').count(), 0);
+  assert.deepEqual(app.errors, []);
 });

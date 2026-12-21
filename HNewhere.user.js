@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Backchannel
 // @namespace    https://github.com/twalichiewicz/HNewhere
-// @version      1.6.21
+// @version      2.0.0
 // @license      GPL-3.0-or-later
 // @copyright    2026 Triglavis LLC
 // @updateURL    https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
@@ -11,6 +11,7 @@
 // @description  See what everyone's talking about.
 // @include      http://*
 // @include      https://*
+// @exclude      https://backchnnl.app/native-account/*
 // @exclude      *://localhost/*
 // @exclude      *://localhost:*/*
 // @exclude      *://127.0.0.1/*
@@ -62,6 +63,7 @@
 // @connect      x.com
 // @connect      t.co
 // @connect      cdn.syndication.twimg.com
+// @connect      publish.x.com
 // @connect      lobste.rs
 // @connect      en.wikipedia.org
 // @connect      commons.wikimedia.org
@@ -72,12 +74,19 @@
 // @connect      api.github.com
 // @connect      topics.backchnnl.app
 // @connect      backchannel-topics.triglavis-llc.workers.dev
+// @connect      discussions.backchnnl.app
 // @connect      *
 // @run-at       document-end
 // ==/UserScript==
 
 (function () {
 	"use strict";
+
+	if (location.origin === "https://backchnnl.app" && location.pathname === "/native-account/") return;
+	if (location.origin === "https://backchnnl.app" && location.pathname === "/" && location.search === "?backchannel-app=account" &&
+		(typeof GM === "undefined" || GM.info?.scriptHandler !== "Backchannel Safari")) return;
+	if (location.origin === "https://www.reddit.com" && location.pathname === "/" && location.hash?.startsWith("#backchannel_read=1&native=1&") &&
+		(typeof GM === "undefined" || GM.info?.scriptHandler !== "Backchannel Safari")) return;
 
 	const SIDEBAR_SETTINGS_FRAME = "backchannel-sidebar-settings";
 	const SIDEBAR_SETTINGS_URL = "https://backchnnl.app/sidebar-settings";
@@ -117,7 +126,13 @@
 				const oldValue = await load(oldKey, null);
 
 				if (oldValue !== null) {
-					await save(newKey, oldValue);
+					if (key === "seen") {
+						await mutateSeenTimes(async (seen) => ({
+							next: { ...(await GM.getValue(oldKey, {})), ...seen },
+						}));
+					} else {
+						await save(newKey, oldValue);
+					}
 				}
 			}
 
@@ -139,7 +154,7 @@
 				STORAGE.collapsed,
 				migrateCollapsedIds(await load(STORAGE.collapsed, [])),
 			);
-			await save(STORAGE.seen, migrateSeenTimes(await load(STORAGE.seen, {})));
+			await mutateSeenTimes((seen) => ({ next: migrateSeenTimes(seen) }));
 			await save(SOURCE_KEY_MIGRATION, 1);
 		} catch (e) {
 			console.error("Backchannel source key migration failed:", e);
@@ -179,7 +194,7 @@
 
 	async function hadPriorStorage() {
 		for (const key of PRIOR_STORAGE_KEYS) {
-			if ((await load(key, null)) !== null) {
+			if ((await GM.getValue(key, null)) !== null) {
 				return true;
 			}
 		}
@@ -193,17 +208,13 @@
 		}
 
 		try {
-			const stored = await load(STORAGE.settings, {});
-			const seeded = seedSourcesForExistingReader(
-				await hadPriorStorage(),
-				stored?.sources,
-			);
-
-			if (seeded) {
-				await save(STORAGE.settings, { ...stored, sources: seeded });
-			}
-
-			await save(SOURCE_SEED_MIGRATION, 1);
+			await withCollectionStorage(async (write) => {
+				if (await GM.getValue(SOURCE_SEED_MIGRATION, false)) return;
+				const stored = await GM.getValue(STORAGE.settings, {});
+				const seeded = seedSourcesForExistingReader(await hadPriorStorage(), stored?.sources);
+				if (seeded) await write(STORAGE.settings, { ...stored, sources: seeded });
+				await write(SOURCE_SEED_MIGRATION, 1);
+			}, false);
 		} catch (e) {
 			console.error("Backchannel source seeding failed:", e);
 		}
@@ -230,6 +241,7 @@
 		appSplit: "HNewhere:app_split",
 		appTopicSplit: "HNewhere:app_topic_split",
 		appPanes: "HNewhere:app_panes",
+		appSidebarExpanded: "HNewhere:app_sidebar_expanded",
 		appRailOrder: "HNewhere:app_rail_order",
 		appZoom: "HNewhere:app_zoom",
 		readerPage: "HNewhere:reader_page",
@@ -441,9 +453,13 @@
 
 	const DEFAULT_SETTINGS = {
 		annotations: false,
+		safariAnnotations: null,
+		webBadge: false,
+		webWatchAlerts: false,
 		annotationsWhenSidebarClosed: false,
 		notepad: true,
 		noteOnSelection: true,
+		watchUpdates: true,
 		pdfReader: false,
 		sidebarEnabled: true,
 		autoOpenSidebar: false,
@@ -455,6 +471,7 @@
 		frontPageTopics: [],
 		frontPageIncludeTopLinks: false,
 		hiddenTopics: [],
+		articleLanguage: "system",
 		sourceRefreshMinutes: 5,
 		theme: "auto",
 		buttonRadius: undefined,
@@ -678,8 +695,11 @@
 			await lease.check();
 			const keys = await listKeys();
 			if (!keys) throw new Error("Shared storage coordination is unavailable");
-			const candidates = await Promise.all(keys.filter((item) => item.startsWith(prefix) && item !== key).map((item) => load(item, null)));
-			const ticket = 1 + Math.max(0, ...candidates.filter((item) => item?.expires > Date.now()).map((item) => Number(item.ticket) || 0));
+			const others = keys.filter((item) => item.startsWith(prefix) && item !== key);
+			const candidates = await Promise.all(others.map((item) => load(item, null)));
+			const now = Date.now();
+			const expiredKeys = new Set(others.filter((_, index) => candidates[index]?.expires <= now));
+			const ticket = 1 + Math.max(0, ...candidates.filter((item) => item?.expires > now).map((item) => Number(item.ticket) || 0));
 			await lease.commit(() => save(key, { choosing: false, ticket, expires: expires() }));
 			timer = window.setInterval(() => {
 				renewal = renewal.then(async () => {
@@ -689,7 +709,7 @@
 			}, 1000);
 			const waiting = await listKeys();
 			if (!waiting) throw new Error("Shared storage coordination is unavailable");
-			for (const other of waiting.filter((item) => item.startsWith(prefix) && item !== key)) {
+			for (const other of waiting.filter((item) => item.startsWith(prefix) && item !== key && !expiredKeys.has(item))) {
 				for (;;) {
 					await lease.check();
 					const candidate = await load(other, null);
@@ -737,12 +757,13 @@
 		visitSeenTimes.clear();
 	}
 
-	async function markSeen(storyID) {
-		const seen = await load(STORAGE.seen, {});
-
-		seen[storyID] = Math.floor(Date.now() / 1000);
-
-		await save(STORAGE.seen, seen);
+	async function markDiscussionsSeen(stories) {
+		if (!stories.length) return;
+		try {
+			await markManySeen(stories.map(story => story.key));
+		} catch (error) {
+			console.warn("Could not mark discussions read", error);
+		}
 	}
 
 	async function toggleCollapsed(id, collapsed) {
@@ -757,19 +778,41 @@
 		await saveCollapsed([...ids]);
 	}
 
+	let settingsRevision = 0;
+	let appliedSettingsRevision = 0;
+	let lastSettings = null;
+
 	async function loadSettings({ forWrite = false } = {}) {
-		const stored = forWrite ? await GM.getValue(STORAGE.settings, {}) : await load(STORAGE.settings, {});
+		const revision = ++settingsRevision;
+		let stored;
+		try {
+			stored = await GM.getValue(STORAGE.settings, {});
+		} catch (error) {
+			if (forWrite) throw error;
+			if (lastSettings) return { ...lastSettings };
+			stored = await load(STORAGE.settings, {});
+		}
+		if (!forWrite && revision < appliedSettingsRevision) return { ...lastSettings };
 		const merged = {
 			...DEFAULT_SETTINGS,
 			...(stored && typeof stored === "object" ? stored : {}),
 		};
 
+		merged.notepad = true;
+		merged.noteOnSelection = true;
+		if (merged.safariAnnotations == null) {
+			merged.safariAnnotations = (typeof GM === "undefined" || GM.info?.scriptHandler !== "Backchannel Safari") && Boolean(merged.annotations);
+		}
 		if (merged.annotationsWhenSidebarClosed == null) {
 			merged.annotationsWhenSidebarClosed = false;
 		}
 		merged.sourceRefreshMinutes = normalizeSourceRefreshMinutes(merged.sourceRefreshMinutes);
 		merged.hiddenTopics = normalizeTopicLabels(merged.hiddenTopics);
+		merged.articleLanguage = articleLanguageSelection(merged.articleLanguage);
 
+		if (revision < appliedSettingsRevision) return merged;
+		appliedSettingsRevision = revision;
+		lastSettings = { ...merged };
 		if (syncAppearancePreferences(merged)) {
 			reapplyThemes();
 		}
@@ -782,16 +825,23 @@
 
 	let settingsWrite = Promise.resolve();
 
-	function saveSettings(patch) {
+	function saveSettings(patch, confirmed = []) {
 		settingsWrite = settingsWrite.catch(() => {}).then(async () => {
 			const { next, changes } = await withCollectionStorage(async (write) => {
 				const current = await loadSettings({ forWrite: true });
 				const changes = typeof patch === "function" ? patch(current) : patch;
 				const next = { ...current, ...changes };
+				if (changes.sources) next.sources = { ...current.sources, ...changes.sources };
 				next.sourceRefreshMinutes = normalizeSourceRefreshMinutes(next.sourceRefreshMinutes);
 				await write(STORAGE.settings, next);
+				for (const source of ["reddit", "x"]) {
+					if (changes.sources?.[source] === false) await write(sourceAccountKey(source), null);
+					else if (changes.sources?.[source] && confirmed.includes(source)) await write(sourceAccountKey(source), "signed-in");
+				}
 				return { next, changes };
 			}, false);
+			appliedSettingsRevision = ++settingsRevision;
+			lastSettings = { ...next };
 			redditReadSourceOn = Boolean(next.sources?.reddit);
 			xSourceOn = Boolean(next.sources?.x);
 			updateSourceReadScope(next);
@@ -800,14 +850,227 @@
 				reapplyThemes();
 			}
 			if (["sources", "frontPageMode", "frontPageTopics", "frontPageIncludeTopLinks"].some((key) => Object.hasOwn(changes, key))) {
-				frontPageCacheEpoch++;
-				frontPageLoads.clear();
-				frontPageJobs.clear();
+				resetFrontPageLoads();
 			}
 			scheduleFrontPageRefresh();
 			return next;
 		});
 		return settingsWrite;
+	}
+
+	function sourceAccountKey(source) { return "HNewhere:source_account:" + source; }
+
+	function refreshAccountBadges() {
+		sidebarUI?.shadow.querySelector("#settings-panel")?.dispatchEvent(new Event("source-account-changed"));
+	}
+
+	async function recordSourceAccount(source, state) {
+		const key = sourceAccountKey(source);
+		if (await load(key, null) === state) return;
+		await withCollectionStorage(async write => {
+			if ((await GM.getValue(STORAGE.settings, {}))?.sources?.[source]) await write(key, state);
+		}, false);
+		refreshAccountBadges();
+	}
+
+	const providerLogin = {
+		reddit: "https://www.reddit.com/login/",
+		x: "https://x.com/i/flow/login",
+	};
+
+	function providerSession(source) {
+		const visible = selector => [...document.querySelectorAll(selector)].some(node =>
+			!node.closest('article, [hidden], [inert], [aria-hidden="true"]') && node.getClientRects().length && getComputedStyle(node).visibility === "visible");
+		const connected = visible(source === "x"
+			? '[data-testid="AppTabBar_Profile_Link"], [data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]'
+			: '#header-bottom-right form.logout, #logout-list-item, #expand-user-drawer-button, reddit-header-large a[href="/settings/"]');
+		const guest = visible(source === "x" ? '[data-testid="loginButton"]'
+			: '#header-bottom-right .user a.login-required, header #login-button, reddit-header-large #login-button');
+		return connected === guest ? null : connected ? "signed-in" : "signed-out";
+	}
+
+	async function requestProviderSignIn(source) {
+		const login = new URL(providerLogin[source]);
+		const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+		const expires = Date.now() + SIGN_IN_TIMEOUT;
+		const tab = window.open("about:blank", "_blank");
+		if (!tab) return null;
+		const key = BRIDGE_RESULT_PREFIX + nonce;
+		try {
+			tab.opener = null;
+			await stageBridgePayload(nonce, { kind: "source-signin", source, origin: login.origin, expires });
+			login.hash = "backchannel_signin=1&nonce=" + nonce;
+			tab.location.replace(login.href);
+			let closedAt;
+			while (Date.now() < expires) {
+				const result = await GM.getValue(key, null);
+				if (result?.nonce === nonce && result.source === source) return result.state;
+				if (tab.closed && !document.hidden) {
+					closedAt ||= Date.now();
+					if (Date.now() - closedAt >= 1200) return null;
+				}
+				await new Promise(resolve => window.setTimeout(resolve, BRIDGE_POLL_MS));
+			}
+			return null;
+		} catch (error) {
+			try { if (tab.location.href === "about:blank") tab.close(); } catch {}
+			throw error;
+		} finally {
+			await Promise.allSettled([clearBridgePayload(nonce), forget(key)]);
+		}
+	}
+
+	async function resumeProviderSignIn() {
+		if (window !== window.top) return false;
+		const source = location.origin === "https://x.com" ? "x" : location.origin === "https://www.reddit.com" ? "reddit" : null;
+		if (!source) return false;
+		const key = "backchannel:source-signin";
+		const marker = parseBridgeHash("backchannel_signin");
+		let nonce = marker?.nonce;
+		try { nonce ||= sessionStorage.getItem(key); } catch {}
+		if (!/^[a-f0-9]{32}$/.test(nonce)) return false;
+		const current = async () => {
+			const intent = await readBridgePayload(nonce);
+			return intent?.kind === "source-signin" && intent.origin === location.origin && intent.source === source &&
+				intent.expires > Date.now() && intent.expires <= intent.ts + SIGN_IN_TIMEOUT ? intent : null;
+		};
+		const clearIntent = () => {
+			try { if (sessionStorage.getItem(key) === nonce) sessionStorage.removeItem(key); } catch {}
+		};
+		const intent = await current();
+		if (!intent) { clearIntent(); return false; }
+		try { sessionStorage.setItem(key, nonce); } catch {}
+		if (marker) history.replaceState(history.state, "", location.pathname + location.search);
+		let checked = "";
+		const check = async () => {
+			if (Date.now() >= intent.expires) { clearIntent(); return; }
+			const review = source === "x" && xAccountReview();
+			let state = providerSession(source);
+			if (source === "reddit" && !state && checked !== location.pathname && !/^\/(?:account\/)?(?:login|register)\b/.test(location.pathname)) {
+				checked = location.pathname;
+				try {
+					const response = await fetch("/api/me.json", { credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000) });
+					if (response.ok && (await response.json())?.data?.name) state = "signed-in";
+				} catch {}
+			}
+			if (review === "restricted") state = review;
+			else if (review === "verification" || state !== "signed-in") {
+				window.setTimeout(() => check().catch(console.error), 500);
+				return;
+			}
+			if (!await current()) { clearIntent(); return; }
+			await GM.setValue(BRIDGE_RESULT_PREFIX + nonce, { source, nonce, state, ts: Date.now() });
+			clearIntent();
+			if (state !== "signed-in") return;
+			try { window.close(); } catch {}
+			if (!window.closed && typeof GM.closeTab === "function") {
+				try { await GM.closeTab(); } catch {}
+			}
+		};
+		check().catch(console.error);
+		return true;
+	}
+
+	function watchBrowserProviderAccount() {
+		if (window !== window.top) return;
+		const origin = location.origin;
+		const source = origin === "https://x.com" ? "x"
+			: ["https://www.reddit.com", "https://old.reddit.com", "https://reddit.com"].includes(origin) ? "reddit" : null;
+		if (!source) return;
+		let checking = false;
+		let lastState;
+		const check = async () => {
+			if (checking) return;
+			const review = source === "x" ? xAccountReview() : null;
+			const restricted = review === "restricted" || review === "verification";
+			const state = restricted ? review : providerSession(source);
+			if (!state) return;
+			if (lastState === state && review !== "available") return;
+			checking = true;
+			let pending = false;
+			try {
+				await withCollectionStorage(async write => {
+					const settings = await GM.getValue(STORAGE.settings, {});
+					if (!settings?.sources?.[source]) return;
+					const key = sourceAccountKey(source);
+					const previous = await GM.getValue(key, null);
+					lastState = state;
+					pending = source === "reddit" ? state === "signed-out" : !xSearchDocumentNonce && review !== "available";
+					if (source === "x" && ["restricted", "verification"].includes(previous) && !restricted &&
+						(review !== "available" || xSearchDocumentNonce)) {
+						return;
+					}
+					if (previous !== state) await write(key, state);
+				}, false);
+			} finally {
+				if (pending) checking = false;
+				else stop();
+			}
+		};
+		const observer = new MutationObserver(() => { check().catch(console.error); });
+		const timer = setTimeout(() => stop(), 120000);
+		const stop = () => { observer.disconnect(); clearTimeout(timer); window.removeEventListener("pagehide", stop); };
+		window.addEventListener("pagehide", stop, { once: true });
+		observer.observe(document.documentElement, { childList: true, subtree: true });
+		check().catch(console.error);
+	}
+
+	function watchProviderSignOut(source, handler, remember, complete) {
+		const key = "backchannel:source-signout:" + handler;
+		const guest = source === "x" ? '[data-testid="loginButton"]'
+			: '#header-bottom-right .user a.login-required, header #login-button, reddit-header-large #login-button';
+		const account = source === "x" ? '[data-testid="SideNav_AccountSwitcher_Button"], [data-testid="AppTabBar_Profile_Link"]'
+			: '#header-bottom-right form.logout, #logout-list-item';
+		const visible = selector => [...document.querySelectorAll(selector)].some(control =>
+			control.getClientRects().length && getComputedStyle(control).visibility === "visible");
+		const current = () => {
+			try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
+		};
+		const confirm = async intent => {
+			if (!/^[a-f0-9]{32}$/.test(intent?.nonce) || !(intent.expires <= Date.now() + 30000)) return;
+			while (Date.now() < intent.expires && current()?.nonce === intent.nonce) {
+				if (visible(guest) && !visible(account)) {
+					if (!await complete(intent.nonce)) {
+						await new Promise(resolve => window.setTimeout(resolve, 350));
+						await complete(intent.nonce);
+					}
+					break;
+				}
+				await new Promise(resolve => window.setTimeout(resolve, 250));
+			}
+			if (current()?.nonce === intent.nonce) sessionStorage.removeItem(key);
+		};
+		const resumed = current();
+		if (resumed) confirm(resumed).catch(console.error);
+		document.addEventListener("click", event => {
+			if (!event.isTrusted || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+			if (source === "x" && !/^\/logout\/?$/.test(location.pathname)) return;
+			const clickedLogout = event.composedPath().some(node => node instanceof Element && (source === "x"
+				? node.matches('[data-testid="confirmationSheetConfirm"]')
+				: node.matches('#logout-list-item, #header-bottom-right form.logout[method="post" i] a')));
+			if (!clickedLogout || visible(guest)) return;
+			const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+			const intent = { nonce, expires: Date.now() + 30000 };
+			try { sessionStorage.setItem(key, JSON.stringify(intent)); } catch { return; }
+			remember(nonce).then(() => confirm(intent)).catch(console.error);
+		}, true);
+	}
+
+	function watchBrowserProviderSignOut() {
+		if (window !== window.top) return;
+		const x = location.origin === "https://x.com";
+		if (x ? GM.info?.scriptHandler === "Backchannel Safari" : !["https://www.reddit.com", "https://old.reddit.com", "https://reddit.com"].includes(location.origin)) return;
+		const source = x ? "x" : "reddit";
+		watchProviderSignOut(source, GM.info?.scriptHandler || "userscript",
+			nonce => stageBridgePayload(nonce, { kind: "source-signout", origin: location.origin }),
+			async nonce => {
+				const intent = await readBridgePayload(nonce);
+				if (intent?.kind !== "source-signout" || intent.origin !== location.origin || Date.now() - intent.ts >= 30000) return false;
+				const settings = await GM.getValue(STORAGE.settings, {});
+				if (settings?.sources?.[source]) await saveSettings(current => ({ sources: { ...current.sources, [source]: false } }));
+				await clearBridgePayload(nonce);
+				return true;
+			});
 	}
 
 	function siteKey() {
@@ -828,15 +1091,73 @@
 		await save(STORAGE.blocked, [...sites].sort());
 	}
 
-	async function isSiteBlocked() {
+	async function isSiteBlocked(url = location.href) {
 		const entries = await loadBlockedSites();
 
-		return pageIsBlocked(entries, siteKey(), location.href);
+		return pageIsBlocked(entries, new URL(url).hostname, url);
 	}
 
 	// #region hnewhere-test-export
 
 	const BLOCKED_PAGE_PREFIX = "page:";
+
+	const articleLanguageNames = new Intl.DisplayNames(undefined, { type: "language", fallback: "none" });
+
+	function baseArticleLanguage(tag) {
+		if (typeof tag !== "string" || tag.length > 64) return "";
+		const value = tag.trim().replace(/_/g, "-");
+		if (!/^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i.test(value)) return "";
+		try {
+			const code = new Intl.Locale(value).language;
+			return !["und", "mul", "zxx", "mis"].includes(code) && articleLanguageNames.of(code) ? code : "";
+		} catch { return ""; }
+	}
+
+	function articleLanguageSelection(value) {
+		return value === "all" ? value : baseArticleLanguage(value) || "system";
+	}
+
+	function preferredArticleLanguage(value) {
+		if (value === "all") return "";
+		return baseArticleLanguage(value) || (navigator.languages || [navigator.language]).map(baseArticleLanguage).find(Boolean) || "";
+	}
+
+	const articleLanguageWords = Object.entries({
+		en: "the and with their this that from will which while after how why under has have been was are into over more than next about our for",
+		fr: "les des dans une avec pour par aux sur cette après plusieurs ses leur leurs dont mais entre chez pourquoi depuis sont sous",
+		de: "der die das den dem des ein eine einer eines einem einen und mit für nach seit vom zum zur durch über sind wird werden",
+		es: "los las del una unos unas por para con tras desde hasta entre sobre cómo según sus este esta tiene han más",
+		it: "gli nel nella della delle degli nei alle dalla dopo con sul sulla per tra come più sono anche una dei",
+		pt: "dos das uma com para pelo pela pelos pelas são uma após nos nas sobre não como mais entre seus suas",
+		nl: "het een van voor met uit bij naar over zijn wordt door deze tussen heeft achter nieuwe waarom",
+	}).map(([code, words]) => [code, new Set(words.split(" "))]);
+
+	const articleLanguagePredictions = new Map();
+
+	function inferArticleLanguage(title, excerpt) {
+		const text = [title, excerpt].filter((v) => typeof v === "string").join(" ").slice(0, 800).replace(/https?:\/\/\S+/gi, "");
+		if (articleLanguagePredictions.has(text)) return articleLanguagePredictions.get(text);
+		const prediction = articleTextLanguage(text);
+		if (articleLanguagePredictions.size >= 4096) articleLanguagePredictions.delete(articleLanguagePredictions.keys().next().value);
+		articleLanguagePredictions.set(text, prediction);
+		return prediction;
+	}
+
+	function articleTextLanguage(text) {
+		const letters = text.match(/\p{L}/gu) || [];
+		if (letters.length < 14) return "";
+		const script = (pattern) => letters.filter((letter) => pattern.test(letter)).length;
+		if (script(/[\p{Script=Hiragana}\p{Script=Katakana}]/u) >= 3 && script(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u) >= letters.length * .8) return "ja";
+		for (const [code, pattern] of [["ko", /\p{Script=Hangul}/u], ["el", /\p{Script=Greek}/u], ["hy", /\p{Script=Armenian}/u], ["ka", /\p{Script=Georgian}/u], ["th", /\p{Script=Thai}/u]]) {
+			if (script(pattern) >= letters.length * .85) return code;
+		}
+		const words = text.toLowerCase().match(/\p{L}+/gu) || [];
+		if (words.length < 6) return "";
+		const terms = new Set(words);
+		const scores = articleLanguageWords.map(([code, vocabulary]) => [code, [...terms].filter((word) => vocabulary.has(word)).length])
+			.sort((a, b) => b[1] - a[1]);
+		return scores[0][1] >= 3 && scores[0][1] >= scores[1][1] + 2 ? scores[0][0] : "";
+	}
 
 	function blockedPageEntry(url) {
 		const normalized = normalizeURL(url);
@@ -896,20 +1217,17 @@
 		);
 	}
 
-	function serializeMutations(load, save) {
+	function serializeMutations(load, save, withStorage = (operation) => operation()) {
 		let chain = Promise.resolve();
 
 		return function (mutate) {
-			const turn = chain.then(async () => {
+			const turn = chain.then(() => withStorage(async (write) => {
 				const entries = await load();
 				const next = await mutate(entries);
 
-				if (next !== undefined) {
-					await save(next);
-				}
-
+				if (next !== undefined) await save(next, write);
 				return next;
-			});
+			}));
 
 			chain = turn.then(
 				() => {},
@@ -1731,7 +2049,18 @@
 		const description = plain(look?.description, 360);
 		const section = plain(look?.section, 80);
 
-		return { ...(description && { description }), ...(section && { section }) };
+		const articleLanguage = baseArticleLanguage(look?.articleLanguage);
+		return { ...(description && { description }), ...(section && { section }), ...(articleLanguage && { articleLanguage }) };
+	}
+
+	function readerURL(value, base) {
+		try {
+			const url = new URL(String(value || "").trim(), base);
+
+			return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+		} catch {
+			return null;
+		}
 	}
 
 	function pageLookAssetURL(value) {
@@ -1989,9 +2318,9 @@
 		}
 
 		const knownKey = [...folderAddresses(folder), key].find((each) => lookFor(looks, each));
-		const { description, section } = lookMetadata(lookFor(looks, knownKey));
+		const { description, section, articleLanguage } = lookMetadata(lookFor(looks, knownKey));
 
-		if (description && section) {
+		if (description && section && articleLanguage) {
 			return;
 		}
 
@@ -2002,7 +2331,7 @@
 		if (knownKey) {
 			const metadata = pageLookMetadata(page);
 
-			if (metadata.description || metadata.section) {
+			if (metadata.description || metadata.section || metadata.articleLanguage) {
 				await rememberLookForKey(knownKey, metadata, { onlyMissing: true });
 			}
 		} else {
@@ -2068,7 +2397,7 @@
 	function addHiddenStory(entries, story) {
 		const key = hiddenStoryKey(story);
 
-		if (!key || entries.some((entry) => entry.key === key)) {
+		if (!key || entries.some((entry) => entry?.key === key)) {
 			return entries;
 		}
 
@@ -2086,7 +2415,7 @@
 	}
 
 	function removeHiddenStory(entries, key) {
-		return entries.filter((entry) => entry.key !== key);
+		return entries.filter((entry) => entry?.key !== key);
 	}
 	// #endregion hnewhere-test-export
 
@@ -2096,14 +2425,13 @@
 		return Array.isArray(stored) ? stored.filter((entry) => entry?.key) : [];
 	}
 
-	async function saveHiddenStories(entries) {
-		await save(STORAGE.hiddenStories, entries);
-		return entries;
-	}
-
 	const mutateHiddenStories = serializeMutations(
-		loadHiddenStories,
-		saveHiddenStories,
+		async () => {
+			const stored = await GM.getValue(STORAGE.hiddenStories, []);
+			return Array.isArray(stored) ? stored : [];
+		},
+		(entries, write) => write(STORAGE.hiddenStories, entries),
+		(operation) => withCollectionStorage(operation, false),
 	);
 
 	async function loadHiddenStoryKeys() {
@@ -2158,9 +2486,10 @@
 			const previousMetadata = lookMetadata(known);
 			const incomingMetadata = lookMetadata(safe);
 			const metadata = preserveLook ? { ...incomingMetadata, ...previousMetadata } : { ...previousMetadata, ...incomingMetadata };
+			if (incomingMetadata.articleLanguage) metadata.articleLanguage = incomingMetadata.articleLanguage;
 			const image = preserveLook && !known.image ? safe.image : "";
 
-			if (preserveLook && !image && metadata.description === previousMetadata.description && metadata.section === previousMetadata.section) {
+			if (preserveLook && !image && metadata.description === previousMetadata.description && metadata.section === previousMetadata.section && metadata.articleLanguage === previousMetadata.articleLanguage) {
 				return;
 			}
 
@@ -2170,16 +2499,15 @@
 			if (!preserveLook || image) {
 				paintCardLook(key, next);
 			}
+			if (metadata.articleLanguage && metadata.articleLanguage !== previousMetadata.articleLanguage &&
+				appState?.rowsByURL.has(key) && appViewIsFrontPage(appState.view)) {
+				renderAppList({ cachedOnly: true }).catch(console.error);
+			}
 		};
 
 		lookWrites = lookWrites.then(write, write);
 
 		return lookWrites;
-	}
-
-	async function storeSavedItems(entries) {
-		await save(STORAGE.saved, entries);
-		return entries;
 	}
 
 	function parseBookmarkHTML(html, now = Date.now()) {
@@ -2827,7 +3155,7 @@ ${links.join("\n")}
 				if (response.status !== 204) throw Object.assign(new Error("report-unavailable"), { status: response.status });
 				if (!current()) return;
 				dialog.close();
-				showToast("Link reported for topic review.");
+				showToast("Link reported for topic review.", { announce: true });
 			} catch (error) {
 				if (!current()) return;
 				if (error.status === 401) requireSignIn();
@@ -3153,28 +3481,28 @@ ${links.join("\n")}
 
 		for (const entry of due) {
 			const found = await traceOrphanLink(entry, saved, folders).catch(() => null);
-
-			if (found && !found.page && !(await loadSavedItems()).some((each) => each.key === entry.key)) {
-				continue;
-			}
-
-			const page = found ? found.page || (await fileSaved({ row: true, link: found.link, title: found.title, addresses: [] })) : "";
-			const url = found?.link || (await loadCollected()).find((each) => each.key === page)?.url || "";
-			const current = await loadSavedItems();
-
-			if (!current.some((each) => each.key === entry.key)) {
-				continue;
-			}
-
-			await storeSavedItems(
-				current.map((each) =>
-					each.key !== entry.key
-						? each
-						: page
-							? { ...each, page, url: each.url || url, parent: each.parent || found.thread }
-							: { ...each, traceTries: (Number(each.traceTries) || 0) + 1 },
-				),
-			);
+			const page = await withCollectionStorage(async (write) => {
+				let current = savedEntries(await GM.getValue(STORAGE.saved, []));
+				const held = orphanedComments(current).find((each) => each.key === entry.key);
+				if (!held || (!found && (Number(held.traceTries) || 0) !== (Number(entry.traceTries) || 0))) return "";
+				let page = "", url = found?.link || "";
+				if (found?.page) {
+					const folders = await loadCollectedForWrite(write);
+					const parent = current.find((each) => each.key === sourceKey(entry.source, found.thread));
+					const folder = foldersMatching(parent ? savedFolderKey(parent, folders) : found.page, folders)[0];
+					page = folder?.key || "";
+					url = folder?.url || parent?.url || threadAddress(entry.source, found.thread);
+				}
+				if (!page && url) {
+					page = await fileSavedForWrite({ row: true, link: url, title: found.title || held.context, addresses: [] }, write);
+					current = savedEntries(await GM.getValue(STORAGE.saved, []));
+				}
+				await write(STORAGE.saved, current.map((each) => each.key !== entry.key ? each : page
+					? { ...each, page, url: each.url || url, parent: each.parent || found.thread }
+					: { ...each, traceTries: (Number(each.traceTries) || 0) + 1 }));
+				return page;
+			});
+			if (page && !found?.page) seedCollectedMarks(page).catch(console.error);
 			traced = traced || Boolean(page);
 		}
 
@@ -3194,7 +3522,7 @@ ${links.join("\n")}
 			return (window.innerWidth - PORTRAIT_SIDEBAR_GUTTER) / sidebarZoom;
 		}
 
-		return isMobile() ? Math.round((window.innerWidth * 0.75) / sidebarZoom) : 420;
+		return isMobile() ? Math.min(420, Math.round((window.innerWidth * 0.75) / sidebarZoom)) : 420;
 	}
 
 	async function loadSiteWidth() {
@@ -3500,33 +3828,18 @@ ${links.join("\n")}
 		return filed.key;
 	}
 
-	async function fileSaved(context) {
-		const key = await withCollectionStorage((write) => fileSavedForWrite(context, write));
-		if (key) seedCollectedMarks(key).catch(console.error);
-		return key;
+	async function pruneFoldersForWrite(keys, folders, saved, write) {
+		const index = notedDocuments(await GM.getValue(NOTES_INDEX_KEY, []));
+		const gone = [...new Set(keys)].filter((key) => key && folders.some((folder) => folder.key === key) && folderIsEmpty(key, saved, index, folders));
+		if (gone.length) await write(STORAGE.collected, folders.filter((folder) => !gone.includes(folder.key)));
+		return gone;
 	}
 
 	async function pruneFolders(keys) {
-		const wanted = [...new Set((Array.isArray(keys) ? keys : []).filter(Boolean))];
-
-		if (!wanted.length) {
-			return;
-		}
-
-		const gone = [];
-
-		await mutateCollected(async (entries) => {
-			const [saved, index] = await Promise.all([loadSavedItems(), loadNotedIndex()]);
-			const empty = wanted.filter((key) => entries.some((entry) => entry.key === key) && folderIsEmpty(key, saved, index, entries));
-
-			gone.push(...empty);
-
-			return empty.length ? entries.filter((entry) => !empty.includes(entry.key)) : undefined;
-		});
-
-		for (const key of gone) {
-			await forgetLook(key);
-		}
+		if (!keys?.some(Boolean)) return;
+		const gone = await withCollectionStorage(async (write) => pruneFoldersForWrite(keys,
+			await loadCollectedForWrite(write), savedEntries(await GM.getValue(STORAGE.saved, [])), write));
+		for (const key of gone) await forgetLook(key);
 	}
 
 	async function refreshSaveControls(root = sidebarUI?.shadow) {
@@ -3550,25 +3863,30 @@ ${links.join("\n")}
 	}
 
 	async function toggleSaved(item, context = openPageContext()) {
-		const [entries, folders] = await Promise.all([loadSavedItems(), loadCollected()]);
-		const folder = folderKeyFor([context.link, ...(context.addresses || [])], folders);
-		const covering = entries.filter((entry) => savedCovers(entry, item, folder, folders));
-
-		if (covering.length) {
-			await storeSavedItems(entries.filter((entry) => !covering.includes(entry)));
-			await pruneFolders(covering.map((entry) => savedFolderKey(entry, folders)));
-			return false;
-		}
-
-		const page = await fileSaved(context);
-
-		await storeSavedItems(addToSaved(await loadSavedItems(), page ? { ...item, page } : item, Date.now()));
-
-		if (!appState && !context.row) {
-			rememberLook(pageHref(), pageLook(document)).catch(console.error);
-		}
-
-		return true;
+		let saveItem;
+		const prune = new Set();
+		const { page, gone } = await withCollectionStorage(async (write) => {
+			const folders = await loadCollectedForWrite(write);
+			const entries = savedEntries(await GM.getValue(STORAGE.saved, []));
+			const folder = folderKeyFor([context.link, ...(context.addresses || [])], folders);
+			const covering = entries.filter((entry) => savedCovers(entry, item, folder, folders));
+			saveItem ??= !covering.length;
+			if (!saveItem) {
+				covering.forEach((entry) => prune.add(savedFolderKey(entry, folders)));
+				const kept = entries.filter((entry) => !covering.includes(entry));
+				if (covering.length) await write(STORAGE.saved, kept);
+				return { page: "", gone: await pruneFoldersForWrite(prune, folders, kept, write) };
+			}
+			if (covering.length) return { page: folder, gone: [] };
+			const page = await fileSavedForWrite(context, write);
+			const current = savedEntries(await GM.getValue(STORAGE.saved, []));
+			await write(STORAGE.saved, addToSaved(current, page ? { ...item, page } : item, Date.now()));
+			return { page, gone: [] };
+		});
+		for (const key of gone) await forgetLook(key);
+		if (page) seedCollectedMarks(page).catch(console.error);
+		if (saveItem && !appState && !context.row) rememberLook(pageHref(), pageLook(document)).catch(console.error);
+		return saveItem;
 	}
 
 	async function submitItemAction(button) {
@@ -4511,6 +4829,7 @@ ${links.join("\n")}
 		wikiPages: { type: "array", optional: true },
 		annotations: { type: "array", optional: true },
 		collective: { type: "boolean", optional: true },
+		publicThread: { type: "boolean", optional: true },
 		statuses: { type: "array", optional: true },
 		creatorId: { type: ["number", "string"], optional: true },
 	};
@@ -4669,6 +4988,7 @@ ${links.join("\n")}
 
 	function lemmyStory(view) {
 		const post = view.post || {};
+		const languageHint = inferArticleLanguage(post.embed_title, post.embed_description);
 
 		return {
 			source: "lemmy",
@@ -4677,6 +4997,8 @@ ${links.join("\n")}
 			url: post.url || "",
 			title: post.name || "",
 			description: textExcerpt(post.embed_description || post.body, 360),
+			...(languageHint && { languageHint }),
+			image: pageLookAssetURL(post.thumbnail_url),
 			community: typeof view.community?.name === "string" ? view.community.name.slice(0, 100) : "",
 			by: view.creator?.name || "",
 			score: view.counts?.score ?? 0,
@@ -4687,23 +5009,35 @@ ${links.join("\n")}
 		};
 	}
 
+	function redditArticleURL(value) {
+		if (typeof value !== "string") return "";
+		if (!value.includes("&amp;")) return value;
+		try {
+			const url = new URL(value);
+			if (!url.search.includes("&amp;")) return value;
+			url.search = url.search.replaceAll("&amp;", "&");
+			return url.href;
+		} catch { return value; }
+	}
+
 	function redditStory(post) {
+		const url = redditArticleURL(post.url);
 		return {
 			source: "reddit",
-			key: normalizeURL(post.url),
+			key: normalizeURL(url),
 			id: post.id,
-			url: post.url || "",
+			url,
 			title: post.title || "",
 			by: post.author || "",
 			score: post.score ?? 0,
 			time: post.created_utc ?? 0,
 			descendants: post.num_comments ?? 0,
 			site: post.subreddit_name_prefixed || "r/" + (post.subreddit || ""),
-			permalink: "https://www.reddit.com" + (post.permalink || ""),
+			permalink: "https://www.reddit.com" + (post.permalink || "/comments/" + encodeURIComponent(post.id)),
 		};
 	}
 
-	function pageLookMetadata(page) {
+	function pageLookMetadata(page, contentLanguage) {
 		const content = (selectors) => {
 			for (const selector of selectors) {
 				const value = page.querySelector(selector)?.getAttribute("content")?.trim();
@@ -4715,6 +5049,8 @@ ${links.join("\n")}
 		};
 
 		return lookMetadata({
+			articleLanguage: baseArticleLanguage(page.documentElement?.lang) || baseArticleLanguage(content(['meta[property="og:locale" i]'])) ||
+				baseArticleLanguage(contentLanguage) || baseArticleLanguage(content(['meta[http-equiv="Content-Language" i]'])),
 			description: content([
 				'meta[property="og:description" i]',
 				'meta[name="og:description" i]',
@@ -4778,7 +5114,7 @@ ${links.join("\n")}
 		};
 	}
 
-	function lookFromHTML(html, url) {
+	function lookFromHTML(html, url, contentLanguage, requestedURL = url) {
 		const page = new DOMParser().parseFromString(String(html || ""), "text/html");
 		const meta = (selector) => page.querySelector(selector)?.getAttribute("content") || "";
 		const resolve = (value) => {
@@ -4807,7 +5143,8 @@ ${links.join("\n")}
 			color: "",
 			icon: resolve(icon),
 			site: meta('meta[property="og:site_name"]') || host,
-			...pageLookMetadata(page),
+			...pageLookMetadata(page, contentLanguage),
+			...(normalizeURL(url) !== normalizeURL(requestedURL) && { articleLanguage: "" }),
 			at: Date.now(),
 		};
 	}
@@ -4905,9 +5242,10 @@ ${links.join("\n")}
 			score: post.score ?? 0,
 			commentCount: post.num_comments ?? 0,
 			createdAt: post.created_utc ?? 0,
-			permalink: "https://www.reddit.com" + (post.permalink || ""),
-			articleURL: post.url || "",
+			permalink: "https://www.reddit.com" + (post.permalink || "/comments/" + encodeURIComponent(post.id)),
+			articleURL: redditArticleURL(post.url),
 			label: post.subreddit_name_prefixed || "r/" + (post.subreddit || ""),
+			publicThread: post.subreddit_type === "public",
 			bodyHTML: post.selftext_html
 				? unescapeHTML(post.selftext_html)
 				: markdownToHTML(post.selftext || ""),
@@ -4941,6 +5279,7 @@ ${links.join("\n")}
 	}
 
 	function mastodonTrendStory(link) {
+		const articleLanguage = baseArticleLanguage(link?.language);
 		const today = link?.history?.[0] || {};
 		const url = link?.url || "";
 
@@ -4951,6 +5290,9 @@ ${links.join("\n")}
 			url,
 			title: link?.title || "",
 			description: textExcerpt(link?.description, 360),
+			...(articleLanguage && { articleLanguage }),
+			publisher: typeof link?.provider_name === "string" && link.provider_name.length <= 150 ? link.provider_name.trim() : "",
+			image: pageLookAssetURL(link?.image),
 			by: "",
 			score: Number(today.accounts) || 0,
 			time: Number(today.day) || 0,
@@ -5037,10 +5379,15 @@ ${links.join("\n")}
 		let rootMore = null;
 
 		const walk = (children, intoKeys, parent) => {
-			for (const node of children || []) {
+			if (!Array.isArray(children)) return;
+			for (const node of children) {
+				const data = node?.data;
+				if (!data || data.link_id && data.link_id !== discussion.id && data.link_id !== "t3_" + discussion.id) continue;
 				if (node.kind === "more") {
-					const ids = node.data?.children || [];
-					const record = { ids, count: node.data?.count ?? ids.length };
+					const ids = Array.isArray(data.children) ? data.children.filter((id) => typeof id === "string" && /^[a-z0-9]{1,16}$/i.test(id)) : [];
+					const count = Number.isFinite(data.count) ? data.count : ids.length;
+					if (!ids.length && count <= 0) continue;
+					const record = { ids, count };
 
 					hiddenCount += record.count;
 
@@ -5626,11 +5973,12 @@ ${links.join("\n")}
 			: markdownAnchor(url, alt || "image");
 	}
 
-	function markdownInline(escaped) {
-		const held = [];
-		const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
+	function markdownInline(escaped, note = false, held = []) {
+		const expand = value => value.replace(/\u0000(\d+)\u0000/g, (_, index) => held[Number(index)]);
+		const hold = html => `\u0000${held.push(expand(html)) - 1}\u0000`;
 
-		let out = escaped.replace(/`([^`\n]+)`/g, (m, body) =>
+		let out = note ? escaped.replace(/\\([\\*`_~\[\]])/g, (_, literal) => hold(literal)) : escaped;
+		out = out.replace(/`([^`\n]+)`/g, (m, body) =>
 			hold(`<code>${body}</code>`),
 		);
 
@@ -5639,7 +5987,7 @@ ${links.join("\n")}
 		);
 
 		out = out.replace(/\[([^\]\n]*)\]\(([^)\s]+)[^)]*\)/g, (m, label, url) =>
-			hold(markdownAnchor(url, label.trim() || url)),
+			hold(markdownAnchor(url, note ? markdownInline(label.trim() || url, false, held) : label.trim() || url)),
 		);
 
 		out = out.replace(
@@ -5653,10 +6001,10 @@ ${links.join("\n")}
 			.replace(/(^|[^_\w])_(\S(?:[^_\n]*\S)?)_(?!\w)/g, "$1<em>$2</em>")
 			.replace(/~~(\S(?:[^~\n]*\S)?)~~/g, "<del>$1</del>");
 
-		return out.replace(/\u0000(\d+)\u0000/g, (m, index) => held[Number(index)]);
+		return expand(out);
 	}
 
-	function markdownToHTML(text) {
+	function markdownToHTML(text, note = false) {
 		const lines = String(text || "")
 			.replace(/\u0000/g, "")
 			.split("\n");
@@ -5670,7 +6018,7 @@ ${links.join("\n")}
 			}
 
 			out.push(
-				`<p>${markdownInline(escapeHTML(paragraph.join("\n"))).replace(/\n/g, "<br>")}</p>`,
+				`<p>${markdownInline(escapeHTML(paragraph.join("\n")), note).replace(/\n/g, "<br>")}</p>`,
 			);
 			paragraph.length = 0;
 		};
@@ -5686,7 +6034,7 @@ ${links.join("\n")}
 			out.push(
 				`<${tag}>` +
 					collected
-						.map((item) => `<li>${markdownInline(escapeHTML(item))}</li>`)
+						.map((item) => `<li>${markdownInline(escapeHTML(item), note)}</li>`)
 						.join("") +
 					`</${tag}>`,
 			);
@@ -5721,7 +6069,7 @@ ${links.join("\n")}
 					index += 1;
 				}
 
-				out.push(`<blockquote>${markdownToHTML(body.join("\n"))}</blockquote>`);
+				out.push(`<blockquote>${markdownToHTML(body.join("\n"), note)}</blockquote>`);
 				continue;
 			}
 
@@ -5737,11 +6085,12 @@ ${links.join("\n")}
 				continue;
 			}
 
-			const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+			const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
 
 			if (heading) {
 				flush();
-				out.push(`<p><strong>${markdownInline(escapeHTML(heading[1]))}</strong></p>`);
+				const headingText = markdownInline(escapeHTML(heading[2]), note);
+				out.push(note ? `<h${heading[1].length}>${headingText}</h${heading[1].length}>` : `<p><strong>${headingText}</strong></p>`);
 				index += 1;
 				continue;
 			}
@@ -6293,6 +6642,148 @@ ${links.join("\n")}
 		return discussion;
 	}
 
+	const DISCUSSION_INDEX_ORIGIN = "https://discussions.backchnnl.app";
+	const DISCUSSION_INDEX_TIMEOUT = 1800;
+
+	function indexedArticleURL(value) {
+		const url = typeof value === "string" && value.length <= 2048 && readerURL(value);
+		if (!url || url.port || url.username || url.password || isHiddenSite(url.href) ||
+			/\.$|\.(?:localdomain|intranet|onion|arpa|home|corp)$|(?:^|\.)(?:backchnnl\.app|nip\.io|sslip\.io|localtest\.me|lvh\.me)$/i.test(url.hostname)) return null;
+		for (const key of [...url.searchParams.keys()]) {
+			if (isTrackingParam(key)) url.searchParams.delete(key);
+		}
+		if (url.search) return null;
+		url.hash = "";
+		return url.href;
+	}
+
+	function indexedPostID(source, id) {
+		return typeof id === "string" && (source === "reddit" ? /^[a-z0-9]{1,16}$/.test(id) : source === "x" && /^\d{1,24}$/.test(id));
+	}
+
+	async function discussionIndexPage(path, params, signal) {
+		const url = new URL(path, DISCUSSION_INDEX_ORIGIN);
+		url.search = new URLSearchParams(params);
+		const response = await requestResource({ method: "GET", url: url.href, anonymous: true, headers: { Accept: "application/json" } },
+			DISCUSSION_INDEX_TIMEOUT, signal);
+		if (signal?.aborted || response?.status !== 200 || (response.finalUrl || response.responseURL) !== url.href || typeof response.responseText !== "string" ||
+			response.responseText.length > 4_000_000) return null;
+		try { return JSON.parse(response.responseText); } catch { return null; }
+	}
+
+	function indexedDiscussionItem(source, kind, value, threadId) {
+		if (value?.source !== source || value.kind !== kind || !indexedPostID(source, value.id) ||
+			value.threadId !== (threadId ?? value.id) || !Number.isSafeInteger(value.publishedAt)) return null;
+		const url = typeof value.permalink === "string" && readerURL(value.permalink);
+		if (!url || url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) return null;
+		let community = "", handle = "";
+		if (source === "reddit") {
+			if (url.origin !== "https://www.reddit.com") return null;
+			if (kind === "thread") {
+				const root = /^\/r\/([A-Za-z0-9_]{1,32})\/comments\/([a-z0-9]{1,16})\/?$/.exec(url.pathname);
+				if (root?.[2] !== value.id) return null;
+				community = root[1];
+			} else if (url.pathname.replace(/\/$/, "") !== "/comments/" + threadId + "/_/" + value.id) return null;
+		} else {
+			const post = /^\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,24})\/?$/.exec(url.pathname);
+			if (url.origin !== "https://x.com" || post?.[2] !== value.id || post[1].toLowerCase() === "i") return null;
+			handle = post[1];
+		}
+		const body = typeof value.body === "string" ? value.body.slice(0, 12000) : "";
+		if (kind === "comment" && !body.trim()) return null;
+		return {
+			id: value.id, permalink: url.href, path: url.pathname, community,
+			title: typeof value.title === "string" ? value.title.slice(0, 512) : "",
+			body, author: handle || (typeof value.author === "string" ? value.author.slice(0, 128) : ""),
+			time: value.publishedAt / 1000,
+			parent: indexedPostID(source, value.parentId) && value.parentId !== value.id ? value.parentId : null,
+		};
+	}
+
+	async function indexedArticleDiscussions(source, address, signal) {
+		const url = indexedArticleURL(address);
+		if (!url) return [];
+		const found = await discussionIndexPage("/v1/discussions", { url, source, limit: "20" }, signal);
+		if (!Array.isArray(found?.threads)) return [];
+		const target = normalizeURL(url);
+		const indexed = new Map();
+		for (const value of found.threads.slice(0, 20)) {
+			if (normalizeURL(indexedArticleURL(value?.articleUrl)) !== target) continue;
+			const row = indexedDiscussionItem(source, "thread", value);
+			if (!row || indexed.has(row.id)) continue;
+			if (source === "reddit") {
+				if (MIRROR_SUBREDDITS.has(row.community.toLowerCase())) continue;
+				indexed.set(row.id, redditDiscussion({ id: row.id, title: row.title, author: row.author, created_utc: row.time,
+					selftext: row.body, permalink: row.path, url: address, subreddit: row.community, subreddit_type: "public" }));
+			} else {
+				const status = { id: row.id, author: row.author, text: row.body || row.title, createdAt: row.time, permalink: row.permalink };
+				indexed.set(row.id, { source, key: sourceKey(source, row.id), id: row.id, title: "Post on X",
+					author: row.author, commentCount: 1, createdAt: row.time, permalink: row.permalink, articleURL: address,
+					label: "X", statuses: [status] });
+			}
+		}
+		return [...indexed.values()];
+	}
+
+	async function indexedDiscussionReader(source, discussion, signal, { includeXPost = true } = {}) {
+		const { id } = discussion;
+		if (!indexedPostID(source, id) || discussion.articleURL && !indexedArticleURL(discussion.articleURL)) return null;
+		const path = "/v1/threads/" + source + "/" + id;
+		const comments = new Map();
+		let root, cursor = 0;
+		let incomplete = false;
+		for (let page = 0; page < 5; page++) {
+			const result = await discussionIndexPage(path, { limit: "100", ...(cursor && { cursor }) }, signal);
+			const current = indexedDiscussionItem(source, "thread", result?.thread, id);
+			if (!current || current.id !== id || !Array.isArray(result?.comments)) {
+				incomplete = true;
+				break;
+			}
+			root ||= current;
+			for (const value of result.comments.slice(0, 100)) {
+				const row = indexedDiscussionItem(source, "comment", value, id);
+				if (row && !comments.has(row.id) && row.id !== (source === "x" ? id : "")) comments.set(row.id, row);
+			}
+			const next = result.nextCursor;
+			incomplete = next != null;
+			if (!Number.isSafeInteger(next) || next <= cursor) break;
+			cursor = next;
+		}
+		const includeRoot = source === "x" && includeXPost;
+		if (!root || signal?.aborted || !includeRoot && !comments.size) return null;
+
+		const byKey = new Map();
+		const rootKeys = [];
+		for (const row of [...(includeRoot ? [root] : []), ...comments.values()]) {
+			const key = sourceKey(source, row.id);
+			const parent = row.parent ? sourceKey(source, row.parent) : null;
+			byKey.set(key, {
+				source, key, id: row.id, discussionKey: discussion.key, parentKey: parent, author: row.author,
+				bodyHTML: source === "reddit" ? markdownToHTML(row.body) : escapeHTML(row.body || row.title).replace(/\n/g, "<br>"),
+				createdAt: row.time, score: null, isOP: false, deleted: false, replyKeys: [],
+			});
+		}
+		for (const row of byKey.values()) {
+			const parent = byKey.get(row.parentKey);
+			let ancestor = parent;
+			const visited = new Set([row.key]);
+			while (ancestor && !visited.has(ancestor.key)) {
+				visited.add(ancestor.key);
+				ancestor = byKey.get(ancestor.parentKey);
+			}
+			if (parent && !ancestor) parent.replyKeys.push(row.key);
+			else {
+				row.parentKey = null;
+				rootKeys.push(row.key);
+			}
+		}
+		return {
+			rootKeys, rootTimes: new Map(rootKeys.map((key) => [key, byKey.get(key).createdAt])),
+			incomplete: incomplete || (Number(discussion.commentCount) || 0) > byKey.size,
+			async getComment(key) { return byKey.get(key) || null; },
+		};
+	}
+
 	const SOURCES = new Map();
 
 	function registerSource(source) {
@@ -6508,15 +6999,27 @@ ${links.join("\n")}
 		}
 	}
 
+	function sourceAccountIcon() {
+		return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+<circle class="source-account-ring" cx="11" cy="11" r="9" stroke="currentColor" stroke-width="1.5"/>
+<circle class="source-account-person" cx="11" cy="8.7" r="2.7" fill="currentColor"/>
+<path class="source-account-person" d="M5.5 16.5c.9-2.7 2.7-3.8 5.5-3.8s4.6 1.1 5.5 3.8A8 8 0 0 1 11 19a8 8 0 0 1-5.5-2.5Z" fill="currentColor"/>
+<circle class="source-account-badge" cx="18.5" cy="18.5" r="4.5" stroke-width="1.4"/>
+<path class="source-account-check" d="m16.6 18.5 1.25 1.25 2.65-2.6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path class="source-account-warning" d="M18.5 16.35v2.65m0 1.6v.05" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+	}
+
 	function sourceListHTML({ idPrefix = "", cells = false, help = false } = {}) {
 		return [...SOURCES.values()]
 			.map(
 				(source) => `${cells ? '<div class="source-cell">' : ""}${help ? '<div class="source-line">' : ""}
 <label class="settings-option">
 <input${idPrefix ? ` id="${escapeHTML(idPrefix + source.id)}"` : ""} data-source="${escapeHTML(source.id)}" type="checkbox">
+${help || Object.hasOwn(providerLogin, source.id) ? `<span class="source-enable-progress" role="progressbar" aria-label="Enabling ${escapeHTML(source.label)}" tabindex="-1" hidden></span>` : ""}
 <span>${escapeHTML(source.label)}</span>
 </label>
-${help && sourcePoints(source).length ? sourceHelpHTML(source) : ""}${help ? "</div>" : ""}
+${help && sourcePoints(source).length ? sourceHelpHTML(source) : ""}
+${help && ["x", "reddit"].includes(source.id) ? `<button type="button" class="source-account-button" data-source-account="${source.id}" data-account-state="disabled" aria-label="Enable and sign in to ${escapeHTML(source.label)}">${sourceAccountIcon()}</button>` : ""}${help ? "</div>" : ""}
 ${
 	sourcePoints(source).length && !help
 		? `<ul class="source-points">${sourcePoints(source).map((point) => `<li>${escapeHTML(point)}</li>`).join("")}</ul>`
@@ -6524,6 +7027,22 @@ ${
 }${cells ? "</div>" : ""}`,
 			)
 			.join("");
+	}
+
+	async function chooseInitialSource(input, chosen, ready) {
+		const source = input.dataset.source;
+		if (input.checked && Object.hasOwn(providerLogin, source)) {
+			input.checked = false;
+			input.hidden = input.disabled = true;
+			input.nextElementSibling.hidden = false;
+			ready.disabled = true;
+			try { input.checked = await requestProviderSignIn(source) === "signed-in"; }
+			catch { input.checked = false; }
+			input.nextElementSibling.hidden = true;
+			input.hidden = input.disabled = false;
+			if (!input.checked) return;
+		}
+		chosen[source] = input.checked;
 	}
 
 	function syncSourceHint(input) {
@@ -6540,6 +7059,7 @@ ${
 	// #region hnewhere-test-export
 	const HINTED_SETTINGS = new Set([
 		"annotations",
+		"safariAnnotations",
 		"pdfReader",
 		"notepad",
 		"commentImages",
@@ -6706,14 +7226,24 @@ ${
 		return allowed ? url.pathname + url.search : null;
 	}
 
+	function redditThreadPaths(id, permalink, label) {
+		try {
+			const url = new URL(permalink);
+			const match = /^(\/(?:r\/[a-z0-9_]+\/)?comments\/([a-z0-9]+))(?:\/[^/?#]+)?\/?$/i.exec(url.pathname);
+			if (url.origin !== "https://www.reddit.com" || url.username || url.password || url.search || url.hash ||
+				!match || match[2].toLowerCase() !== id.toLowerCase() || !redditReadPath(url.pathname + ".json?limit=500&sort=confidence")) return null;
+			const community = /^r\/[a-z0-9_]+$/i.test(label || "") && /^\/comments\//i.test(url.pathname) ? "/" + label : "";
+			return { permalink: community + url.pathname, listing: community + match[1] + ".json" };
+		} catch { return null; }
+	}
+
 	function redditDiscussionFromFeed(story) {
 		try {
 			const id = String(story?.id || "");
-			const permalink = new URL(story.permalink);
+			const path = redditThreadPaths(id, story.permalink, story.site)?.permalink;
 			const article = new URL(story.url);
-			const match = /^\/(?:r\/[a-z0-9_]+\/)?comments\/([a-z0-9]+)(?:\/[^/?#]+)?\/?$/i.exec(permalink.pathname);
-			if (!/^[a-z0-9]+$/i.test(id) || !match || match[1].toLowerCase() !== id.toLowerCase() || permalink.origin !== "https://www.reddit.com" || permalink.username || permalink.password || permalink.search || permalink.hash || !redditReadPath(permalink.pathname + ".json?limit=500&sort=confidence") || !["http:", "https:"].includes(article.protocol) || article.username || article.password) return null;
-			return redditDiscussion({ id, title: story.title, author: story.by, score: story.score, num_comments: story.descendants, created_utc: story.time, subreddit_name_prefixed: story.site || "Reddit", permalink: permalink.pathname, url: article.href });
+			if (!path || !["http:", "https:"].includes(article.protocol) || article.username || article.password) return null;
+			return redditDiscussion({ id, title: story.title, author: story.by, score: story.score, num_comments: story.descendants, created_utc: story.time, subreddit_name_prefixed: story.site || "Reddit", permalink: path, url: article.href });
 		} catch { return null; }
 	}
 
@@ -6800,6 +7330,14 @@ ${
 		readHelperHandles.set(nonce, { nonce, kind, tab, created, closing: null });
 	}
 
+	function confirmReadHelperClosed(nonce) {
+		readHelperRetired.add(nonce);
+		readHelperHandles.delete(nonce);
+		readHelperCleanupJobs.delete(nonce);
+		pendingReadHelpers.delete(nonce);
+		for (const operation of syncOperations.values()) operation.results.delete("helper:" + nonce);
+	}
+
 	async function closeManagedReadHelper(nonce) {
 		if (readHelperRetired.has(nonce)) return "released";
 		const handle = readHelperHandles.get(nonce);
@@ -6807,16 +7345,19 @@ ${
 		if (handle.closing) return handle.closing;
 		handle.closing = (async () => {
 			const record = await load(readHelperRecordKey(nonce), null);
-			if (record?.source !== "backchannel-read-helper" || record.nonce !== nonce || record.kind !== handle.kind || !(record.ts >= handle.created)) return "unknown";
-			if (record.state === "released") return "released";
-			if (record.state !== "owned") return "unknown";
-			const confirmed = await load(readHelperRecordKey(nonce), null);
-			if (confirmed?.source !== record.source || confirmed.nonce !== nonce || confirmed.kind !== handle.kind) return "unknown";
-			if (confirmed.state === "released") return "released";
-			if (confirmed.state !== "owned" || confirmed.document !== record.document) return "unknown";
+			const checkTabURL = !record && handle.kind === "x" && typeof handle.tab.closeIfUnchanged === "function";
+			if (!checkTabURL) {
+				if (record?.source !== "backchannel-read-helper" || record.nonce !== nonce || record.kind !== handle.kind || !(record.ts >= handle.created)) return "unknown";
+				if (record.state === "released") return "released";
+				if (record.state !== "owned") return "unknown";
+				const confirmed = await load(readHelperRecordKey(nonce), null);
+				if (confirmed?.source !== record.source || confirmed.nonce !== nonce || confirmed.kind !== handle.kind) return "unknown";
+				if (confirmed.state === "released") return "released";
+				if (confirmed.state !== "owned" || confirmed.document !== record.document) return "unknown";
+			}
 			let timer;
 			try {
-				const remove = typeof handle.tab.close === "function" ? () => handle.tab.close()
+				const remove = checkTabURL ? () => handle.tab.closeIfUnchanged() : typeof handle.tab.close === "function" ? () => handle.tab.close()
 					: Number.isSafeInteger(handle.tab.id) && handle.tab.id > 0 && typeof GM.closeTab === "function" ? () => GM.closeTab(handle.tab.id) : null;
 				if (!remove) return "unsupported";
 				return await Promise.race([
@@ -6825,18 +7366,22 @@ ${
 						const deadline = Date.now() + READ_HELPER_CLOSE_MS;
 						while (!handle.tab.closed && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
 						return handle.tab.closed ? "closed" : "failed";
-					}, (error) => String(error?.message || error).includes("Tab '" + handle.tab.id + "' was not found") ? "closed" : "failed"),
+					}, (error) => {
+						const message = String(error?.message || error);
+						if (message.includes("Tab '" + handle.tab.id + "' was not found")) return "closed";
+						return message === "The helper tab has navigated." ? "released" : "failed";
+					}),
 					new Promise((resolve) => { timer = setTimeout(() => resolve("failed"), READ_HELPER_CLOSE_MS); }),
 				]);
 			} finally { clearTimeout(timer); }
 		})().catch(() => "failed");
 		const result = await handle.closing;
-		if (["closed", "released"].includes(result)) { readHelperRetired.add(nonce); readHelperHandles.delete(nonce); }
+		if (["closed", "released"].includes(result)) confirmReadHelperClosed(nonce);
 		else handle.closing = null;
 		return result;
 	}
 
-	function startReadHelperSession(nonce, kind, label, current, onRelease) {
+	function startReadHelperSession(nonce, kind, label, current, onRelease, userTab = false) {
 		const existing = readHelperSessions.get(nonce);
 		if (existing?.current()) return existing;
 		const documentId = redditReadID();
@@ -6866,7 +7411,10 @@ ${
 				banner.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:2147483647;box-sizing:border-box;margin:0;padding:10px 14px;background:#164d32;color:#fff;border-bottom:1px solid #fff4;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center";
 				(document.body || document.documentElement).appendChild(banner);
 			}
-			if (banner) banner.textContent = finishing || kind === "cleanup" ? "Backchannel is finishing its " + label + " refresh. This tab will close automatically." : "Backchannel is " + (kind === "article" ? "reading " : "refreshing ") + label + ". This tab will close automatically when finished.";
+			if (banner) {
+				const activity = finishing || kind === "cleanup" ? "Backchannel is finishing its " + label + " refresh." : "Backchannel is " + (kind === "article" ? "reading " : "refreshing ") + label + ".";
+				banner.textContent = activity + (userTab ? " Return to Backchannel when the refresh finishes." : finishing || kind === "cleanup" ? " This tab will close automatically." : " This tab will close automatically when finished.");
+			}
 		};
 		const historyMethods = [];
 		const release = () => {
@@ -6964,7 +7512,7 @@ ${
 			}
 			result = await job.promise;
 		}
-		if (["closed", "released"].includes(result)) { readHelperRetired.add(nonce); readHelperCleanupJobs.delete(nonce); pendingReadHelpers.delete(nonce); }
+		if (["closed", "released"].includes(result)) confirmReadHelperClosed(nonce);
 		else {
 			const record = await load(readHelperRecordKey(nonce), null);
 			if (readHelperHandles.has(nonce) || record?.source === "backchannel-read-helper" && record.nonce === nonce && record.state === "owned") {
@@ -6988,23 +7536,34 @@ ${
 		const attempt = syncRunId + ":" + redditReadActionId;
 		if (toast && toastOwners.get(toast) === readHelperCleanupToastOwner && readHelperCleanupNoticeAttempt === attempt) return;
 		readHelperCleanupNoticeAttempt = attempt;
-		showToast("Partial sync", { kind: "system", duration: TOAST_BRIEF_MS, owner: readHelperCleanupToastOwner });
+		showToast("Partial sync", { sync: "partial", kind: "system", duration: TOAST_BRIEF_MS, owner: readHelperCleanupToastOwner });
+	}
+
+	function bridgeEntries(index) {
+		const entries = new Map();
+		for (const entry of Array.isArray(index) ? index : []) {
+			if (!/^[a-zA-Z0-9_-]{1,128}$/.test(entry?.nonce || "") || !Number.isFinite(entry.ts)) continue;
+			const previous = entries.get(entry.nonce);
+			if (!previous || previous.ts < entry.ts) entries.set(entry.nonce, entry);
+		}
+		return [...entries.values()];
 	}
 
 	async function clearPendingReadHelpers({ retry = false } = {}) {
 		const index = await load(BRIDGE_PAYLOAD_PREFIX + "index", []);
-		for (const entry of Array.isArray(index) ? index : []) {
-			if (!/^[a-zA-Z0-9_-]{1,128}$/.test(entry?.nonce || "") || !Number.isFinite(entry.ts) || Date.now() - entry.ts > BRIDGE_PAYLOAD_TTL) continue;
-			const stage = await readBridgePayload(entry.nonce);
-			if (["article-read", "read-helper-cleanup"].includes(stage?.kind) && stage.nonce === entry.nonce && (stage.done || stage.expires <= Date.now())) {
-				const record = await load(readHelperRecordKey(entry.nonce), null);
-				if (readHelperHandles.has(entry.nonce) || record?.source === "backchannel-read-helper" && record.nonce === entry.nonce && record.state === "owned") pendingReadHelpers.add(entry.nonce);
-			}
+		const live = bridgeEntries(index).filter(({ nonce, ts }) => Date.now() - ts <= BRIDGE_PAYLOAD_TTL && !readHelperRetired.has(nonce));
+		for (let i = 0; i < live.length; i += 32) {
+			await Promise.all(live.slice(i, i + 32).map(async ({ nonce }) => {
+				const stage = await readBridgePayload(nonce);
+				if (!["article-read", "read-helper-cleanup"].includes(stage?.kind) || stage.nonce !== nonce || !(stage.done || stage.expires <= Date.now())) return;
+				const record = await load(readHelperRecordKey(nonce), null);
+				if (readHelperHandles.has(nonce) || record?.source === "backchannel-read-helper" && record.nonce === nonce && record.state === "owned") pendingReadHelpers.add(nonce);
+			}));
 		}
 		for (const nonce of [...pendingReadHelpers]) {
 			const result = await (retry ? finishManagedReadHelper(nonce) : closeManagedReadHelper(nonce));
 			if (["closed", "released"].includes(result) || await readHelperReleased(nonce)) {
-				pendingReadHelpers.delete(nonce);
+				confirmReadHelperClosed(nonce);
 				await clearBridgePayload(nonce);
 			}
 		}
@@ -7197,6 +7756,11 @@ ${
 		return type !== "opaqueredirect" && (status === 0 || status === 429 || status >= 500);
 	}
 
+	function currentRedditReadReply(reply, batch, requestId) {
+		return reply?.source === REDDIT_READ_SOURCE && reply.nonce === batch.nonce && reply.requestId === requestId &&
+			Number.isFinite(reply.ts) && reply.ts >= batch.created && reply.ts <= batch.expires;
+	}
+
 	async function waitRedditReadReply(batch, requestId, timeout = 20000) {
 		let deadline = Math.min(batch.expires, Date.now() + timeout);
 
@@ -7204,13 +7768,14 @@ ${
 			const reply = await load(BRIDGE_RESULT_PREFIX + batch.nonce + (typeof requestId === "number" && requestId > 0 ? ":" + requestId : ""), null);
 			if (typeof requestId === "number" && requestId > 0 && !reply) {
 				const status = await load(BRIDGE_RESULT_PREFIX + batch.nonce, null);
-				if (status?.source === REDDIT_READ_SOURCE && status.nonce === batch.nonce && status.phase === "error" && status.ts >= batch.created) return status;
+				if (currentRedditReadReply(status, batch, 0) && status.phase === "error") return status;
 			}
 
-			if (reply?.source === REDDIT_READ_SOURCE && reply.nonce === batch.nonce && reply.requestId === requestId && Number.isFinite(reply.ts) && reply.ts >= batch.created) {
+			if (currentRedditReadReply(reply, batch, requestId)) {
 				if (reply.phase === "login") {
 					deadline = batch.expires;
 					if (Date.now() - reply.ts > 10000) return { error: "window-unavailable" };
+					if (!batch.awaitingLogin && reply.signedOut) await recordSourceAccount("reddit", "signed-out");
 					batch.awaitingLogin = true;
 				} else if (["ready", "response", "error", "closed"].includes(reply.phase)) {
 					batch.awaitingLogin = false;
@@ -7241,8 +7806,7 @@ ${
 		}
 		if (!batch.feedOnly && openPageKey()) {
 			for (const address of pageAddresses()) {
-				const target = normalizeURL(address);
-				if (target) paths.push(...redditDiscoveryPaths((address.startsWith("http://") ? "http://" : "https://") + target).map(([path]) => path));
+				paths.push(...redditDiscoveryPaths(address).map(([path]) => path));
 			}
 		}
 		batch.pathIds = new Map();
@@ -7268,7 +7832,11 @@ ${
 			if (batch.onOpened && !ownership.value) return { error: "window-unavailable" };
 			const opened = await openRedditReadTab(url, batch);
 
-			if (!opened) return { error: "window-unavailable" };
+			if (!opened) {
+				const reply = await load(BRIDGE_RESULT_PREFIX + batch.nonce, null);
+				if (currentRedditReadReply(reply, batch, 0) && reply.phase === "error") return reply;
+				return { error: "window-unavailable" };
+			}
 			batch.tabId = opened.id;
 			if (batch.onOpened && !(await batch.onOpened(batch.nonce, true))) {
 				batch.skipTabClose = true;
@@ -7291,6 +7859,7 @@ ${
 		}
 
 		batch.connected = reply.phase === "ready";
+		if (batch.connected) await recordSourceAccount("reddit", "signed-in");
 		return reply;
 	}
 
@@ -7352,6 +7921,13 @@ ${
 		const notice = redditReadDisplayedNotice;
 		if (notice?.actionId < redditReadSuccessActionId) {
 			const toast = sidebarUI?.shadow?.getElementById("toast");
+			const button = appState?.ui.shadow.getElementById("app-list-sync");
+			if (button && toastOwners.get(button) === notice) {
+				button.removeAttribute("data-issue");
+				button.removeAttribute("aria-description");
+				button.dataset.tip = "Sync";
+				toastOwners.delete(button);
+			}
 			if (toast && toastOwners.get(toast) === notice) showToast("");
 			redditReadDisplayedNotice = null;
 		}
@@ -7368,11 +7944,11 @@ ${
 		else {
 			const toast = sidebarUI?.shadow?.getElementById("toast");
 			if (toast && toastOwners.get(toast) === batch) return;
-			if (toast?.classList.contains("is-showing") && toastOwners.get(toast) === readHelperCleanupToastOwner) {
+			if ((toast?.classList.contains("is-showing") || toast?.hasAttribute("data-announcement") && (pendingReadHelpers.size || xHelpersAwaitingClose.size)) && toastOwners.get(toast) === readHelperCleanupToastOwner) {
 				deferRedditReadNotice(batch, kind);
 				return;
 			}
-			showToast("Partial sync", { kind: "system", duration: TOAST_BRIEF_MS, owner: batch });
+			showToast("Partial sync", { sync: "partial", kind: "system", duration: TOAST_BRIEF_MS, owner: batch });
 			redditReadDisplayedNotice = batch;
 		}
 	}
@@ -7382,6 +7958,7 @@ ${
 	}
 
 	function reportRedditReadNotice(batch, kind) {
+		if (batch.readerArticle && kind === "unresponsive") return;
 		if (!isCurrentRedditReadNotice(batch, kind)) return;
 		const syncing = [...syncOperations.values()].some((operation) => operation.kind === "sync");
 		if (syncing) {
@@ -7402,11 +7979,24 @@ ${
 			if (busy) button.setAttribute("aria-busy", "true");
 			else button.removeAttribute("aria-busy");
 		}
+		const status = shadow.getElementById("app-rail-status");
+		if (status && status.dataset.busy !== String(busy)) {
+			status.dataset.busy = String(busy);
+			const visible = !status.hidden;
+			const opacity = visible ? getComputedStyle(status).opacity : "0";
+			status.getAnimations().forEach(animation => animation.cancel());
+			status.hidden = !busy;
+			if ((busy || visible) && !prefersReducedMotion() && status.closest("[data-sidebar-expanded]")) {
+				status.hidden = false;
+				const fade = status.animate([{ opacity }, { opacity: busy ? 1 : 0 }], { duration: 240, easing: "ease-in-out" });
+				fade.onfinish = () => { status.hidden = status.dataset.busy !== "true"; };
+			}
+		}
 		paintAppDiscussionSync();
 	}
 
 	function beginSyncOperation(kind, { target = openPageKey(), redditReady = null, feedOnly = false } = {}) {
-		const parent = [...syncOperations.values()].filter((entry) => entry.kind === "sync" ? !entry.feedOnly : entry.target === target).at(-1);
+		const parent = [...syncOperations.values()].filter((entry) => entry.target === target && !entry.feedOnly).at(-1);
 		const operation = { id: ++syncOperationSequence, kind, target, feedOnly, startedAt: Date.now(), status: "running", results: new Map(), cancellations: new Set() };
 		const outcome = () => [...operation.results.values()].some((result) => !["ok", "empty", "cached"].includes(result.status)) ? "partial" : "ok";
 		syncOperations.set(operation.id, operation);
@@ -7424,7 +8014,7 @@ ${
 				operation.finishedAt = Date.now();
 				if (status === "cancelled") for (const cancel of [...operation.cancellations]) cancel();
 				operation.cancellations.clear();
-				if (parent && syncOperations.has(parent.id)) parent.results.set(operation.id, operation);
+				if (status !== "cancelled" && parent && syncOperations.has(parent.id)) parent.results.set(operation.id, operation);
 				paintSyncOperations();
 			},
 		};
@@ -7459,7 +8049,7 @@ ${
 		const readActionId = redditReadActionId;
 		let completedActionId = readActionId;
 		let partial = true;
-		if (isSidebarVisible() && (appState || !isBrowsing(sidebarUI))) showToast("Syncing…", { kind: "system", loading: true });
+		if (isSidebarVisible() && (appState || !isBrowsing(sidebarUI))) showToast("Syncing…", { sync: "busy", kind: "system", loading: true });
 		const execute = options.allowHelper === false ? (action) => Promise.resolve().then(() => action(() => Promise.resolve(), readActionId)) : (action) => runRedditReadAction(action, options);
 		return execute(async (releaseRead, actionId, redditReady = null) => {
 			completedActionId = actionId;
@@ -7471,6 +8061,7 @@ ${
 			if (redditReady) await redditReady;
 			await clearClosedXHelpers();
 			await clearPendingReadHelpers();
+			if (!pendingReadHelpers.size && !xHelpersAwaitingClose.size) operation.operation.results.delete("helper-cleanup");
 			const runs = Array.isArray(result) ? result : [{ status: "fulfilled", value: result }];
 			const feeds = runs.flatMap((run) => run.status === "fulfilled" ? run.value?.feedStates || [] : []);
 			const waiting = untapped ? feeds.filter((feed) => feed.status === "window") : [];
@@ -7497,7 +8088,10 @@ ${
 				if (isCurrentRedditReadNotice(notice.batch, notice.kind)) partial = true;
 				showRedditReadStatusNotice(notice.kind, notice.batch);
 			}
-			if (runId === syncRunId && isSidebarVisible()) showSyncComplete(completedActionId, partial);
+			if (runId === syncRunId && isSidebarVisible()) {
+				refreshAccountBadges();
+				showSyncComplete(completedActionId, partial);
+			}
 			if (!syncOperations.size && sidebarUI?.shadow?.getElementById("toast")?.textContent === "Syncing…") showToast("");
 		});
 	}
@@ -7618,7 +8212,7 @@ ${
 		})();
 	}
 
-	function runRedditReadActionLocal(task, { automatic = false, feedOnly = false, dueFeedKeys = null, reuseFresh = false, overlapReddit = false, outcome = null, abandoned = null, onOpened = null, onCleaned = null, actionId = redditReadActionId } = {}) {
+	function runRedditReadActionLocal(task, { readerArticle = false, automatic = false, feedOnly = false, dueFeedKeys = null, reuseFresh = false, overlapReddit = false, outcome = null, abandoned = null, onOpened = null, onCleaned = null, actionId = redditReadActionId } = {}) {
 		if (!usesRedditReadWindow() || !redditReadSourceOn || redditReadWaitUntil > Date.now()) return Promise.resolve().then(() => task(() => Promise.resolve(), actionId));
 		let batch = redditReadBatch;
 
@@ -7632,10 +8226,11 @@ ${
 				return Promise.resolve();
 			}
 
-			batch = { nonce, popup, tab, activated, feedOnly, dueFeedKeys, reuseFresh, abandoned, onOpened, onCleaned, actionId, created: Date.now(), expires: Date.now() + SIGN_IN_TIMEOUT, startedSyncRun: syncRunId, connected: false, closing: false, cancelled: false, users: 0, sequence: 0 };
+			batch = { nonce, popup, tab, activated, readerArticle, feedOnly, dueFeedKeys, reuseFresh, abandoned, onOpened, onCleaned, actionId, created: Date.now(), expires: Date.now() + SIGN_IN_TIMEOUT, startedSyncRun: syncRunId, connected: false, closing: false, cancelled: false, users: 0, sequence: 0 };
 			redditReadBatch = batch;
 			batch.preparing = prepareRedditReadBatch(batch).catch(() => ({ error: "window-unavailable" }));
 		}
+		if (!readerArticle) batch.readerArticle = false;
 		batch.users++;
 		let released = false;
 		let releaseResult = Promise.resolve();
@@ -7649,6 +8244,7 @@ ${
 		};
 		const overlap = overlapReddit && !batch.connected;
 		const ready = batch.preparing.then((result) => {
+			batch.identityDenied = result.phase === "error" && result.httpStatus === 403;
 			if (result.error && result.error !== "not-needed" && result.error !== "no-gesture" && !batch.reported) {
 				batch.reported = true;
 				if (result.error === "timeout" || result.error === "window-unavailable") batch.unresponsive = true;
@@ -7823,7 +8419,7 @@ ${
 		const titleObserver = new MutationObserver(paintTitle);
 		if (document.head) titleObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
 		const restore = () => { clearInterval(titleTimer); titleObserver.disconnect(); if (document.title === paintedTitle) document.title = sourceTitle; };
-		const session = helper ? startReadHelperSession(helper.nonce, helper.kind, source, isCurrent, restore) : null;
+		const session = helper ? startReadHelperSession(helper.nonce, helper.kind, source, isCurrent, restore, helper.userTab) : null;
 		const stop = () => { restore(); if (session?.current()) session.phase(true); else session?.release(); };
 		stop.helper = session;
 		stop.sourceTitle = () => sourceTitle;
@@ -7831,9 +8427,18 @@ ${
 		return stop;
 	}
 
+	async function showNativeRedditRefreshResult(result) {
+		await documentReady();
+		showSignInNote({ noun: "refresh Reddit" });
+		const note = document.getElementById(SIGN_IN_NOTE_ID);
+		if (!note) return;
+		note.setAttribute("role", "status");
+		note.textContent = result?.error || (result?.done ? "Reddit refresh finished. Return to Backchannel to read the feed." : "This refresh link is unavailable. Return to Backchannel and open a new link in a regular Safari tab.");
+	}
+
 	async function dispatchRedditReadWindow() {
 		if (location.origin !== "https://www.reddit.com" || window.top !== window) return false;
-		const marker = parseBridgeHash("backchannel_read");
+		const marker = parseBridgeHash("backchannel_read", ["native"]);
 		const payload = marker || peekBridgeReload(REDDIT_READ_RESUME_KEY);
 		const nonce = payload?.nonce;
 
@@ -7852,6 +8457,10 @@ ${
 
 		if (!validRedditReadStage(stage, nonce)) {
 			clearBridgeReload(REDDIT_READ_RESUME_KEY);
+			if (marker?.native === "1" || stage?.nativeFeed === true) {
+				await showNativeRedditRefreshResult(null);
+				return true;
+			}
 			if (parseBridgeHash("backchannel_read")?.nonce === nonce && location.pathname === "/" && stage?.done && Number.isFinite(stage.expires) && stage.expires <= Date.now() && validRedditReadStage(stage, nonce, stage.expires - 1)) {
 				try { Promise.resolve(GM.closeTab()).catch(() => {}); } catch {}
 				try { window.close(); } catch {}
@@ -7866,9 +8475,10 @@ ${
 			const active = new Map();
 			let completed = false;
 			let paused = false;
+			let signedOut = false;
 			let authenticated = false;
 			let lastLoginReport = 0;
-			const stopTitle = startReadHelperTitle("Reddit", () => paused, () => redditReadHelperLocation(nonce), { nonce, kind: "reddit" });
+			const stopTitle = startReadHelperTitle("Reddit", () => paused, () => redditReadHelperLocation(nonce), { nonce, kind: "reddit", userTab: stage.nativeFeed === true });
 			await stopTitle.helper.ready;
 			if (stage.abandoned?.length) stopTitle.setPhase("Closing previous refresh tabs");
 			const cleaned = await Promise.all(redditAbandonedTabs(stage.abandoned || []).filter((tab) => tab.nonce !== nonce).map(async (tab) => {
@@ -7937,7 +8547,9 @@ ${
 									if (!(latest?.until > until)) await save(REDDIT_POLL_KEY, { until, status: exhausted || response.status === 429 ? "limited" : "unavailable", failures: transient ? failures : 0, httpStatus: response.status });
 								}
 								if (response.needsSignIn || response.status === 401) authenticated = false;
-								response = (await loadSettings()).sources?.reddit ? { ...response, json: publicRedditJSON(response.json) } : redditReadFailure("disabled");
+								if (!(await loadSettings()).sources?.reddit) response = redditReadFailure("disabled");
+								else if (response.ok) response.json = publicRedditJSON(response.json);
+								else response.json = typeof response.json?.reason === "string" ? { reason: response.json.reason.slice(0, 64) } : null;
 							} catch (error) { response = error?.message === "Reddit response is too large" ? redditReadFailure("response-too-large") : { ok: false, status: 0, json: null, rateLimit: null }; }
 							await publish({ phase: "response", requestId: request.id, response });
 						})();
@@ -7956,7 +8568,7 @@ ${
 					if (current.done) { completed = true; break; }
 					if (!(await loadSettings()).sources?.reddit) { await publish({ phase: "error", requestId: 0, error: "disabled" }); break; }
 					if (paused) {
-						if (Date.now() - lastLoginReport > 1000) { await publish({ phase: "login", requestId: 0 }); lastLoginReport = Date.now(); }
+						if (Date.now() - lastLoginReport > 1000) { await publish({ phase: "login", requestId: 0, signedOut }); lastLoginReport = Date.now(); }
 					} else if (!authenticated) {
 						stopTitle.setPhase("Checking sign-in");
 						const identity = await fetchJSON("/api/me.json");
@@ -7970,7 +8582,11 @@ ${
 							const latest = await load(REDDIT_POLL_KEY, null);
 
 							if (!(latest?.until > until)) await save(REDDIT_POLL_KEY, { until, status: exhausted || identity.status === 429 ? "limited" : "unavailable", failures: transient ? 1 : 0, httpStatus: identity.status });
-							await publish({ phase: "error", requestId: 0, error: exhausted || identity.status === 429 ? "limited" : "unavailable" });
+							await publish({ phase: "error", requestId: 0, error: exhausted || identity.status === 429 ? "limited" : "unavailable", httpStatus: identity.status });
+							break;
+						}
+						if (identity.status === 403) {
+							await publish({ phase: "error", requestId: 0, error: "unavailable", httpStatus: 403 });
 							break;
 						}
 						authenticated = Boolean(identity.ok && identity.json?.data?.name);
@@ -7985,6 +8601,7 @@ ${
 							await drainStaged(current);
 						} else {
 							paused = true;
+							signedOut = identity.needsSignIn || identity.status === 401 || (identity.ok && identity.json?.data != null);
 							stageBridgeReload(REDDIT_READ_RESUME_KEY, { nonce, login: true });
 							await documentReady();
 							showSignInNote({ noun: "refresh Reddit" });
@@ -7996,7 +8613,7 @@ ${
 							button.onclick = () => { paused = false; stopTitle.setPhase("Checking sign-in"); };
 							note.textContent = "Sign in to Reddit, then press Continue to refresh Backchannel.";
 							note.append(button);
-							await publish({ phase: "login", requestId: 0 });
+							await publish({ phase: "login", requestId: 0, signedOut });
 						}
 					} else await drainStaged(current);
 					await new Promise((resolve) => window.setTimeout(resolve, 150));
@@ -8012,6 +8629,13 @@ ${
 					if (completed && redditReadHelperLocation(nonce)) await publish({ phase: "closing", requestId: "done" }).catch(() => {});
 					else if (!redditReadHelperLocation(nonce)) await publish({ phase: "error", requestId: 0, error: "window-unavailable" }).catch(() => {});
 					if (redditReadHelperLocation(nonce)) {
+						if (stage.nativeFeed === true) {
+							const result = await readBridgePayload(nonce);
+							clearBridgeReload(REDDIT_READ_RESUME_KEY);
+							stopTitle.helper.release();
+							await showNativeRedditRefreshResult(result);
+							return;
+						}
 						if (typeof GM?.closeTab === "function") { try { await Promise.race([GM.closeTab(), new Promise((resolve) => window.setTimeout(resolve, 1500))]); } catch {} }
 						if (redditReadHelperLocation(nonce)) { clearBridgeReload(REDDIT_READ_RESUME_KEY); window.close(); }
 					} else clearBridgeReload(REDDIT_READ_RESUME_KEY);
@@ -8057,9 +8681,9 @@ ${
 		return Boolean(runningSync && !runningSync.automatic);
 	}
 
-	function redditFetch(path, archivePath, { listing = false, retryAccess = false, archiveFallbackPath = "", onStart = null } = {}) {
+	function redditFetch(path, archivePath, { listing = false, retryAccess = false, archiveFallbackPath = "", onStart = null, onDenied = null } = {}) {
 		const accessVersion = redditAccessVersion;
-		const readBatch = usesRedditReadWindow() && redditReadBatch?.connected ? redditReadBatch : null;
+		const readBatch = usesRedditReadWindow() && (redditReadBatch?.connected || redditReadBatch?.identityDenied) ? redditReadBatch : null;
 		const actionId = readBatch?.actionId ?? redditReadActionId;
 		const key = JSON.stringify([path, archivePath || "", archiveFallbackPath, listing, retryAccess, accessVersion, readBatch?.nonce || ""]);
 		let turn = redditRequests.get(key);
@@ -8079,6 +8703,7 @@ ${
 
 		if (onStart) turn.started.then(onStart);
 		const consumed = turn.then((result) => {
+			if (result?.denied) { onDenied?.(result.denied); return null; }
 			if (result) recordRedditReadSuccess(actionId);
 			return result;
 		});
@@ -8106,6 +8731,10 @@ ${
 		};
 
 		if (windowTransport && !connected) {
+			if (readBatch?.identityDenied) {
+				httpStatus = 403;
+				return listing ? unavailable("access") : { denied: httpStatus };
+			}
 			const cooldown = await load(REDDIT_POLL_KEY, null);
 
 			redditReadWaitUntil = Number(cooldown?.until) || 0;
@@ -8172,11 +8801,15 @@ ${
 					return { json: result.json, tier };
 				}
 
+				const login = result.status >= 200 && result.status < 300 && !result.json && (result.contentType === "text/html" || /\/login(?:[/?#]|$)/i.test(result.finalUrl || ""));
+				if (!listing && (result.status === 403 || result.status === 401 || login || result.type === "opaqueredirect")) {
+					if (connected) readBatch.failed = true;
+					return { denied: result.type === "opaqueredirect" ? "redirect" : result.status };
+				}
 				if (result.status === 403 && ["private", "banned", "quarantined", "gold_only"].includes(String(result.json?.reason || "").toLowerCase())) {
 					return unavailable("access");
 				}
 
-				const login = result.status >= 200 && result.status < 300 && !result.json && (result.contentType === "text/html" || /\/login(?:[/?#]|$)/i.test(result.finalUrl || ""));
 				const next = redditTierForStatus(result.status === 401 || login ? 403 : result.status, tier);
 
 				if (next === tier && heldOnArchive) {
@@ -8219,15 +8852,22 @@ ${
 	const REDDIT_SELF_HOSTS = ["reddit.com", "redd.it"];
 
 	// #region hnewhere-test-export
-	function redditDiscoveryPaths(bare) {
+	function redditDiscoveryPaths(address) {
+		const target = normalizeURL(address);
+		if (!target) return [];
+		const page = new URL(address);
+		if (!/^https?:$/.test(page.protocol)) return [];
+		const bare = page.protocol + "//" + target;
+		const slash = new URL(bare);
+		slash.pathname = page.pathname.replace(/\/?$/, "/");
+		const urls = page.pathname.endsWith("/") ? [slash.href, bare] : [bare, slash.href];
 		const exact = (query) => [
 			"/api/info.json?url=" + encodeURIComponent(query),
 			"/api/posts/search?limit=25&url=" + encodeURIComponent(query),
 		];
 
 		return [
-			exact(bare),
-			exact(bare + "/"),
+			...urls.map(exact),
 			[
 				"/search.json?type=link&limit=25&q=" +
 					encodeURIComponent("url:" + bare),
@@ -8287,32 +8927,43 @@ ${
 			if (!target) {
 				return [];
 			}
+			const indexed = await indexedArticleDiscussions("reddit", url, signal);
+			if (signal?.aborted) return [];
+			if (indexed.length) {
+				onPartial?.(indexed);
+				return indexed;
+			}
 			if (sharedEmptyReddit.has(target)) return [];
 
-			const scheme = url.startsWith("http://") ? "http://" : "https://";
-			const bare = scheme + target;
 			const matches = new Map();
 			const batch = redditReadBatch?.connected && !redditReadBatch.closing ? redditReadBatch : null;
 			let complete = Boolean(batch);
 			let answered = false;
+			let exactListings = 0;
+			let denied = 0;
 
-			for (const [path, archivePath] of redditDiscoveryPaths(bare)) {
+			for (const [path, archivePath] of redditDiscoveryPaths(url)) {
 				if (signal?.aborted) break;
-				const result = await redditFetch(path, archivePath, { retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess() });
+				const result = await redditFetch(path, archivePath, {
+					retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess(),
+					onDenied: (status) => { denied = status; },
+				});
 
 				if (!result) {
 					complete = false;
+					if (denied) break;
 					continue;
 				}
 
 				const listing = result.tier === "archive" ? result.json?.data : result.json?.data?.children;
 				if (!Array.isArray(listing)) { complete = false; continue; }
+				if (result.tier === "loid" && path.startsWith("/api/info.json?url=")) exactListings++;
 				answered = true;
 				const posts = result.tier === "archive" ? listing : listing.map((child) => child.data);
 
 				for (const post of posts) {
 					if (post?.id) {
-						matches.set(post.id, post);
+						matches.set(post.id, { ...post, url: redditArticleURL(post.url) });
 					}
 				}
 				if (onPartial && !signal?.aborted) {
@@ -8324,6 +8975,11 @@ ${
 				.filter(redditHitPasses)
 				.filter((post) => normalizeURL(post.url) === target)
 				.map(redditDiscussion);
+			if (denied && !(denied === 403 && exactListings === 2) && !found.length && !signal?.aborted) {
+				if (denied === 403) throw new Error("Reddit denied this request (HTTP 403).");
+				if (denied === 401) throw new Error("Reddit requires sign-in.");
+				throw new Error("Reddit returned a web page or redirect instead of the requested data.");
+			}
 			if (!answered && !signal?.aborted) throw new Error("Reddit discovery unavailable");
 			if (complete && !found.length && !signal?.aborted) (batch.emptyTargets ||= new Set()).add(target);
 			return found;
@@ -8360,15 +9016,22 @@ ${
 			if (!post) return [];
 			const valid = redditDiscussionFromFeed({ id: post.id, url: post.url, permalink: "https://www.reddit.com" + (post.permalink || "") });
 			if (!valid) return fallback();
-			if (story.url && normalizeURL(post.url) !== normalizeURL(story.url)) return [];
+			if (story.url && normalizeURL(redditArticleURL(post.url)) !== normalizeURL(redditArticleURL(story.url))) return [];
 			return [redditDiscussion(post)];
 		},
 
-		async loadThread(discussion, { onStart = null } = {}) {
+		async loadThread(discussion, { onStart = null, signal = null } = {}) {
+			if (!/^[a-z0-9]{1,16}$/i.test(discussion.id || "")) return emptyThreadReader();
+			const indexed = await indexedDiscussionReader("reddit", discussion, signal);
+			if (signal?.aborted) return emptyThreadReader();
+			if (indexed) {
+				onStart?.();
+				return indexed;
+			}
+			const path = redditThreadPaths(discussion.id, discussion.permalink, discussion.label)?.listing || "/comments/" + discussion.id + ".json";
 			const archiveTree = "/api/comments/tree?link_id=" + encodeURIComponent("t3_" + discussion.id) + "&limit=2500&start_breadth=2500&start_depth=64";
 			const result = await redditFetch(
-				discussion.permalink.replace("https://www.reddit.com", "") +
-					".json?limit=500&sort=confidence",
+				path + "?limit=500&sort=confidence",
 				archiveTree,
 				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart, retryAccess: syncRetriesRedditAccess() },
 			);
@@ -8532,26 +9195,69 @@ ${
 		}
 	}
 
-	const X_SEARCH_WAIT_MS = 10000;
+	const X_SEARCH_WAIT_MS = 18000;
 	const X_REQUEST_TIMEOUT_MS = 3000;
 	const X_RESULT_LIMIT = 20;
 	const X_HELPER_INDEX_KEY = "HNewhere:x_helper_index";
 	const xDiscoveryStates = new Map();
 	const xDiscoveryLoads = new Map();
 	const xHelpersAwaitingClose = new Set();
+	let xSearchReloadFailed = false;
+
+	function reportXSearchStatus(status) {
+		if (["ok", "empty", "reload", "signin", "restricted", "verification"].includes(status)) xSearchReloadFailed = status === "reload";
+		refreshAccountBadges();
+	}
+
+	const xSearchDocumentNonce = location.origin === "https://x.com" && window.top === window
+		? parseBridgeHash("backchannel_x_search")?.nonce : null;
+
+	const xSearchDocumentFilter = xSearchDocumentNonce && new URLSearchParams(location.search).get("f");
+	let xSearchDocumentReleased = false;
+	const xSourcePostPaths = [
+		[/^(?:(?:www|old|new|np|m|mobile)\.)?reddit\.com$/, /^\/(?:r\/\w+\/)?comments\/[a-z0-9]{1,16}(?:\/[^/]+){0,2}\/?$/i],
+		[/^redd\.it$/, /^\/[a-z0-9]{1,16}\/?$/i],
+		[/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/, /^\/(?:i\/web\/status\/\d+|\w{1,15}\/status(?:es)?\/\d+(?:\/(?:photo|video)\/\d+)?)\/?$/i],
+		[/^lobste\.rs$/, /^\/s\/[a-z0-9]+(?:\/[^/]+)?\/?$/i],
+		[/^lemmy\.world$/, /^\/post\/\d+\/?$/],
+		[/^bsky\.app$/, /^\/profile\/[^/]+\/post\/[^/]+\/?$/],
+		[/^(?:mastodon\.social|fosstodon\.org|hachyderm\.io|mstdn\.social)$/, /^\/(?:@[^/]+|users\/[^/]+\/statuses|web\/statuses)\/\d+\/?$/],
+	];
+
+	function xArticleQuery(value) {
+		const url = typeof value === "string" && value.length <= 2048 && readerURL(value);
+		if (!url || url.username || url.password || url.port || isHiddenSite(url.href)) return "";
+		const host = url.hostname.toLowerCase();
+		if (/(?:^|\.)(?:backchnnl\.app|localdomain|intranet|onion|arpa|home|corp|nip\.io|sslip\.io|localtest\.me|lvh\.me)$|\.$/i.test(host)) return "";
+		if (host === "news.ycombinator.com" && !(url.pathname === "/item" && /^\d+$/.test(url.searchParams.get("id") || ""))) return "";
+		if (xSourcePostPaths.some(([domain, post]) => domain.test(host) && !post.test(url.pathname))) return "";
+		const secret = /(?:^|[\[\]_.-])(?:token|password|passcode|secret|session|sessionid|jwt|auth|authorization|oauth|signature|sig|credential|key|apikey|email|samlrequest|samlresponse|code|otp|invite)(?:$|[\[\]_.-])|^(?:access|refresh|id|auth)token$|^x-(?:amz|goog)-/i;
+		if ([...url.searchParams.keys()].some(key => secret.test(key))) return "";
+		url.hash = "";
+		url.search = url.search.slice(1).split("&").filter(pair => {
+			const key = new URLSearchParams(pair).keys().next().value || "";
+			return !isTrackingParam(key) && !(/(?:^|\.)nytimes\.com$/.test(host) && /^(?:smid|unlocked_article_code)$/i.test(key));
+		}).join("&");
+		return 'url:"' + url.href + '"';
+	}
 
 	function xValidSearchStage(stage, nonce, now = Date.now()) {
 		if (stage?.kind !== "x-search" || stage.nonce !== nonce || !/^[a-f0-9]{32}$/.test(nonce || "") || !Number.isFinite(stage.ts) || !Number.isFinite(stage.expires) || stage.expires <= now || stage.expires - stage.ts > 30000 || typeof stage.query !== "string") return false;
-		try {
-			const target = new URL(stage.target);
-			return ["http:", "https:"].includes(target.protocol) && !target.username && !target.password && stage.target.length <= 2048 && stage.query === "url:" + normalizeURL(stage.target);
-		} catch { return false; }
+		const query = xArticleQuery(stage.target);
+		return Boolean(query) && (stage.query === query || stage.query === "url:" + normalizeURL(stage.target));
 	}
 
 	function xSearchHelperLocation(stage, nonce) {
-		if (location.origin !== "https://x.com" || parseBridgeHash("backchannel_x_search")?.nonce !== nonce || stage?.kind !== "x-search" || stage.nonce !== nonce || !/^[a-f0-9]{32}$/.test(nonce || "") || !Number.isFinite(stage.ts) || Date.now() - stage.ts > BRIDGE_PAYLOAD_TTL || typeof stage.query !== "string") return false;
-		if (location.pathname === "/search") return new URLSearchParams(location.search).get("q") === stage.query;
-		return /^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/login\/?$/.test(location.pathname);
+		if (location.origin !== "https://x.com" || stage?.kind !== "x-search" || stage.nonce !== nonce || !/^[a-f0-9]{32}$/.test(nonce || "") || !Number.isFinite(stage.ts) || Date.now() - stage.ts > BRIDGE_PAYLOAD_TTL || typeof stage.query !== "string") return false;
+		const marked = parseBridgeHash("backchannel_x_search")?.nonce === nonce;
+		const sameDocument = xSearchDocumentNonce === nonce;
+		if (sameDocument && xSearchDocumentReleased) return false;
+		const params = new URLSearchParams(location.search);
+		const current = location.pathname === "/search" ? (marked || !location.hash && sameDocument) &&
+			params.get("q") === stage.query && (!sameDocument || params.get("f") === xSearchDocumentFilter) :
+			marked && (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/(?:login|account\/access)\/?$/.test(location.pathname));
+		if (sameDocument && !current) xSearchDocumentReleased = true;
+		return current;
 	}
 
 	async function closeXSearchHelper(stage, nonce) {
@@ -8575,44 +9281,120 @@ ${
 		if (xSearchHelperLocation(stage, nonce)) window.addEventListener("focus", close);
 	}
 
-	function xSearchCards(target) {
+	function xAccountReview() {
+		const visible = node => !node.closest('[hidden], [inert], [aria-hidden="true"], article, [data-testid="sidebarColumn"]') &&
+			node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+		const notices = document.querySelectorAll('[role="alert"], [role="dialog"], [data-testid="error-detail"], [data-testid="empty_state_header_text"], [role="heading"], h1, h2');
+		for (const node of notices) {
+			if (!visible(node) || node.querySelector('article, [data-testid="tweetText"]')) continue;
+			const message = node.innerText.trim().replace(/\s+/g, " ");
+			if (/^(?:your (?:x )?account (?:is|has been) (?:temporarily |permanently )?(?:locked|limited|suspended|restricted)|(?:some of )?your account features (?:are|have been) (?:temporarily )?limited|we(?:’ve|'ve| have) (?:temporarily )?(?:locked|limited|suspended|restricted) your account)\b/i.test(message)) return "restricted";
+		}
+		if (/^\/(?:account\/access|i\/flow\/challenge)\/?$/.test(location.pathname)) return "verification";
+		if (location.pathname === "/settings/account" &&
+			[...document.querySelectorAll('a[href="/settings/password"]')].some(visible) &&
+			[...document.querySelectorAll('a[href="/settings/deactivate"]')].some(visible)) return "available";
+		if (!/^\/search\/?$/.test(location.pathname) || !new URLSearchParams(location.search).has("q")) return "pending";
+		const profile = '[data-testid="AppTabBar_Profile_Link"], [data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]';
+		if (![...document.querySelectorAll(profile)].some(visible) ||
+			[...document.querySelectorAll('[data-testid="loginButton"], [role="dialog"], [data-testid="error-detail"], iframe[src*="arkoselabs"]')].some(visible)) return "pending";
+		const results = document.querySelector('[data-testid="primaryColumn"]') || document;
+		return [...results.querySelectorAll('article[data-testid="tweet"] time[datetime]')].some(time =>
+			!time.closest('[hidden], [inert], [aria-hidden="true"], [data-testid="sidebarColumn"]') &&
+			time.getClientRects().length && getComputedStyle(time).visibility === "visible") ? "available" : "pending";
+	}
+
+	function xSearchSurface(requireProfileForEmpty = false) {
+		const review = xAccountReview();
+		if (review === "restricted") return { state: "restricted" };
+		if (review === "verification") return { state: "unavailable", reason: "verification" };
+		const visible = (selector, root = document) => [...root.querySelectorAll(selector)].filter(node =>
+			node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible");
+		const [primary] = visible('[data-testid="primaryColumn"]');
+		const results = primary || document;
+		const inResults = node => !node.closest('[data-testid="sidebarColumn"]');
+		const notices = visible('[role="alert"], [data-testid="error-detail"], [data-testid="empty_state_header_text"]');
+		if (notices.some(node => /rate limit|too many requests/i.test(node.innerText || ""))) return { state: "limited" };
+		const errors = visible('[data-testid="error-detail"], [data-testid="errorBoundary"]');
+		if (document.querySelector('iframe[src*="arkoselabs"], input[type="password"]')) return { state: "unavailable", reason: "verification" };
+		const isReloadMessage = node => inResults(node) &&
+			!node.closest('article, [hidden], [inert], [aria-hidden="true"], [data-testid="tweetText"]') &&
+			!node.querySelector('article, [data-testid="tweetText"]') &&
+			/^something went wrong\.\s*try reloading\.?(?:\s*(?:retry|reload))?$/i.test(node.innerText.trim());
+		const reload = () => ({ state: "unavailable", reason: "reload" });
+		if (notices.some(isReloadMessage) || errors.some(isReloadMessage)) return reload();
+		if (errors.some(inResults)) return { state: "unavailable", reason: "results" };
+		if (visible('[data-testid="loginButton"]').length) return { state: "signedOut" };
+		const cards = visible('article[data-testid="tweet"]', results).filter(inResults);
+		if (cards.length) {
+			const pending = cards.some(card => card.matches('[aria-busy="true"]') ||
+				!card.querySelector("time[datetime]") || !card.querySelector('[data-testid="User-Name"] a[href]') ||
+				!card.querySelector('[data-testid="tweetText"], [data-testid="card.wrapper"]'));
+			return { state: "cards", cards, pending };
+		}
+		if (visible('span, p, div:not(:has(*))', results).some(isReloadMessage)) return reload();
+		const empty = visible('[data-testid="empty_state_header_text"], [role="heading"], h1, h2', results)
+			.some(node => inResults(node) && /no results|no posts|no matches/i.test(node.innerText || ""));
+		const profile = '[data-testid="AppTabBar_Profile_Link"], [data-testid="SideNav_AccountSwitcher_Button"], [data-testid="DashButton_ProfileIcon_Link"]';
+		return { state: empty && (!requireProfileForEmpty || visible(profile).length) ? "empty" : "loading" };
+	}
+
+	function xSearchCards(target, identifiersOnly, cards) {
 		const results = [];
+		const seen = new Set();
 		const targetKey = normalizeURL(target);
-		for (const card of document.querySelectorAll('article[data-testid="tweet"]')) {
-			if (results.length >= X_RESULT_LIMIT) break;
+		const xPath = anchor => {
+			if (!anchor) return "";
+			try {
+				const url = new URL(anchor.href);
+				return url.origin === "https://x.com" && !url.username && !url.password ? url.pathname : "";
+			} catch { return ""; }
+		};
+		let inspected = 0, unrelated = 0;
+		for (const card of cards) {
+			if (results.length >= X_RESULT_LIMIT || identifiersOnly && ++inspected > 100) break;
 			const times = [...card.querySelectorAll("time[datetime]")];
 			if (times.length !== 1) continue;
-			const href = times[0].closest("a[href]")?.getAttribute("href") || "";
+			const href = xPath(times[0].closest("a[href]"));
 			const match = /^\/([a-z0-9_]{1,15})\/status\/(\d+)\/?$/i.exec(href);
-			const textNode = card.querySelector('[data-testid="tweetText"]');
 			const authorNode = card.querySelector('[data-testid="User-Name"]');
-			if (!match || !textNode || !authorNode || ![...authorNode.querySelectorAll("a[href]")].some((a) => a.getAttribute("href")?.toLowerCase() === "/" + match[1].toLowerCase())) continue;
+			if (!match || seen.has(match[2]) || !authorNode || authorNode.querySelector('[data-testid="icon-lock"], [aria-label*="protected" i]') || ![...authorNode.querySelectorAll("a[href]")].some(a => xPath(a).toLowerCase() === "/" + match[1].toLowerCase())) continue;
 			const created = Date.parse(times[0].getAttribute("datetime") || "");
 			if (!Number.isFinite(created)) continue;
-			const links = [];
-			for (const a of textNode.querySelectorAll("a[href]")) {
+			let hasLink = false, candidate = false;
+			for (const a of card.querySelectorAll('[data-testid="tweetText"] a[href], [data-testid="card.wrapper"] a[href], a[data-testid="card.wrapper"][href]')) {
 				try {
 					const url = new URL(a.href, location.origin);
 					if (url.protocol !== "https:" || url.username || url.password) continue;
-					if (normalizeURL(url.href) === targetKey || url.hostname.toLowerCase() === "t.co" && /^\/[a-z0-9]+\/?$/i.test(url.pathname)) links.push(url.href);
+					hasLink = true;
+					if (normalizeURL(url.href) === targetKey || url.hostname.toLowerCase() === "t.co" && /^\/[a-z0-9]+\/?$/i.test(url.pathname)) {
+						candidate = true;
+						break;
+					}
 				} catch {}
-				if (links.length >= 4) break;
 			}
-			if (!links.length) continue;
-			results.push({ id: match[2], author: match[1], text: (textNode.innerText || textNode.textContent || "").slice(0, 10000), createdAt: Math.floor(created / 1000), permalink: "https://x.com" + href, links });
+			if (!candidate) {
+				if (hasLink) unrelated++;
+				continue;
+			}
+			seen.add(match[2]);
+			if (identifiersOnly) { results.push(href); continue; }
+			results.push({ id: match[2], author: match[1], createdAt: Math.floor(created / 1000), permalink: "https://x.com" + href });
 		}
-		return results;
+		return { posts: results, allUnrelated: cards.length > 0 && unrelated === cards.length };
 	}
 
 	async function dispatchXSearchWindow() {
 		if (location.origin !== "https://x.com" || window.top !== window) return false;
-		const payload = parseBridgeHash("backchannel_x_search");
-		if (!payload) return false;
-		const nonce = payload.nonce;
+		const nonce = parseBridgeHash("backchannel_x_search")?.nonce || xSearchDocumentNonce;
+		if (!nonce) return false;
 		const stage = await readBridgePayload(nonce);
 		if (stage?.done && xSearchHelperLocation(stage, nonce)) { await closeXSearchHelper(stage, nonce); return true; }
 		if (Number.isFinite(stage?.expires) && stage.expires <= Date.now() && xValidSearchStage(stage, nonce, stage.expires - 1) && xSearchHelperLocation(stage, nonce)) { await closeXSearchHelper(stage, nonce); return true; }
-		if (!xValidSearchStage(stage, nonce)) return true;
+		if (!xValidSearchStage(stage, nonce)) {
+			if (stage?.query === "url:" + normalizeURL(stage?.target) && xSearchHelperLocation(stage, nonce)) await closeXSearchHelper(stage, nonce);
+			return true;
+		}
 		if (!(await loadSettings()).sources?.x) { await closeXSearchHelper(stage, nonce); return true; }
 		if (!xSearchHelperLocation(stage, nonce)) { await closeXSearchHelper(stage, nonce); return true; }
 		const stopTitle = startReadHelperTitle("X", () => false, () => xSearchHelperLocation(stage, nonce), { nonce, kind: "x" });
@@ -8620,32 +9402,46 @@ ${
 		try {
 			const resultKey = BRIDGE_RESULT_PREFIX + nonce;
 			let result = { status: "unavailable", posts: [] };
-			const deadline = Date.now() + X_SEARCH_WAIT_MS - 4000;
 			let readyAt = 0;
-			while (Date.now() < deadline) {
+			let reloadSince = 0;
+			while (Date.now() < stage.expires) {
 				if (!xSearchHelperLocation(stage, nonce) || !(await loadSettings()).sources?.x || !xValidSearchStage(await readBridgePayload(nonce), nonce)) return true;
-				const profile = document.querySelector('[data-testid="AppTabBar_Profile_Link"]');
-				const cards = document.querySelectorAll('article[data-testid="tweet"]');
-				const empty = [...document.querySelectorAll('[data-testid="empty_state_header_text"], [role="heading"]')].some((node) => /no results|no posts|no matches/i.test(node.textContent || ""));
-				if (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/login\/?$/.test(location.pathname)) { result.status = "signin"; break; }
-				if (profile && (cards.length || empty)) {
+				if (location.pathname !== "/i/flow/challenge" && (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/login\/?$/.test(location.pathname))) { result.status = "signin"; break; }
+				const surface = xSearchSurface(true);
+				if (surface.reason === "reload") {
+					reloadSince ||= Date.now();
+					if (Date.now() - reloadSince >= 1000) { result.status = "reload"; break; }
+					await new Promise(resolve => window.setTimeout(resolve, 150));
+					continue;
+				}
+				reloadSince = 0;
+				if (surface.state === "restricted" || surface.reason === "verification") {
+					result.status = surface.reason || surface.state;
+					break;
+				}
+				if (surface.state === "signedOut") { result.status = "signin"; break; }
+				if (surface.state === "unavailable" || surface.state === "limited") { result.status = surface.state; break; }
+				const { posts: candidates, allUnrelated } = surface.state === "cards" ? xSearchCards(stage.target, false, surface.cards) : { posts: [] };
+				const settled = surface.state === "empty" || surface.state === "cards" && !surface.pending;
+				if (candidates.length || settled) {
 					stopTitle.setPhase("Finding posts");
 					if (!readyAt) readyAt = Date.now();
-					if (Date.now() - readyAt >= 1000) {
-						if (empty && !cards.length) { result.status = "empty"; break; }
-						const candidates = xSearchCards(stage.target);
+					if (candidates.length || Date.now() - readyAt >= 1000) {
+						if (surface.state === "empty" || allUnrelated) { result.status = "empty"; break; }
 						stopTitle.setPhase("Checking posts");
+						let incomplete = !candidates.length;
 						const checked = await Promise.all(candidates.map(async (post) => {
 							const publicPost = await xPublicPost(post.id, post.author);
-							if (!publicPost || !(await Promise.all(publicPost.links.map((link) => xResolvedLink(link, stage.target)))).some(Boolean)) return null;
-							const { links, ...safe } = post;
-							return { ...safe, text: publicPost.text, parentId: publicPost.parentId };
+							const matches = await Promise.all((publicPost?.links || []).map(link => xResolvedLink(link, stage.target)));
+							if (matches.some(Boolean)) return { ...post, text: publicPost.text, parentId: publicPost.parentId };
+							if (!matches.length || matches.includes(null)) incomplete = true;
+							return null;
 						}));
 						const posts = checked.filter(Boolean);
-						result = { status: posts.length ? "ok" : "unverified", posts };
+						result = { status: posts.length ? "ok" : incomplete ? "unverified" : "empty", posts };
 						break;
 					}
-				}
+				} else readyAt = 0;
 				await new Promise((resolve) => window.setTimeout(resolve, 150));
 			}
 			if (xSearchHelperLocation(stage, nonce) && (await loadSettings()).sources?.x && xValidSearchStage(await readBridgePayload(nonce), nonce)) {
@@ -8660,12 +9456,35 @@ ${
 		}
 	}
 
-	async function xSearchWindow(target) {
+	async function xHelperClosed(nonce, created) {
+		if (await readHelperReleased(nonce)) return true;
+		const receipt = await load(BRIDGE_RESULT_PREFIX + nonce + ":closed", null);
+		if (receipt?.source !== "backchannel-x-search" || receipt.nonce !== nonce || !Number.isFinite(receipt.ts) ||
+			receipt.ts < created || receipt.ts > Date.now()) return false;
+		confirmReadHelperClosed(nonce);
+		return true;
+	}
+
+	async function xSearchWindow(target, signal) {
+		const query = xArticleQuery(target);
+		if (!query) return { status: "empty", posts: [] };
+		if (signal?.aborted) return { status: "unavailable", posts: [] };
 		await clearClosedXHelpers({ retry: true });
 		if (xHelpersAwaitingClose.size) { if (isSidebarVisible()) showXCleanupNotice(); return { status: "unavailable", posts: [] }; }
 		const nonce = redditReadID();
 		const created = Date.now();
-		const stage = { kind: "x-search", nonce, target, query: "url:" + normalizeURL(target), ts: created, expires: created + X_SEARCH_WAIT_MS + 1000 };
+		const stage = { kind: "x-search", nonce, target, query, ts: created, expires: created + X_SEARCH_WAIT_MS + 1000 };
+		const readResult = async () => {
+			const reply = await load(BRIDGE_RESULT_PREFIX + nonce, null);
+			if (reply?.source !== "backchannel-x-search" || reply.nonce !== nonce || reply.target !== target ||
+				!Number.isFinite(reply.ts) || reply.ts < created || reply.ts > Math.min(Date.now(), stage.expires) ||
+				!["ok", "empty", "signin", "limited", "unavailable", "unverified", "restricted", "verification", "reload"].includes(reply.status)) return null;
+			if (["restricted", "verification", "signin"].includes(reply.status)) {
+				await recordSourceAccount("x", reply.status === "signin" ? "signed-out" : reply.status);
+				return { status: reply.status, posts: [] };
+			}
+			return { status: reply.status, posts: Array.isArray(reply.posts) ? reply.posts.slice(0, X_RESULT_LIMIT) : [] };
+		};
 		let popup = null;
 		let tab = null;
 		let attempted = false;
@@ -8677,10 +9496,10 @@ ${
 		try {
 			await indexXSearch(nonce);
 			await stageBridgePayload(nonce, stage);
-			if (!(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
-			const query = new URLSearchParams({ q: stage.query, src: "typed_query", f: "live" });
+			if (signal?.aborted || !(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
+			const params = new URLSearchParams({ q: stage.query, src: "typed_query", f: "live" });
 			const hash = new URLSearchParams({ backchannel_x_search: "1", nonce });
-			const url = "https://x.com/search?" + query + "#" + hash;
+			const url = "https://x.com/search?" + params + "#" + hash;
 			attempted = true;
 			if (popup) { rememberReadHelperTab(nonce, "x", popup, created); popup.location = url; }
 			else {
@@ -8695,12 +9514,18 @@ ${
 						resolve(opened);
 					}, () => { clearTimeout(timer); resolve(null); });
 				});
-				if (!tab) return { status: "unavailable", posts: [] };
+				if (!tab) {
+					if (!signal?.aborted && (await loadSettings()).sources?.x) {
+						const result = await readResult();
+						if (result) return result;
+					}
+					return { status: "unavailable", posts: [] };
+				}
 			}
 			while (Date.now() < stage.expires) {
-				if (!(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
-				const reply = await load(BRIDGE_RESULT_PREFIX + nonce, null);
-				if (reply?.source === "backchannel-x-search" && reply.nonce === nonce && reply.target === target && Number.isFinite(reply.ts) && reply.ts >= created && ["ok", "empty", "signin", "unavailable", "unverified"].includes(reply.status)) return { status: reply.status, posts: Array.isArray(reply.posts) ? reply.posts.slice(0, X_RESULT_LIMIT) : [] };
+				if (signal?.aborted || !(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
+				const result = await readResult();
+				if (result) return result;
 				await new Promise((resolve) => window.setTimeout(resolve, 150));
 			}
 			return { status: "unavailable", posts: [] };
@@ -8709,11 +9534,11 @@ ${
 			if (attempted) {
 				await save(BRIDGE_PAYLOAD_PREFIX + nonce, { kind: stage.kind, nonce, query: stage.query, ts: created, expires: stage.expires, done: true }).catch(() => {});
 				const deadline = Date.now() + (popup || tab ? 500 : 0);
-				const managed = await finishManagedReadHelper(nonce);
-				let closed = managed === "closed" || managed === "released";
+				let closed = await xHelperClosed(nonce, created);
+				if (!closed) closed = ["closed", "released"].includes(await finishManagedReadHelper(nonce));
 				do {
 					if (closed) break;
-					if (await readHelperReleased(nonce)) { closed = true; break; }
+					if (await xHelperClosed(nonce, created)) { closed = true; break; }
 					if (Date.now() >= deadline) break;
 					await new Promise((resolve) => window.setTimeout(resolve, 100));
 				} while (Date.now() < deadline);
@@ -8750,7 +9575,7 @@ ${
 	async function clearClosedXHelpers({ retry = false } = {}) {
 		const index = await load(X_HELPER_INDEX_KEY, []);
 		if (Array.isArray(index)) {
-			const stages = await Promise.all(index.filter((entry) => /^[a-f0-9]{32}$/.test(entry?.nonce || "") && Number.isFinite(entry.ts) && Date.now() - entry.ts <= BRIDGE_PAYLOAD_TTL).map(async (entry) => ({ nonce: entry.nonce, stage: await readBridgePayload(entry.nonce) })));
+			const stages = await Promise.all(bridgeEntries(index).filter(({ nonce, ts }) => /^[a-f0-9]{32}$/.test(nonce) && Date.now() - ts <= BRIDGE_PAYLOAD_TTL).map(async ({ nonce }) => ({ nonce, stage: await readBridgePayload(nonce) })));
 			for (const { nonce, stage } of stages) if (stage?.kind === "x-search" && stage.nonce === nonce && (stage.done || stage.expires <= Date.now())) {
 				if (!stage.done) await save(BRIDGE_PAYLOAD_PREFIX + nonce, { ...stage, done: true });
 				xHelpersAwaitingClose.add(nonce);
@@ -8759,8 +9584,11 @@ ${
 		for (const nonce of xHelpersAwaitingClose) {
 			const stage = await readBridgePayload(nonce);
 			if (stage?.kind !== "x-search" || !stage.done) { xHelpersAwaitingClose.delete(nonce); continue; }
-			const managed = await (retry ? finishManagedReadHelper(nonce) : closeManagedReadHelper(nonce));
-			if (!["closed", "released"].includes(managed) && !(await readHelperReleased(nonce))) { if (isSidebarVisible()) showXCleanupNotice(); continue; }
+			if (!await xHelperClosed(nonce, stage.ts)) {
+				const managed = await (retry ? finishManagedReadHelper(nonce) : closeManagedReadHelper(nonce));
+				if (!["closed", "released"].includes(managed) && !await xHelperClosed(nonce, stage.ts)) { if (isSidebarVisible()) showXCleanupNotice(); continue; }
+			}
+			confirmReadHelperClosed(nonce);
 			xHelpersAwaitingClose.delete(nonce);
 			await Promise.allSettled([clearBridgePayload(nonce), forget(BRIDGE_RESULT_PREFIX + nonce + ":closed")]);
 		}
@@ -8787,47 +9615,147 @@ ${
 	async function xResolvedLink(link, target) {
 		try {
 			const url = new URL(link);
-			if (url.protocol !== "https:" || url.username || url.password) return false;
-			if (normalizeURL(url.href) === normalizeURL(target)) return true;
-			if (url.hostname.toLowerCase() !== "t.co" || !/^\/[a-z0-9]+\/?$/i.test(url.pathname)) return false;
+			const targetURL = new URL(target);
+			const matchesTarget = address => ["http:", "https:"].includes(address.protocol) && !address.username && !address.password &&
+				address.port === targetURL.port && normalizeURL(address.href) === normalizeURL(targetURL.href);
+			if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return null;
+			if (matchesTarget(url)) return true;
+			if (url.hostname.toLowerCase() !== "t.co" || url.port || !/^\/[a-z0-9]+\/?$/i.test(url.pathname)) return false;
+			url.protocol = "https:";
 			const response = await xRequest(url.href);
-			if (!response || response.status < 200 || response.status >= 400) return false;
-			if (normalizeURL(response.finalUrl || response.responseURL || "") === normalizeURL(target)) return true;
+			if (!response || response.status < 200 || response.status >= 400) return null;
+			const final = response.finalUrl || response.responseURL;
+			if (final && matchesTarget(new URL(final))) return true;
 			const doc = new DOMParser().parseFromString(String(response.responseText || ""), "text/html");
 			const meta = [...doc.querySelectorAll("meta[http-equiv]")].find((node) => node.getAttribute("http-equiv")?.toLowerCase() === "refresh");
 			const match = /^\s*\d+(?:\.\d+)?\s*;\s*url\s*=\s*(.+)\s*$/i.exec(meta?.getAttribute("content") || "");
 			const value = match?.[1].trim().replace(/^["']|["']$/g, "") || "";
-			const resolved = new URL(value);
-			return ["https:", "http:"].includes(resolved.protocol) && !resolved.username && !resolved.password && normalizeURL(resolved.href) === normalizeURL(target);
-		} catch { return false; }
+			const resolved = new URL(value || final);
+			if (matchesTarget(resolved)) return true;
+			return resolved.hostname === "t.co" ? null : false;
+		} catch { return null; }
+	}
+
+	async function xEmbeddedPost(id, author) {
+		const profile = "/" + author.toLowerCase();
+		const post = profile + "/status/" + id;
+		const matches = (value, path) => {
+			try {
+				const url = new URL(value);
+				return ["https://twitter.com", "https://x.com", "https://www.twitter.com", "https://www.x.com"].includes(url.origin) &&
+					!url.username && !url.password && url.pathname.toLowerCase().replace(/\/$/, "") === path;
+			} catch { return false; }
+		};
+		const query = new URLSearchParams({ url: "https://x.com/" + author + "/status/" + id, omit_script: "true", hide_thread: "true", dnt: "true" });
+		const response = await xRequest("https://publish.x.com/oembed?" + query);
+		if (response?.status !== 200 || !response.responseText || response.responseText.length > 128000) return null;
+		try {
+			const final = new URL(response.finalUrl || response.responseURL || "https://publish.x.com/oembed");
+			if (!["https://publish.x.com", "https://publish.twitter.com"].includes(final.origin) || final.pathname !== "/oembed") return null;
+			const data = JSON.parse(response.responseText);
+			if (data?.type !== "rich" || !matches(data.url, post) || !matches(data.author_url, profile) || typeof data.html !== "string") return null;
+			const template = document.createElement("template");
+			template.innerHTML = data.html;
+			const quotes = template.content.querySelectorAll("blockquote");
+			if (quotes.length !== 1 || !quotes[0].matches(".twitter-tweet")) return null;
+			const body = quotes[0].querySelector(":scope > p");
+			if (!body || ![...quotes[0].querySelectorAll(":scope > a[href]")].some(link => matches(link.getAttribute("href"), post))) return null;
+			for (const node of body.querySelectorAll("style, script, template, noscript")) node.remove();
+			for (const br of body.querySelectorAll("br")) br.replaceWith("\n");
+			const text = body.textContent.trim().slice(0, 10000);
+			const links = [...body.querySelectorAll("a[href]")].slice(0, 20).map(a => a.getAttribute("href"));
+			return text ? { text, links, parentId: null } : null;
+		} catch { return null; }
 	}
 
 	async function xPublicPost(id, author) {
-		if (!/^\d+$/.test(String(id))) return null;
+		if (!/^\d+$/.test(String(id)) || !/^[a-z0-9_]{1,15}$/i.test(author || "")) return null;
 		const query = new URLSearchParams({ id: String(id), lang: "en", token: "0" });
 		const response = await xRequest("https://cdn.syndication.twimg.com/tweet-result?" + query);
+		if (response?.status !== 200) return null;
+		if (!response.responseText?.trim()) return xEmbeddedPost(id, author);
 		try {
-			const data = JSON.parse(response?.responseText || "{}");
-			if (response?.status !== 200 || String(data?.id_str || "") !== String(id) || String(data?.user?.screen_name || "").toLowerCase() !== String(author || "").toLowerCase() || typeof data.text !== "string" || !data.text.trim()) return null;
+			const data = JSON.parse(response.responseText);
+			if (data && typeof data === "object" && !Array.isArray(data) && !Object.keys(data).length) return xEmbeddedPost(id, author);
+			if ((data?.__typename && data.__typename !== "Tweet") || data?.user?.protected === true) return null;
+			if (String(data?.id_str || "") !== String(id) || String(data?.user?.screen_name || "").toLowerCase() !== author.toLowerCase() || typeof data.text !== "string" || !data.text.trim()) return null;
 			const parent = String(data.in_reply_to_status_id_str || "");
 			const links = Array.isArray(data.entities?.urls) ? data.entities.urls.slice(0, 20).map((entry) => typeof entry?.expanded_url === "string" && entry.expanded_url ? entry.expanded_url : entry?.url).filter((link) => typeof link === "string") : [];
 			return { parentId: /^\d+$/.test(parent) ? parent : null, text: data.text.slice(0, 10000), links };
 		} catch { return null; }
 	}
 
-	async function xDiscover(target, onPartial) {
+	function xPublisherCitations(target) {
+		if (!xArticleQuery(target)) return [];
+		const key = normalizeURL(target);
+		const publisher = !appState && normalizeURL(location.href) === key;
+		const body = publisher ? document.querySelector("article, [itemprop=articleBody]") || document.querySelector("main") :
+			appState?.article && normalizeURL(appState.article.url) === key ? appState.article.reader?.content : null;
+		if (!body) return [];
+		const posts = new Map();
+		for (const anchor of body.querySelectorAll('a[href*="/status/"], a[href*="/statuses/"]')) {
+			if (anchor.closest("nav, aside, footer, form, [hidden], [aria-hidden=true], [contenteditable]") || publisher && !anchor.getClientRects().length) continue;
+			const url = readerURL(anchor.getAttribute("href"));
+			if (!url || url.protocol !== "https:" || url.port || url.username || url.password ||
+				!/^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/.test(url.hostname) || [...url.searchParams.keys()].some(name => !["s", "t"].includes(name))) continue;
+			const post = /^\/([a-z0-9_]{1,15})\/status(?:es)?\/(\d{1,24})\/?$/i.exec(url.pathname);
+			if (!post || post[1].toLowerCase() === "i" || posts.has(post[2])) continue;
+			posts.set(post[2], { id: post[2], author: post[1], permalink: "https://x.com/" + post[1] + "/status/" + post[2] });
+			if (posts.size === 4) break;
+		}
+		return [...posts.values()];
+	}
+
+	async function xDiscover(target, onPartial, signal) {
 		const key = normalizeURL(target);
 		if (!key) return [];
 		if (xDiscoveryLoads.has(key)) return xDiscoveryLoads.get(key);
 		const work = (async () => {
 			xDiscoveryStates.delete(key);
-			const found = await xSearchWindow(target);
-			if (!(await loadSettings()).sources?.x) return [];
-			if (found.status !== "ok") {
+			const indexed = await indexedArticleDiscussions("x", target, signal);
+			if (signal?.aborted || !(await loadSettings()).sources?.x) return [];
+			if (indexed.length) {
+				xDiscoveryStates.set(key, "ok");
+				onPartial?.(indexed);
+				return indexed;
+			}
+			const tried = new Set();
+			const cited = [];
+			const checkCitations = async () => {
+				if (signal?.aborted || !xSourceOn) return;
+				const candidates = xPublisherCitations(target).filter(({ id }) => !tried.has(id)).slice(0, 4 - tried.size);
+				const checked = await Promise.all(candidates.map(async post => {
+					tried.add(post.id);
+					const embed = await xEmbeddedPost(post.id, post.author);
+					if (!embed || signal?.aborted || !(await Promise.all(embed.links.map(link => xResolvedLink(link, target)))).some(Boolean)) return null;
+					return { ...post, text: embed.text };
+				}));
+				cited.push(...checked.filter(Boolean));
+				if (checked.some(Boolean) && !signal?.aborted && (await loadSettings()).sources?.x) onPartial?.([xCollective(target, cited)]);
+			};
+			const account = await load(sourceAccountKey("x"), null);
+			const paused = ["restricted", "verification"].includes(account);
+			const [found] = await Promise.all([
+				paused ? { status: account, posts: [] } : xSearchWindow(target, signal),
+				checkCitations(),
+			]);
+			if (signal?.aborted || !(await loadSettings()).sources?.x) return [];
+			reportXSearchStatus(found.status);
+			const article = appState?.article;
+			if (article && normalizeURL(article.url) === key && !tried.size && (paused || ["ok", "empty"].includes(found.status))) {
+				if (article.mode === "wait") {
+					const early = xCollective(target, found.posts);
+					if (early) onPartial?.([early]);
+					await article.firstDisplay;
+				}
+				if (article === appState?.article && article.reader && !signal?.aborted && (await loadSettings()).sources?.x) await checkCitations();
+			}
+			if (signal?.aborted || !(await loadSettings()).sources?.x) return [];
+			if (found.status !== "ok" && !cited.length) {
 				xDiscoveryStates.set(key, found.status);
 				return [];
 			}
-			const discussion = xCollective(target, found.posts);
+			const discussion = xCollective(target, [...found.posts, ...cited]);
 			xDiscoveryStates.set(key, discussion ? "ok" : "unverified");
 			if (discussion && onPartial) onPartial([discussion]);
 			return discussion ? [discussion] : [];
@@ -8846,8 +9774,11 @@ ${
 		capabilities: { vote: false, reply: false },
 		profileURL: (author) => "https://x.com/" + encodeURIComponent(author),
 		discoveryStatus: (target) => xDiscoveryStates.get(normalizeURL(target)) || "unavailable",
-		async discover(url, { onPartial = null } = {}) { return xDiscover(url, onPartial); },
-		async loadThread(discussion) {
+		async discover(url, { onPartial = null, signal } = {}) { return xDiscover(url, onPartial, signal); },
+		async loadThread(discussion, { signal = null } = {}) {
+			const indexed = await indexedDiscussionReader("x", discussion, signal);
+			if (signal?.aborted) return emptyThreadReader();
+			if (indexed) return indexed;
 			const index = xThreadIndex(discussion);
 			return { rootKeys: index.rootKeys, rootTimes: new Map(index.rootKeys.map((key) => [key, index.byKey.get(key)?.createdAt || 0])), incomplete: true, async getComment(key) { return index.byKey.get(key) || null; } };
 		},
@@ -9088,12 +10019,10 @@ ${
 				return [];
 			}
 
-			const stories = await checkedSourceJSON(
-				`https://lobste.rs/domains/${encodeURIComponent(host)}.json`,
-				Array.isArray,
-			);
-
-			return (Array.isArray(stories) ? stories : [])
+			const response = await requestSource(`https://lobste.rs/domains/${encodeURIComponent(host)}.json`);
+			if (response.status === 404 && response.attempted !== false) return [];
+			if (!response.ok || !Array.isArray(response.json)) throw sourceResponseError(response);
+			return response.json
 				.filter((story) => normalizeURL(story.url) === target)
 				.map(lobstersDiscussion);
 		},
@@ -9398,7 +10327,7 @@ ${
 		const notes = Array.isArray(stored?.notes) ? stored.notes : [];
 
 		return notes
-			.filter((note) => note?.id && String(note.text ?? "").trim())
+			.filter((note) => note?.id && (String(note.text ?? "").trim() || String(note.exact ?? "").trim()))
 			.map((note) => ({
 				...note,
 				created: noteSeconds(note.created),
@@ -9424,7 +10353,7 @@ ${
 		return (
 			(note.exact
 				? `<blockquote data-hnewhere-exact="1"${context}>${escapeHTML(note.exact)}</blockquote>`
-				: "") + (typeof note.rich === "string" ? cleanComposeMarkup(note.rich) : noteTextHTML(note.text))
+				: "") + (typeof note.rich === "string" ? cleanComposeMarkup(note.rich, true) : noteTextHTML(note.text))
 		);
 	}
 
@@ -9717,6 +10646,8 @@ button {
 	}
 
 	// #region hnewhere-test-export
+	const MARKDOWN_NOTE_WRAPPER = "<div data-backchannel-markdown>";
+
 	function noteAsText(note) {
 		const quote = String(note?.exact || "").trim();
 		const written = String(note?.text || "").trim();
@@ -9826,7 +10757,8 @@ button {
 
 		return {
 			...(changed ? reanchoredNote(existing, parsed) : existing),
-			...(rich && parsed.text === note.text ? { rich } : {}),
+			...(rich && parsed.text === note.text ? { rich } : rich?.startsWith?.(MARKDOWN_NOTE_WRAPPER)
+				? { rich: MARKDOWN_NOTE_WRAPPER + cleanComposeMarkup(markdownToHTML(parsed.text, true), true) + "</div>" } : {}),
 			text: parsed.text,
 			exact: parsed.exact,
 			edited: Math.floor(Date.now() / 1000),
@@ -9915,7 +10847,11 @@ button {
 		}
 
 		const commit = () => {
-			const parsed = noteFromText(field.value);
+			let parsed = noteFromText(field.value);
+			if (note?.rich?.startsWith?.(MARKDOWN_NOTE_WRAPPER)) {
+				const anchor = note.exact ? "> " + note.exact.trim() + "\n\n" : "";
+				if (field.value.startsWith(anchor)) parsed = { exact: note.exact || "", text: field.value.slice(anchor.length) };
+			}
 
 			if (!parsed.text && !parsed.exact) {
 				return;
@@ -9991,7 +10927,7 @@ button {
 			canAnchor: (exact) => Boolean(anchorNoteQuote(exact)),
 
 			onSave: (parsed) => {
-				updateNote(note.id, parsed).catch(console.error);
+				updateNote(note.id, parsed, note).catch(console.error);
 			},
 			onClose: () => {
 				held.editor.remove();
@@ -10017,21 +10953,21 @@ button {
 		if (!context) await reopenForNotes();
 	}
 
-	async function updateNote(id, parsed) {
+	async function updateNote(id, parsed, selected) {
 		if (!parsed?.text && !parsed?.exact) {
 			return;
 		}
 
 		const context = openPageContext();
-		const ref = await noteDocumentRefForPage(context.link);
-		await mutateNotes(ref, context, (notes) => notes.map((note) => note.id === id ? editedNote(note, parsed) : note));
+		const { ref, storedID } = noteOrigins.get(selected) || { ref: await noteDocumentRefForPage(context.link), storedID: id };
+		await mutateNotes(ref, context, (notes) => notes.map((note) => note.id === storedID ? editedNote(note, parsed) : note));
 		await reopenForNotes();
 	}
 
-	async function deleteNote(id) {
+	async function deleteNote(id, selected) {
 		const context = openPageContext();
-		const ref = await noteDocumentRefForPage(context.link);
-		await mutateNotes(ref, context, (notes) => notes.filter((note) => note.id !== id));
+		const { ref, storedID } = noteOrigins.get(selected) || { ref: await noteDocumentRefForPage(context.link), storedID: id };
+		await mutateNotes(ref, context, (notes) => notes.filter((note) => note.id !== storedID));
 		await reopenForNotes();
 	}
 
@@ -10138,6 +11074,337 @@ button {
 		await refreshArticleAnnotations();
 	}
 
+	async function openSidebarSelectionNote(chosen) {
+		const article = sidebarArticlePayload();
+		if (!article || !chosen.exact) return;
+		if (sidebarUI) await revealSidebar();
+		else await openSidebar([], { browseOnly: true });
+		if (!sidebarUI || !sameURL(article.url, pageHref())) return;
+		setBrowseMode(sidebarUI, false, { animate: false });
+		mountSidebarComposer(sidebarUI, replyTargets(), true);
+		const composer = sidebarUI.sidebarComposer;
+		if (!composer) return;
+		sidebarUI.shadow.getElementById("sidebar-compose-area")?.dispatchEvent(new Event("hnewhere-draft-restored"));
+		showDiscussionNotepad(sidebarUI, true);
+		sidebarUI.shadow.getElementById("discussion-notes")?.setAttribute("aria-pressed", "false");
+		sidebarUI.shadow.getElementById("discussion-comments")?.setAttribute("aria-pressed", "true");
+		composer.notesOpen = false;
+		composer.selectedQuote = {
+			id: sidebarFrameKey(), text: chosen.exact,
+			prefix: chosen.prefix, suffix: chosen.suffix, page: notePageNumber(chosen.page),
+		};
+		composer.update();
+		window.getSelection()?.removeAllRanges();
+	}
+
+	async function writeSidebarSelectionNote(note, anchor, context) {
+		const article = context || openPageContext();
+		const ref = await noteDocumentRefForPage(article.link);
+		await addNote(ref, article, {
+			...note, prefix: anchor.prefix, suffix: anchor.suffix, page: anchor.page,
+			created: Math.floor(Date.now() / 1000), url: article.link,
+		});
+		if (!context) await reopenForNotes();
+	}
+
+	const ARTICLE_NOTEPAD_HTML = `<section class="article-notepad" aria-label="Article notes" hidden>
+<div class="article-notepad-tools">
+<span class="article-note-formats" role="group" aria-label="Formatting">
+<button type="button" data-command="bold" title="Bold" aria-label="Bold"><b>B</b></button>
+<button type="button" data-command="italic" title="Italic" aria-label="Italic"><i>I</i></button>
+<button type="button" data-command="underline" title="Underline" aria-label="Underline"><u>U</u></button>
+<button type="button" data-command="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+</span>
+<select class="article-note-mode" aria-label="Note format"><option value="formatted">Formatted</option><option value="markdown">Markdown</option></select>
+</div>
+<div class="article-note-formatted" role="textbox" aria-multiline="true" aria-label="Formatted article notes" contenteditable="false"></div>
+<textarea class="article-note-source" aria-label="Markdown article notes" hidden disabled></textarea>
+<div class="article-note-feedback"><span role="status" aria-live="polite"></span><button type="button" class="article-note-retry" hidden>Retry</button></div></section>`;
+
+	const ARTICLE_NOTEPAD_CSS = `
+.article-notepad {
+	display:flex;
+	flex:1 1 auto;
+	flex-direction:column;
+	min-height:0;
+	min-width:0;
+	color:var(--text);
+	background:var(--bg);
+	font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+}
+.article-notepad [hidden], .article-notepad[hidden] {display:none!important;}
+.article-notepad-tools, .article-note-formats, .article-note-feedback {display:flex;align-items:center;gap:3px;}
+.article-notepad-tools {padding:6px 10px;flex-wrap:wrap;border-bottom:1px solid var(--border-soft);}
+.article-notepad :is(button, select) {font:inherit;color:inherit;cursor:pointer;border:0;border-radius:6px;background:transparent;}
+.article-note-mode {margin-inline-start:auto;min-height:26px;padding-inline:6px;font-size:12px!important;}
+.article-note-mode option {color:CanvasText;background:Canvas;}
+.article-note-formats button {width:26px;height:26px;padding:0;text-align:center;}
+.article-notepad :is(button, select):hover {background:color-mix(in srgb,var(--accent) 10%,transparent);}
+.article-note-formats [aria-pressed=true] {color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,transparent);}
+.article-notepad :is(button, select):focus-visible {outline:2px solid var(--accent);}
+.article-note-formatted, .article-note-source {
+	box-sizing:border-box;
+	flex:1;
+	min-height:64px;
+	overflow:auto;
+	width:100%;
+	padding:12px 16px;
+	margin:0;
+	border:0;
+	border-radius:0;
+	background:transparent;
+	color:inherit;
+	caret-color:var(--accent);
+	font:inherit;
+	overflow-wrap:anywhere;
+}
+.article-notepad :is(.article-note-formatted,.article-note-source):focus {outline:0;}
+.article-note-formatted {white-space:pre-wrap;}
+.article-note-formatted :is(p,pre,ul,ol,blockquote) {margin-block:0 0.5em;}
+.article-note-formatted blockquote {border-inline-start:2px solid var(--accent);margin-inline:0;padding-inline-start:8px;}
+.article-note-source {font:13px/1.5 ui-monospace,monospace;resize:none;}
+.article-note-feedback {justify-content:flex-end;padding-inline:14px;min-height:24px;font-size:11px;color:var(--meta);}
+.article-note-feedback button {color:var(--accent);}
+@media (max-width:700px) {
+	.article-note-formatted,.article-note-source {font-size:16px;}
+	.article-note-formats button {width:32px;height:32px;}
+}
+`;
+
+	function wireArticleNotepad(view, send) {
+		const formatted = view.querySelector(".article-note-formatted");
+		const markdown = view.querySelector("textarea");
+		const tools = view.querySelector(".article-note-formats");
+		const status = view.querySelector('[role="status"]');
+		const retry = view.querySelector(".article-note-retry");
+		let source = "", previousMarkup = "", ready = false;
+		const setText = value => {
+			source = value;
+			markdown.value = value;
+			formatted.innerHTML = notepadHTML(value);
+			previousMarkup = notepadMarkdown(formatted);
+		};
+		const input = () => {
+			if (!ready) return;
+			const previous = source;
+			if (markdown.hidden) {
+				const canonical = notepadMarkdown(formatted);
+				const oldLines = previousMarkup.split("\n"), newLines = canonical.split("\n"), sourceLines = source.split("\n");
+				if (oldLines.length === sourceLines.length) {
+					let head = 0, tail = 0;
+					while (head < oldLines.length && oldLines[head] === newLines[head]) head++;
+					while (tail < oldLines.length-head && tail < newLines.length-head && oldLines.at(-tail-1) === newLines.at(-tail-1)) tail++;
+					source = [...sourceLines.slice(0, head), ...newLines.slice(head,newLines.length-tail), ...sourceLines.slice(sourceLines.length-tail)].join("\n");
+				} else source = canonical;
+				previousMarkup = canonical;
+			} else source = markdown.value;
+			status.textContent = "Saving…";
+			send({ action: "edit", previous, text: source });
+		};
+		markdown.oninput = formatted.oninput = input;
+		markdown.onblur = formatted.onblur = () => send({ action: "flush" });
+		formatted.onpaste = event => {
+			event.preventDefault();
+			const text = event.clipboardData?.getData("text/plain");
+			if (text) formatted.ownerDocument.execCommand("insertText", false, text);
+		};
+		formatted.ondrop = event => event.preventDefault();
+		tools.onmousedown = event => event.preventDefault();
+		tools.onclick = event => {
+			const command = event.target.closest("button")?.dataset.command;
+			if (ready && ["bold", "italic", "underline", "strikeThrough"].includes(command)) {
+				formatted.focus();
+				formatted.ownerDocument.execCommand(command);
+				updateTools();
+			}
+		};
+		const mode = view.querySelector(".article-note-mode");
+		const updateTools = () => {
+			if (markdown.hidden) for (const button of tools.querySelectorAll("button")) {
+				button.setAttribute("aria-pressed", String(formatted.ownerDocument.queryCommandState(button.dataset.command)));
+			}
+		};
+		for (const type of ["input", "keyup", "pointerup", "focus"]) formatted.addEventListener(type, updateTools);
+		mode.onchange = () => {
+			const rich = mode.value === "formatted";
+			setText(source);
+			formatted.hidden = tools.hidden = !rich;
+			markdown.hidden = rich;
+			(rich ? formatted : markdown).focus();
+		};
+		retry.onclick = () => send({ action: "retry" });
+		return data => {
+			const justOpened = !ready && typeof data.text === "string";
+			status.textContent = data.status;
+			if (data.loading) ready = false;
+			retry.hidden = !data.error;
+			if (typeof data.text === "string" && (data.previous === undefined || data.previous === source || !ready)) {
+				if (source !== data.text) setText(data.text);
+				ready = true;
+			}
+			formatted.contentEditable = String(ready);
+			mode.disabled = markdown.disabled = !ready;
+			const active = view.getRootNode().activeElement;
+			if (justOpened && !view.hidden && view.isConnected && (!active || active.id.endsWith("discussion-notes"))) {
+				formatted.focus({ preventScroll:true });
+			}
+		};
+	}
+
+	const pendingNotepads = new Map();
+	function articleNotepadSession(context, notify) {
+		let base = null, source = "", displayed = "", saving = null, timer = 0, loading = null, failed = false;
+		const key = context.link;
+		const attempts = new Map();
+		let send = notify;
+		const loadDocument = () => {
+			if (loading) return loading;
+			send({ loading: true, status: "Loading notes…" });
+			loading = readArticleNotepad(context).then(loaded => {
+				base = loaded;
+				source = displayed = loaded.text;
+				send({ text: source, status: "" });
+			}, () => send({ error: true, status: "Couldn’t load your notes." })).finally(() => { loading = null; });
+			return loading;
+		};
+		const flush = () => {
+			clearTimeout(timer);
+			if (saving || !base) return saving;
+			if (source === base.text && !failed) {
+				if (pendingNotepads.get(key) === session) {
+					pendingNotepads.delete(key);
+					send({ text: source, status: "Saved" });
+				}
+				return;
+			}
+			const text = source;
+			saving = saveArticleNotepad(base, text, context, attempts).then(loaded => {
+				attempts.clear();
+				failed = false;
+				source = mergeNotepadText(text, source, loaded.text);
+				base = loaded;
+				if (source === loaded.text) {
+					pendingNotepads.delete(key);
+					send({ previous: displayed, text: source, status: "Saved" });
+					displayed = source;
+				}
+				if (appState && sameURL(openPageContext().link, context.link)) reopenForNotes().catch(console.error);
+			}, () => {
+				failed = true;
+				send({ error: true, status: "Couldn’t save your notes. Your edits are still here." });
+			}).finally(() => {
+				saving = null;
+				if (!failed && source !== base.text) flush();
+			});
+			return saving;
+		};
+		const session = {
+			connect(report) {
+				send = report;
+				displayed = source;
+				if (base && (saving || failed || source !== base.text)) send({ text: source, error: failed, status: failed ? "Couldn’t save your notes. Your edits are still here." : "Saving…" });
+				else loadDocument();
+			},
+			action(data) {
+				if (data.action === "retry") return base ? flush() : loadDocument();
+				if (data.action === "flush") return flush();
+				if (!base || data.action !== "edit" || typeof data.text !== "string") return;
+				source = mergeNotepadText(data.previous ?? displayed, data.text, source);
+				displayed = data.text;
+				pendingNotepads.set(key, session);
+				clearTimeout(timer);
+				timer = setTimeout(flush, 200);
+			},
+		};
+		return pendingNotepads.get(key) || session;
+	}
+
+	function showDiscussionNotepad(ui, enabled, reading = null) {
+		const root = reading ? ui.scroller : ui.shadow;
+		const prefix = reading ? "#topic-" : "#";
+		const button = root.querySelector(prefix + "discussion-notes");
+		if (!button) return;
+		const discussion = root.querySelector(prefix + "discussion-comments");
+		let view = root.querySelector(reading ? ":scope > .article-notepad" : "#panel > .article-notepad");
+		const scroller = reading ? ui.scroller : root.getElementById("comments");
+		const close = () => {
+			button.setAttribute("aria-pressed", "false");
+			discussion?.setAttribute("aria-pressed", "true");
+			if (view) view.hidden = true;
+			ui.notepadSession?.action({ action: "flush" });
+			ui.notepadSession = null;
+			if (!appState && ui.sidebarComposer) {
+				const composer = ui.sidebarComposer;
+				if (discussion && composer.notesOpen && !composer.restoreDraft) {
+					ui.shadow.getElementById("sidebar-compose-area").removeAttribute("data-open");
+					ui.shadow.querySelector("#sidebar-compose-area .compose-toggle").setAttribute("aria-expanded", "false");
+				}
+				composer.notesOpen = false;
+				composer.update();
+			}
+			if (ui.notepadScroll != null) {
+				if (scroller) scroller.scrollTop = ui.notepadScroll;
+				ui.notepadScroll = null;
+			}
+		};
+		const panel = reading ? root : root.getElementById("panel");
+		const parts = () => [...panel.querySelectorAll(
+			":scope > :is(.article-notepad, #comments, .compose-area, .app-topic-feed, .app-topic-thread-detail), :scope > .reader-discussion-head > :is(.app-discussion-actions,.reader-discussion-tools)"
+		)].filter(node => node.getClientRects().length);
+		const switchTab = async change => {
+			ui.tabFade?.forEach(animation => animation.cancel());
+			ui.tabFade = null;
+			if (!change) return;
+			if (!appState || prefersReducedMotion() || !panel?.animate) return change();
+			const outgoing = ui.tabFade = parts().map(node => node.animate({ opacity:[1,0] }, { duration:80, easing:"ease-in" }));
+			await Promise.allSettled(outgoing.map(animation => animation.finished));
+			if (ui.tabFade !== outgoing || !panel.isConnected || button.hidden) return;
+			change();
+			ui.tabFade = parts().map(node => node.animate({ opacity:[0,1] }, { duration:130, easing:"ease-out" }));
+		};
+		button.hidden = !enabled;
+		if (!enabled) {
+			switchTab(null);
+			close();
+		}
+		if (discussion) discussion.disabled = !enabled;
+		if (discussion) discussion.onclick = event => {
+			if (event.isTrusted) switchTab(button.getAttribute("aria-pressed") === "true" ? close : null);
+		};
+		const open = () => {
+			ui.notepadScroll = scroller?.scrollTop;
+			button.setAttribute("aria-pressed", "true");
+			discussion?.setAttribute("aria-pressed", "false");
+			if (!appState) {
+				ui.sidebarComposer.restoreDraft = ui.shadow.getElementById("sidebar-compose-area").hasAttribute("data-open");
+				ui.sidebarComposer.notesOpen = true;
+				ui.expandPanel?.();
+				ui.shadow.getElementById("sidebar-compose-area").dispatchEvent(new Event("hnewhere-draft-restored"));
+				ui.sidebarComposer.update();
+				if (discussion) ui.sidebarComposer.focusNotes();
+				return;
+			}
+			const template = document.createElement("template");
+			template.innerHTML = ARTICLE_NOTEPAD_HTML;
+			const editor = template.content.firstElementChild;
+			view.replaceWith(editor);
+			view = editor;
+			view.hidden = false;
+			const receive = wireArticleNotepad(view, data => session.action(data));
+			const context = reading ? {
+				link: "https://backchnnl.app/?topic=" + encodeURIComponent(reading.publicId || reading.group.id),
+				title: reading.group.label, site: "Backchannel", addresses: [],
+			} : openPageContext();
+			const session = articleNotepadSession(context, receive);
+			ui.notepadSession = session;
+			session.connect(receive);
+		};
+		button.onclick = event => {
+			if (!event.isTrusted || button.hidden || (!appState && !ui.sidebarComposer)) return;
+			switchTab(button.getAttribute("aria-pressed") !== "true" ? open : discussion ? null : close);
+		};
+	}
+
 	function removeNoteAffordance() {
 		document.querySelector("[data-hnewhere-note-add]")?.remove();
 	}
@@ -10165,7 +11432,7 @@ button {
 			z-index:2147483647;
 		`;
 		wrapper.appendChild(
-			pdfReaderButton(appState || frameAgentActive ? "Add note" : "Add note in Reader", (event) => {
+			pdfReaderButton("Add note", (event) => {
 				if (!event.isTrusted) return;
 				removeNoteAffordance();
 
@@ -10184,7 +11451,7 @@ button {
 				}
 
 				if (appState) openNoteComposer(chosen).catch(console.error);
-				else openSidebarArticleInReader({ note: { exact: chosen.exact, prefix: chosen.prefix, suffix: chosen.suffix, page: chosen.page } });
+				else openSidebarSelectionNote(chosen).catch(console.error);
 			}),
 		);
 
@@ -10270,21 +11537,232 @@ button {
 		return url.href;
 	}
 
-	async function noteDocumentRefForPage(value = noteDocumentSubject().url) {
+	async function noteDocumentRefForPage(value = noteDocumentSubject().url, strict = false) {
 		const fallback = noteDocumentRef(null, value);
 		const url = exactNoteDocumentURL(value);
-		if (!url || !appState) return fallback;
+		if (!url) return fallback;
 		const fingerprint = ownPdfReader?.app?.pdfDocument?.fingerprints?.[0];
 		if (fingerprint && url === exactNoteDocumentURL(noteDocumentSubject().url)) return noteDocumentRef(fingerprint, value);
-		const index = notedDocuments(await load(NOTES_INDEX_KEY, []));
+		const index = notedDocuments(await (strict ? GM.getValue(NOTES_INDEX_KEY, []) : load(NOTES_INDEX_KEY, [])));
 		const ids = new Set(index.filter((entry) => entry.kind === "pdf" && typeof entry.id === "string" &&
 			entry.key === noteStorageKey({ kind: "pdf", id: entry.id }) && exactNoteDocumentURL(entry.url) === url).map(({ id }) => id));
 		return ids.size === 1 ? noteDocumentRef(ids.values().next().value, value) : fallback;
 	}
 
-	async function loadNotes(ref) {
-		ref ??= await noteDocumentRefForPage();
-		return keptNotes(await load(noteStorageKey(ref), null));
+	const noteOrigins = new WeakMap();
+
+	async function loadNotes(ref, url = noteDocumentSubject().url, primary = null, strict = false) {
+		const read = async (document) => keptNotes(strict ? await GM.getValue(noteStorageKey(document), null) : await load(noteStorageKey(document), null));
+		if (ref) return read(ref);
+		primary ??= await noteDocumentRefForPage(url, strict);
+		if (primary.kind !== "pdf") return read(primary);
+
+		const byURL = noteDocumentRef(null, url);
+		const [pdfNotes, urlNotes] = await Promise.all([read(primary), read(byURL)]);
+		const exact = exactNoteDocumentURL(url);
+		const localNotes = urlNotes.filter((note) => !note.url || exactNoteDocumentURL(note.url) === exact);
+		if (!localNotes.length) return pdfNotes;
+
+		const ids = new Set(pdfNotes.map((note) => note.id));
+		const display = [];
+		for (const [document, notes] of [[primary, pdfNotes], [byURL, localNotes]]) {
+			for (const note of notes) {
+				const shown = { ...note };
+				if (document === byURL && ids.has(note.id)) {
+					let alias = "url-note:" + note.id;
+					while (ids.has(alias) || localNotes.some((other) => other.id === alias)) alias = "url-" + alias;
+					shown.id = alias;
+				}
+				ids.add(shown.id);
+				noteOrigins.set(shown, { ref: document, storedID: note.id });
+				display.push(shown);
+			}
+		}
+		return display.sort((a, b) => (a.created || 0) - (b.created || 0));
+	}
+
+	function notepadMarkdown(root) {
+		const block = /^(p|div|h[1-6]|ul|ol|pre|blockquote)$/;
+		const children = (node) => {
+			let result = "", previous = "";
+			for (const child of node.childNodes) {
+				const tag = child.localName || "";
+				if ((block.test(previous) || block.test(tag)) && result) {
+					result += (tag === "div" || previous === "div") ? "\n" : "\n\n";
+				}
+				result += format(child);
+				previous = tag;
+			}
+			return result;
+		};
+		const format = (node) => {
+			if (node.nodeType === Node.TEXT_NODE) {
+				return node.data.replaceAll("\u00a0", " ").replace(/[\\*`_~\[\]]/g, "\\$&");
+			}
+			const tag = node.localName;
+			if (tag === "br") return node.parentNode.childNodes.length === 1 ? "" : "\n";
+			if (tag === "code") return "`" + node.textContent + "`";
+			if (tag === "pre") return "```\n" + node.textContent + "\n```";
+			if (tag === "ul" || tag === "ol") return [...node.children].map((li, i) => (tag === "ul" ? "- " : (i+1) + ". ") + children(li)).join("\n");
+			const value = children(node);
+			if (!value) return "";
+			if (tag === "blockquote") return value.split("\n").map(line => "> " + line).join("\n");
+			if (/^h[1-6]$/.test(tag)) return "#".repeat(Number(tag[1])) + " " + value;
+			if (tag === "a") {
+				const href = node.getAttribute("href") || "";
+				return /^https?:\/\//i.test(href) ? "[" + value + "](" + href.replaceAll(")", "%29") + ")" : value;
+			}
+			const mark = { b: "**", strong: "**", i: "*", em: "*", del: "~~", s: "~~", strike: "~~" }[tag];
+			if (mark) return value.replace(/\S(?:[\s\S]*\S)?/, text => mark + text + mark);
+			if (tag === "u") return "<u>" + value + "</u>";
+			return value;
+		};
+		return children(root);
+	}
+
+	function notepadHTML(source) {
+		const html = markdownToHTML(source, true).replace(/(<(?:code|pre)\b[^>]*>[\s\S]*?<\/(?:code|pre)>|&lt;(\/?)u&gt;)/gi,
+			(part, _, slash) => slash === undefined ? part : "<" + slash + "u>");
+		return cleanComposeMarkup(html, true);
+	}
+
+	function notepadQuote(note) {
+		return note.exact ? note.exact.split("\n").map(line => "> " + line).join("\n") : "";
+	}
+
+	function notepadBlock(note) {
+		let body = String(note.text || "");
+		if (note.rich && !note.rich.startsWith(MARKDOWN_NOTE_WRAPPER)) {
+			const template = document.createElement("template");
+			template.innerHTML = cleanComposeMarkup(note.rich, true);
+			body = notepadMarkdown(template.content) || body;
+		}
+		const quote = notepadQuote(note);
+		return quote + (quote && body && !body.startsWith("\n") ? "\n\n" : "") + body;
+	}
+
+	function notepadDifference(before, after) {
+		let start = 0, end = before.length, tail = after.length;
+		while (start < end && start < tail && before[start] === after[start]) start++;
+		while (end > start && tail > start && before[end-1] === after[tail-1]) { end--; tail--; }
+		return { start, end, text: after.slice(start, tail) };
+	}
+
+	function mergeNotepadText(base, local, current) {
+		if (base === current || local === current) return local;
+		if (base === local) return current;
+		const changes = [notepadDifference(base, local), notepadDifference(base, current)].sort((a, b) => a.start-b.start);
+		const [a, b] = changes;
+		if (a.start !== b.start && a.end <= b.start) {
+			return base.slice(0, a.start) + a.text + base.slice(a.end, b.start) + b.text + base.slice(b.end);
+		}
+		return [current, local].filter(Boolean).join("\n\n");
+	}
+
+	function projectNotepad(records, source, primary, context) {
+		const fresh = (id, created) => ({ ref: primary, note: { id, created, url: context.link }, block: "" });
+		if (!source) return [];
+		if (!records.length) return [{ ...fresh("backchannel-notepad", Date.now()/1000), block: source }];
+		const before = records.map(item => item.block).join("\n\n");
+		const diff = notepadDifference(before, source);
+		let offset = 0;
+		const boundaries = [{ offset: 0, record: records[0] }];
+		for (let i = 1; i < records.length; i++) {
+			offset += records[i-1].block.length + 2;
+			let start;
+			if (offset <= diff.start) start = offset;
+			else if (offset >= diff.end) start = offset + source.length - before.length;
+			else {
+				const quote = notepadQuote(records[i].note);
+				const found = quote ? source.indexOf("\n\n" + quote, boundaries.at(-1).offset) : -1;
+				if (found < 0) continue;
+				start = found + 2;
+			}
+			if (start === boundaries.at(-1).offset && offset >= diff.end) boundaries[boundaries.length-1] = { offset: start, record: records[i] };
+			else if (start >= boundaries.at(-1).offset+2 && source.slice(start-2,start) === "\n\n") boundaries.push({ offset: start, record: records[i] });
+		}
+		return boundaries.flatMap(({ offset, record }, i) => {
+			const block = source.slice(offset, boundaries[i+1] ? boundaries[i+1].offset-2 : undefined);
+			const quote = notepadQuote(record.note);
+			const split = quote && !block.startsWith(quote) ? block.indexOf("\n\n"+quote) : -1;
+			if (split < 0) return [{ ...record, block }];
+			const prior = boundaries[i-1]?.record.note.created ?? record.note.created-1;
+			let id = "before:" + record.note.id;
+			while (records.some(item => noteStorageKey(item.ref) === noteStorageKey(record.ref) && item.note.id === id)) id = "before:" + id;
+			const intro = { ...fresh(id, (prior + record.note.created) / 2), ref: record.ref };
+			return [{ ...intro, block: block.slice(0,split) }, { ...record, block: block.slice(split+2) }];
+		});
+	}
+
+	async function readArticleNotepad(context) {
+		const primary = await noteDocumentRefForPage(context.link, true);
+		const notes = await loadNotes(undefined, context.link, primary, true);
+		const records = notes.map(shown => {
+			const origin = noteOrigins.get(shown);
+			const note = origin ? { ...shown, id: origin.storedID } : shown;
+			return { ref: origin?.ref || primary, note, block: notepadBlock(note) };
+		});
+		const [folders, index] = await Promise.all([GM.getValue(STORAGE.collected, []), GM.getValue(NOTES_INDEX_KEY, [])]);
+		const page = folderKeyFor([context.link], folders) || addressKey(context.link);
+		const direct = noteDocumentRef(null, context.link);
+		const known = new Set([noteStorageKey(primary), noteStorageKey(direct)]);
+		for (const entry of notedDocuments(index)) {
+			const ref = { kind: entry.kind, id: entry.id };
+			const key = noteStorageKey(ref);
+			if (ref.kind !== "url" || key !== entry.key || known.has(key) || notedFolderKey(entry, folders) !== page) continue;
+			known.add(key);
+			for (const note of await loadNotes(ref, context.link, primary, true)) records.push({ ref, note, block: notepadBlock(note) });
+		}
+		records.sort((a, b) => a.note.created - b.note.created || a.note.id.localeCompare(b.note.id));
+		return { primary, records, text: records.map(item => item.block).join("\n\n") };
+	}
+
+	async function saveArticleNotepad(base, source, context, attempts) {
+		const drafts = projectNotepad(base.records, source, base.primary, context);
+		const key = item => JSON.stringify([noteStorageKey(item.ref), item.note.id]);
+		const before = new Map(base.records.map(item => [key(item), item]));
+		const after = new Map(drafts.map(item => [key(item), item]));
+		const groups = new Map();
+		for (const id of new Set([...before.keys(), ...after.keys()])) {
+			const old = before.get(id), draft = after.get(id);
+			if (old?.block === draft?.block) continue;
+			const { ref, note } = old || draft;
+			const refKey = noteStorageKey(ref);
+			if (!groups.has(refKey)) groups.set(refKey, { ref, changes: new Map() });
+			groups.get(refKey).changes.set(note.id, { old, draft });
+		}
+		for (const { ref, changes } of groups.values()) {
+			await mutateNotes(ref, context, notes => {
+				const rows = new Map(notes.map(note => [note.id, note]));
+				for (const [id, { old, draft }] of changes) {
+					const row = rows.get(id);
+					const current = row ? notepadBlock(row) : "";
+					if (!draft?.block.trim()) {
+						if (current === old?.block) rows.delete(id);
+						continue;
+					}
+					const identity = key(draft);
+					const attempt = attempts.get(identity);
+					const baseline = attempt?.result === current ? attempt.local : old?.block || "";
+					const block = mergeNotepadText(baseline, draft.block, current);
+					attempts.set(identity, { local: draft.block, result: block });
+					const note = { ...(row || draft.note) };
+					const quote = notepadQuote(note);
+					if (quote && (block === quote || block.startsWith(quote+"\n"))) {
+						note.text = block.slice(quote.length);
+					} else {
+						note.text = block;
+						if (quote) for (const field of ["exact","page","prefix","suffix"]) delete note[field];
+					}
+					note.rich = MARKDOWN_NOTE_WRAPPER + notepadHTML(note.text) + "</div>";
+					note.edited = Math.floor(Date.now()/1000);
+					rows.set(id, note);
+				}
+				if (rows.size > NOTES_PER_DOCUMENT) throw new Error("This article has reached its note limit.");
+				return [...rows.values()];
+			}, true);
+		}
+		return readArticleNotepad(context);
 	}
 
 	function addNote(ref, context, fields) {
@@ -10292,27 +11770,42 @@ button {
 		return mutateNotes(ref, context, (notes) => notes.some((note) => note.id === id) ? notes : [...notes, { ...fields, id }]);
 	}
 
-	async function mutateNotes(ref, context, mutate) {
+	async function mutateNotes(ref, context, mutate, strict = false) {
 		const key = noteStorageKey(ref);
 		const { kept, page, previous } = await withCollectionStorage(async (write) => {
-			const kept = mutate(keptNotes(await GM.getValue(key, null))).slice(-NOTES_PER_DOCUMENT);
+			const document = await GM.getValue(key, null);
+			if (strict && document != null && !Array.isArray(document.notes)) throw new Error("Invalid note document");
+			const existing = keptNotes(document);
+			const rows = Array.isArray(document?.notes) ? document.notes : [];
+			const original = new Map(rows.map(note => [note?.id, note]));
+			const originals = new WeakMap(existing.map(note => [note, original.get(note.id)]));
+			const kept = mutate(existing).slice(-NOTES_PER_DOCUMENT);
+			const visibleIDs = new Set(existing.map(note => note.id));
+			const other = rows.filter(note => !visibleIDs.has(note?.id));
 			let page = "";
 			if (kept.length) {
 				try {
 					page = await fileSavedForWrite(context, write);
 				} catch (error) {
+					if (strict) throw error;
 					console.error(error);
 				}
 			}
 
 			const stored = await GM.getValue(NOTES_INDEX_KEY, []);
+			if (strict && !Array.isArray(stored)) throw new Error("Invalid notes index");
 			const list = Array.isArray(stored) ? stored : [];
 			const previous = list.find((entry) => entry?.key === key);
 			const entries = list.filter((entry) => entry?.key !== key);
 			if (kept.length) {
-				entries.push(notedIndexEntry(ref, kept, previous, ref, { url: context.link, title: context.title, page }, Date.now()));
+				const here = {
+					url: (strict && previous?.url) || context.link,
+					title: (strict && previous?.title) || context.title,
+					page,
+				};
+				entries.push({ ...previous, ...notedIndexEntry(ref, kept, previous, ref, here, Date.now()) });
 			}
-			await write(key, { version: 1, notes: kept });
+			await write(key, { version: 1, ...document, notes: [...other, ...kept.map(note => originals.get(note) || note)] });
 			await write(NOTES_INDEX_KEY, entries);
 			return { kept, page, previous };
 		});
@@ -10320,7 +11813,7 @@ button {
 		if (page) seedCollectedMarks(page).catch(console.error);
 
 		if (kept.length) {
-			if (!appState && ref.kind === "url") {
+			if (!appState && ref.kind === "url" && sameDocumentAddress(context.link, pageHref())) {
 				rememberLook(pageHref(), pageLook(document)).catch(console.error);
 			}
 
@@ -10707,9 +12200,10 @@ button {
 
 	async function sourceReadJob(source, capability, target, work, { timeout = DISCOVER_CEILING_MS, onPartial = null, operation = null } = {}) {
 		const key = JSON.stringify([source, capability, target]);
-		if (source === "reddit" && operation?.redditReady) {
-			await operation.redditReady;
-			if (operation.cacheEpoch !== sourceCacheEpoch || !syncOperations.has(operation.operation.id) || !sourceReadEnabled?.has(source)) {
+		if (operation?.operation) {
+			const waitForReddit = source === "reddit" && operation.redditReady;
+			if (waitForReddit) await operation.redditReady;
+			if (operation.operation.status === "cancelled" || waitForReddit && (operation.cacheEpoch !== sourceCacheEpoch || !syncOperations.has(operation.operation.id) || !sourceReadEnabled?.has(source))) {
 				const result = { status: "cancelled", attempted: false };
 				operation.record(key, result);
 				return result;
@@ -10789,7 +12283,7 @@ button {
 			? feeds.map((feed) => FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`)
 			: [frontPageCacheKey(feeds)])];
 		const caches = await Promise.all(keys.map((key) => load(key, null)));
-		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
+		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories.concat(frontPageHistory(cache, null, Date.now()).map(row => row.story)) : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
 		const addresses = new Set(targets.map(normalizeURL).filter(Boolean));
 		return stories.filter((story) => {
 			if (!story?.source || !enabled.includes(story.source) || !story.id || !addresses.has(normalizeURL(story.url)) || typeof getSource(story.source)?.recover !== "function") return false;
@@ -10808,17 +12302,28 @@ button {
 		};
 		const tasks = enabledSources(settings).flatMap((source) => targets.map(async (target) => {
 			const key = JSON.stringify([source.id, target]);
+			const previous = saved.filter((row) => row.source === source.id && normalizeURL(row.articleURL) === normalizeURL(target));
+			const partial = (rows) => publish(key, dedupeDiscussions([...(rows || []), ...previous]));
 			const result = await sourceReadJob(source.id, "discover", normalizeURL(target), async ({ signal, publish: partial }) => {
 				const rows = await source.discover(target, { force, signal, onPartial: partial });
 				const status = source.discoveryStatus?.(target);
-				if (status && status !== "ok") throw Object.assign(new Error("Source check could not complete"), { readStatus: status === "login" ? "sign-in" : status });
+				if (status && status !== "ok" && status !== "empty") throw Object.assign(new Error("Source check could not complete"), { readStatus: status === "login" || status === "signin" ? "sign-in" : status });
 				return rows;
-			}, { onPartial: (rows) => publish(key, rows), operation });
-			publish(key, result.status === "ok" || result.value?.length ? result.value : saved.filter((row) => row.source === source.id && normalizeURL(row.articleURL) === normalizeURL(target)));
+			}, { onPartial: partial, operation, timeout: source.id === "x" ? X_SEARCH_WAIT_MS + 3000 : DISCOVER_CEILING_MS });
+			if (result.status === "ok") publish(key, result.value);
+			else partial(Array.isArray(result.value) ? result.value : []);
 		}));
 		tasks.push((async () => {
-			const candidates = [...known, ...(recoverCached ? await cachedFrontPageStories(targets, settings) : [])];
-			await recoverAppRowThreads(candidates, [], new Map(), (rows) => publish("known", rows), operation);
+			const attempts = new Map();
+			const recovered = new Map();
+			const update = rows => {
+				for (const story of rows) recovered.set(story.key, story);
+				publish("known", [...recovered.values()]);
+			};
+			const primary = recoverAppRowThreads(known, [], attempts, update, operation);
+			const cached = recoverCached && cachedFrontPageStories(targets, settings).then(rows =>
+				recoverAppRowThreads(rows, [], attempts, update, operation));
+			await Promise.all([primary, cached]);
 		})());
 		await Promise.all(tasks);
 		return combined();
@@ -10871,7 +12376,7 @@ button {
 
 	async function checkCollected(settings) {
 		const interval = sourceRefreshInterval(settings);
-		if (!interval) return false;
+		if (!interval || settings.watchUpdates === false) return false;
 		const entries = await loadCollected();
 		const due = collectedDue(entries, Date.now(), Math.max(COLLECTED_CHECK_INTERVAL_MS, interval))
 			.map((entry) => ({ entry, url: collectedDiscussionURL(entry) }))
@@ -10885,7 +12390,9 @@ button {
 		const patches = new Map();
 
 		for (const { entry, url } of due) {
+			if ((await loadSettings()).watchUpdates === false) return false;
 			const { marks, changed, answered } = await probeCollected(entry, url, settings);
+			if ((await loadSettings()).watchUpdates === false) return false;
 			const now = Date.now();
 			const patch = {
 				marks,
@@ -10905,6 +12412,7 @@ button {
 			}
 		}
 
+		if ((await loadSettings()).watchUpdates === false) return false;
 		const merged = await mutateCollected((current) => current.map((entry) => {
 			const result = patches.get(entry.key);
 			if (!result) return entry;
@@ -10914,6 +12422,21 @@ button {
 				!collectedPreviewOnOpen(entry) ? { ...entry, ...patch } : entry;
 		}));
 
+		if (typeof appState !== "undefined" && appState && onStartPage() && lastSettings?.webWatchAlerts && globalThis.Notification?.permission === "granted") {
+			const changed = merged.filter(entry => {
+				const result = patches.get(entry.key);
+				return result?.patch.foundAt && entry.foundAt === result.patch.foundAt && !collectedIsFresh(result.before);
+			});
+			if (changed.length) {
+				try {
+					const notice = new Notification("Backchannel", {
+						body: changed.length === 1 ? "New discussion on a saved story" : "New discussions on " + changed.length + " saved stories",
+						tag: "backchannel-collection",
+					});
+					notice.onclick = () => { window.focus(); chooseAppView("collection"); notice.close(); };
+				} catch {}
+			}
+		}
 		return freshCollectedCount(merged) > 0;
 	}
 
@@ -10935,9 +12458,11 @@ button {
 			return;
 		}
 
-		const { marks, answered } = await probeCollected(entry, url, await loadSettings());
+		const settings = await loadSettings();
+		if (!settings.watchUpdates) return;
+		const { marks, answered } = await probeCollected(entry, url, settings);
 
-		if (!answered) {
+		if (!answered || (await loadSettings()).watchUpdates === false) {
 			return;
 		}
 
@@ -11058,8 +12583,8 @@ button {
 			if (epoch !== sourceCacheEpoch) return;
 			const previous = await load(key, null);
 			if (epoch !== sourceCacheEpoch) return;
-			const next = typeof value === "function" ? value(previous) : value;
-			if (!(previous?.at > next.at)) await save(key, next);
+			const next = typeof value === "function" ? await value(previous) : value;
+			if (next && epoch === sourceCacheEpoch && !(previous?.at > next.at)) await save(key, next);
 		});
 		sourceCacheWrites.set(key, pending);
 		return pending.finally(() => { if (sourceCacheWrites.get(key) === pending) sourceCacheWrites.delete(key); });
@@ -11093,6 +12618,10 @@ button {
 
 	async function persistSharedThreads(stories, { updateLocal = false, remainingRootReplies } = {}) {
 		const epoch = sourceCacheEpoch;
+		const page = openPageKey();
+		const generation = sidebarGeneration;
+		const run = discussionRenderRun;
+		const canShareSidebarPage = !appState && !updateLocal && redditReadSourceOn && !currentSidebarTopic() && Boolean(indexedArticleURL(pageAddress()));
 		const snapshots = stories.flatMap((story) => {
 			const held = threadCache.get(story.key);
 			if (story.local || !held || held.reader.empty) return [];
@@ -11112,12 +12641,49 @@ button {
 				if (updateLocal && threadCache.get(story.key) === held) rememberThread(threadCache, story.key, sharedThreadReader(story, snapshot), snapshot.at);
 			}
 		}));
-		const page = openPageKey();
+		if (epoch !== sourceCacheEpoch || page !== openPageKey()) return;
 		const refreshed = freshRedditPage(page) ? redditPageRefreshes.get(page) : null;
-		if (epoch === sourceCacheEpoch && refreshed?.keys.length) {
+		if (refreshed?.keys.length) {
 			const entries = await Promise.all(refreshed.keys.map((key) => load(SHARED_THREAD_PREFIX + key, null)));
-			if (entries.every((entry) => entry?.version === 1 && Date.now() - entry.at < THREAD_TTL)) await writeSourceSnapshot(SHARED_REDDIT_PAGE_PREFIX + page, { token: redditReadID(), owner: redditViewId, at: refreshed.at, since: Math.min(...entries.map((entry) => entry.at)), keys: refreshed.keys }, epoch);
+			if (entries.every((entry) => entry?.version === 1 && Date.now() - entry.at < THREAD_TTL)) {
+				await writeSourceSnapshot(SHARED_REDDIT_PAGE_PREFIX + page, {
+					token: redditReadID(), owner: redditViewId, at: refreshed.at, since: Math.min(...entries.map((entry) => entry.at)),
+					keys: refreshed.keys, permalinks: refreshed.permalinks,
+				}, epoch);
+			}
+		} else if (canShareSidebarPage) {
+			const current = () => generation === sidebarGeneration && run === discussionRenderRun && page === openPageKey() &&
+				redditReadSourceOn && !currentSidebarTopic();
+			if (current()) await persistSidebarRedditPage(page, snapshots, epoch, current);
 		}
+	}
+
+	async function persistSidebarRedditPage(page, snapshots, epoch, current) {
+		const threads = snapshots.flatMap(({ story, snapshot }) => {
+			if (story.source !== "reddit" || !story.publicThread || story.related || snapshot.refreshFailed || !snapshot.rootKeys.length ||
+				normalizeURL(indexedArticleURL(story.articleURL)) !== page || story.key !== sourceKey("reddit", story.id)) return [];
+			const path = redditThreadPaths(story.id, story.permalink, story.label)?.permalink;
+			return path ? [{ key: story.key, at: snapshot.at, permalink: "https://www.reddit.com" + path }] : [];
+		});
+		if (!threads.length) return;
+		await writeSourceSnapshot(SHARED_REDDIT_PAGE_PREFIX + page, async (previous) => {
+			if (previous?.token && Date.now() - previous.at < THREAD_TTL) return null;
+			const [settings, account, ...storedThreads] = await Promise.all([
+				load(STORAGE.settings, null), load(sourceAccountKey("reddit"), null), ...threads.map(({ key }) => load(SHARED_THREAD_PREFIX + key, null)),
+			]);
+			if (!current() || !settings?.sources?.reddit || account === "signed-out") return null;
+			const now = Date.now();
+			const fresh = threads.filter(({ at }, index) => {
+				const entry = storedThreads[index];
+				return entry?.version === 1 && entry.at === at && now >= at && now - at < THREAD_TTL && !entry.refreshFailed &&
+					Array.isArray(entry.rootKeys) && entry.rootKeys.some((key) => entry.comments?.[key]);
+			});
+			if (!fresh.length) return null;
+			return {
+				at: Math.max(...fresh.map(({ at }) => at)), since: Math.min(...fresh.map(({ at }) => at)),
+				keys: fresh.map(({ key }) => key), permalinks: Object.fromEntries(fresh.map(({ key, permalink }) => [key, permalink])),
+			};
+		}, epoch);
 	}
 
 	function freshRedditPage(page) {
@@ -11133,11 +12699,15 @@ button {
 	function rememberRedditPage(stories, readers, batch) {
 		if (!appState && currentSidebarTopic()) return;
 		const reddit = stories.flatMap((story, index) => story.source === "reddit" && !story.related ? [{ story, reader: readers[index] }] : []);
-		const refreshed = reddit.filter(({ story, reader }) => !reader.empty && threadCache.get(story.key)?.at >= batch?.created).map(({ story }) => story.key);
+		const refreshed = reddit.filter(({ story, reader }) => !reader.empty && threadCache.get(story.key)?.at >= batch?.created).map(({ story }) => story);
 		if (!batch?.connected || batch.cancelled || !refreshed.length || !reddit.every(({ story, reader }) => reader.empty || threadCache.has(story.key))) return;
+		const permalinks = Object.fromEntries(refreshed.flatMap((story) => {
+			const path = redditThreadPaths(story.id, story.permalink, story.label)?.permalink;
+			return path ? [[story.key, "https://www.reddit.com" + path]] : [];
+		}));
 		const page = openPageKey();
 		redditPageRefreshes.delete(page);
-		redditPageRefreshes.set(page, { at: Date.now(), keys: refreshed });
+		redditPageRefreshes.set(page, { at: Date.now(), keys: refreshed.map((story) => story.key), permalinks });
 		while (redditPageRefreshes.size > THREAD_CACHE_MAX) redditPageRefreshes.delete(redditPageRefreshes.keys().next().value);
 	}
 
@@ -11394,7 +12964,7 @@ button {
 			if (story.source === "reddit") queueTimer = setTimeout(timeout, Math.max(THREAD_CEILING_MS * 6, (redditQueueDepth + 1) * THREAD_CEILING_MS * 2));
 			else start();
 
-			Promise.resolve(getSource(story.source).loadThread(story, { onStart: start, preview: Boolean(onPreview) })).then(
+			Promise.resolve(getSource(story.source).loadThread(story, { onStart: start, preview: Boolean(onPreview), signal })).then(
 				async (reader) => {
 					if (settled) return;
 					if (!reader || reader.empty) { finish(reader || emptyThreadReader()); return; }
@@ -11505,6 +13075,16 @@ button {
 	const frontPageJobs = new Map();
 	const frontPageRequests = new Set();
 	const frontPageWrites = new Map();
+	const sessionFeeds = new Map();
+	const automaticFeedAttempts = new Map();
+
+	function resetFrontPageLoads() {
+		frontPageCacheEpoch++;
+		frontPageLoads.clear();
+		frontPageJobs.clear();
+		sessionFeeds.clear();
+		automaticFeedAttempts.clear();
+	}
 	const FRONT_PAGE_RETRY_MS = 30000;
 	const FRONT_PAGE_FEED_TIMEOUT_MS = 20000;
 	let frontPageRequestId = 0;
@@ -11671,6 +13251,7 @@ button {
 				url,
 				title: external.title || hostLabel(url),
 				description: textExcerpt(external.description, 360),
+				image: pageLookAssetURL(external.thumb),
 				by: post.author?.handle || "",
 				score,
 				time,
@@ -11792,6 +13373,28 @@ button {
 	}
 
 	const FRONT_PAGE_FEED_KEY = "HNewhere:frontpage_feed:";
+	const FRONT_PAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+	function frontPageHistory(cached, current, now) {
+		const history = [];
+		const cutoff = now - FRONT_PAGE_RETENTION_MS;
+		const seen = new Set(current?.map(savedKeyFor));
+		function keep(story, lastListed) {
+			if (!story?.source || !story.url || !(lastListed > cutoff)) return;
+			const id = savedKeyFor(story);
+			if (seen.has(id)) return;
+			seen.add(id);
+			history.push({ story, lastListed });
+		}
+		if (current && Array.isArray(cached?.stories)) {
+			const listed = cached.lastSuccessAt || cached.dataFetchedAt || cached.timestamp;
+			for (const story of cached.stories) keep(story, listed);
+		}
+		if (Array.isArray(cached?.history)) {
+			for (const row of cached.history) keep(row?.story, row?.lastListed);
+		}
+		return history;
+	}
 
 	function frontPageStorageKeys(feeds) {
 		return feeds.map(frontPageFeedKey);
@@ -11810,7 +13413,13 @@ button {
 
 	function writeFrontPageCache(key, request, entry) {
 		const pending = (frontPageWrites.get(key) || Promise.resolve()).catch(() => {}).then(async () => {
-			if (frontPageLoads.get(key) === request) await save(key, entry);
+			if (frontPageLoads.get(key) !== request) return;
+			if (key.startsWith(FRONT_PAGE_FEED_KEY)) sessionFeeds.set(key, entry);
+			try {
+				await save(key, entry);
+			} catch (error) {
+				console.warn("Could not persist the feed cache", error);
+			}
 		});
 		frontPageWrites.set(key, pending);
 		return pending.finally(() => {
@@ -11834,7 +13443,11 @@ button {
 	}
 
 	async function readFrontPageFeedCache(feed, legacy) {
-		const [stored, ...matches] = await Promise.all([frontPageFeedKey(feed), ...matchingFrontPageFeedKeys(feed)].map((key) => load(key, null)));
+		const [stored, ...matches] = await Promise.all([frontPageFeedKey(feed), ...matchingFrontPageFeedKeys(feed)].map(async (key) => {
+			const saved = await load(key, null);
+			const local = sessionFeeds.get(key);
+			return local && (!saved || local.timestamp > saved.timestamp) ? local : saved;
+		}));
 		const oldTopic = feed.topic && !stored ? await load(FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`, null) : null;
 		const fetchedAt = (entry) => Number(entry?.dataFetchedAt ?? entry?.lastSuccessAt ?? entry?.timestamp) || 0;
 		const attemptedAt = (entry) => Number(entry?.lastAttemptAt ?? entry?.timestamp) || 0;
@@ -11849,8 +13462,13 @@ button {
 	}
 
 	function tagCachedFrontPageStories(stories, feed) {
-		if (!Array.isArray(stories) || feed.kind !== "front") return stories;
+		if (!Array.isArray(stories) || feed.kind !== "front" && feed.source !== "reddit") return stories;
 		return stories.map((story) => {
+			if (story.source === "reddit") {
+				const url = redditArticleURL(story.url);
+				if (url && url !== story.url) story = { ...story, url, key: normalizeURL(url) };
+			}
+			if (feed.kind !== "front") return story;
 			const { topic, interests, ...untagged } = story;
 			if (topic === feed.topic && !interests?.length) return story;
 			return feed.topic ? { ...untagged, topic: feed.topic } : untagged;
@@ -11875,7 +13493,7 @@ button {
 			const refreshSettings = scheduled ? await loadSettings() : settings;
 			const cached = previous ? { ...previous, stories: tagCachedFrontPageStories(previous.stories, feed), status: previous.status || "ok" } : null;
 			const now = Date.now();
-			const savedResult = () => ({ stories: Array.isArray(cached?.stories) ? cached.stories : [], status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
+			const savedResult = () => ({ history: frontPageHistory(cached, null, now), stories: Array.isArray(cached?.stories) ? cached.stories : [], status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
 			if (epoch !== frontPageCacheEpoch || !cachedOnly && frontPageLoads.get(key) !== request ||
 				waitForReddit && !sourceReadEnabled?.has(feed.source)) return { stories: [], status: "cancelled", attempted: false };
 			const batch = usesHelper ? redditReadBatch : null;
@@ -11906,6 +13524,7 @@ button {
 			const entry = {
 				timestamp: finished,
 				stories,
+				history: frontPageHistory(cached, updated ? stories : null, finished),
 				status: result.status,
 				lastAttemptAt: result.attempted ? now : cached?.lastAttemptAt ?? cached?.timestamp ?? 0,
 				lastSuccessAt: result.status === "ok" ? finished : successAt,
@@ -11930,14 +13549,22 @@ button {
 
 	function frontPageSnapshot(feeds, results) {
 		const lists = results.map((result) => result.stories);
-		const blended = blendStories(lists.filter((list) => list.length));
+		const history = results.map((result, index) =>
+			tagCachedFrontPageStories((result.history || []).map(row => row.story), feeds[index]));
+		const blended = blendStories(lists.filter(list => list.length))
+			.concat(blendStories(history.filter(list => list.length)));
 		const merged = mergeStoriesByURL(blended.flatMap((row) => row.story.frontPageThreads?.map((story) => ({
 			...row, story: { ...story, topic: row.story.topic },
 		})) || [row]));
+		const headlineTopics = new Set(feeds.filter((feed) => feed.kind === "front" && feed.topic)
+			.map((feed) => feed.source + ":" + feed.topic));
+		if (headlineTopics.size) for (const row of merged) {
+			if ([row.story, ...row.also].some((story) => headlineTopics.has(story.source + ":" + story.topic))) row.onHeadlines = true;
+		}
 		return {
 			rows: feeds.some((feed) => feed.topic) ? liftMergedRows(merged) : merged,
-			sources: [...new Set(feeds.filter((feed, index) => lists[index].length).map((feed) => feed.source))],
-			topics: [...new Set(feeds.filter((feed, index) => lists[index].length && feed.topic).map((feed) => feed.topic))],
+			sources: [...new Set(feeds.filter((feed, index) => lists[index].length || history[index].length).map((feed) => feed.source))],
+			topics: [...new Set(feeds.filter((feed, index) => feed.topic && (lists[index].length || history[index].length)).map((feed) => feed.topic))],
 			feedStates: frontPageFeedStates(feeds, results),
 			attempted: results.some((result) => result.attempted),
 			pending: results.some((result) => result.pending),
@@ -11972,7 +13599,7 @@ button {
 	}
 
 	function lastSyncedText(button) {
-		const view = button?.id === "browse-home-sync" ? sidebarUI?.browseHome?.view : appState?.view;
+		const view = appState?.view;
 		const at = frontPageLastSyncedAt(button?._feedStates || [], view || "all");
 		return at ? `Last synced ${timeAgo(at / 1000)}` : "";
 	}
@@ -11987,13 +13614,13 @@ button {
 	}
 
 	function activeFrontPageUI() {
-		if (!sidebarUI || !isSidebarVisible() || sidebarUI.frontPageTransitioning) return null;
-		if (appState) return appViewIsFrontPage(appState.view) && appState.ui.shadow.querySelector("#app-search-page")?.hidden !== false && appState.ui.shadow.querySelector("#app-list-body")?.getClientRects().length ? appState.ui : null;
-		return isBrowsing(sidebarUI) && browseTab === "front" && !sidebarUI.browseHome?.searchOpen ? sidebarUI : null;
+		if (!appState || !isSidebarVisible() || !appViewIsFrontPage(appState.view)) return null;
+		const { ui } = appState;
+		return ui.shadow.querySelector("#app-search-page")?.hidden !== false && ui.shadow.querySelector("#app-list-body")?.getClientRects().length ? ui : null;
 	}
 
 	function activeFrontPageView() {
-		return appState?.view || sidebarUI?.browseHome?.view;
+		return appState?.view;
 	}
 
 	async function frontPageRefreshTimes(feeds, settings) {
@@ -12008,7 +13635,8 @@ button {
 		return Promise.all(feeds.map(async (feed) => {
 			if (feed.source === "reddit" && !redditEligible) return Infinity;
 			const cached = await readFrontPageFeedCache(feed, legacyFrontPageFeed(combined, feed));
-			return Math.max(frontPageNextAttempt(cached, settings, now), feed.source === "reddit" ? cooldown?.until || 0 : 0);
+			const attempted = automaticFeedAttempts.get(frontPageFeedKey(feed));
+			return Math.max(frontPageNextAttempt(cached, settings, now), attempted ? attempted + sourceRefreshInterval(settings) : 0, feed.source === "reddit" ? cooldown?.until || 0 : 0);
 		}));
 	}
 
@@ -12061,10 +13689,11 @@ button {
 			const task = async (_releaseRead, redditReady) => {
 				if (document.visibilityState === "hidden" || activeFrontPageUI() !== ui || activeFrontPageView() !== view) return;
 				const options = { automatic: true, redditReady, dueFeedKeys };
-				return appState ? renderAppList(options) : renderBrowseView(ui, options);
+				return renderAppList(options);
 			};
 			const allowHelper = !usesRedditReadWindow() || due.some((feed) => feed.source === "reddit");
 			if (previousSync !== syncRunId) return startup;
+			for (const key of dueFeedKeys) automaticFeedAttempts.set(key, now);
 			await runSync(task, { automatic: true, feedOnly: true, dueFeedKeys, allowHelper, overlapReddit: true });
 			return true;
 		} finally {
@@ -12087,10 +13716,10 @@ button {
 	async function loadDefaultFrontPageList(feeds, settings) {
 		const [snapshot, hidden] = await Promise.all([loadFrontPages({ feeds, settings, cachedOnly: true }), loadHiddenStoryKeys()]);
 		const candidates = snapshot.rows.filter((row) => !isStoryHidden(row.story, hidden));
-		const rows = settings.hiddenTopics.length
-			? (await readerFrontPageTopics(candidates, readerArticleCoverage(frontPageRowStories(candidates), settings, hidden), settings.hiddenTopics)).rows
-			: candidates;
-		return { candidates, rows };
+		const grouped = appState?.topicsMode === true;
+		const coverage = grouped || settings.hiddenTopics.length ? readerArticleCoverage(frontPageRowStories(candidates), settings, hidden) : null;
+		const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings, grouped, true);
+		return { candidates, rows, groups };
 	}
 
 	async function loadFrontPageView(view, settings, options, paint) {
@@ -12137,7 +13766,9 @@ button {
 		const snapshot = frontPageSnapshot(feeds, results);
 
 		if (!options.cachedOnly && frontPageLoads.get(cacheKey) === request) {
-			await writeFrontPageCache(cacheKey, request, { timestamp: snapshot.attempted ? Date.now() : cached?.timestamp || 0, ...snapshot });
+			const listing = results.some(result => result.history?.length)
+				? frontPageSnapshot(feeds, results.map(({ history, ...current }) => current)) : snapshot;
+			await writeFrontPageCache(cacheKey, request, { timestamp: snapshot.attempted ? Date.now() : cached?.timestamp || 0, ...listing });
 			rememberRedditFeeds(feeds, results);
 		}
 
@@ -12959,6 +14590,9 @@ button {
 				: 1;
 
 		if (panel) {
+			if (panel.classList.contains("floating-panel") && window.visualViewport?.scale < 1 && isMobile()) {
+				sidebarZoom = 1 / window.visualViewport.scale;
+			}
 			const scale = sidebarZoom === 1 ? "" : String(sidebarZoom);
 			panel.style.setProperty("zoom", scale);
 			panel.style.setProperty("--viewport-zoom", scale && !viewportUnitsScaleWithZoom() ? "1" : scale);
@@ -13158,6 +14792,7 @@ button {
 			"--accent-rgb": null,
 			"--accent-ink": null,
 			"--header-bg": null,
+			"--rail-fg": null,
 			"--subtitle-stage": null,
 		};
 
@@ -13171,6 +14806,9 @@ button {
 			properties["--accent-ink"] = half.ink;
 			properties["--subtitle-stage"] = half.subtitleStage;
 			properties["--header-bg"] = dark ? half.headerBg : null;
+			if (element.hasAttribute("data-hnewhere-app")) {
+				properties["--rail-fg"] = dark ? readableInk(parseHexColor(half.headerBg)) : half.ink;
+			}
 		}
 
 		for (const [name, value] of Object.entries(properties)) {
@@ -13187,17 +14825,14 @@ button {
 		const panel = state?.ui.shadow.querySelector("#panel");
 
 		if (!panel) return;
-		let dark = detectDarkMode();
-
-		if (themePreference === "auto") {
-			const article = state.article;
-			const scroller = article?.mode === "reader" ? appReaderScroller() : null;
-			const backdrop = scroller ? getComputedStyle(scroller).backgroundColor : ["frame-agent", "frame"].includes(article?.mode) ? article.look?.bg : null;
-
-			dark = isDarkColor(backdrop) ?? dark;
-		}
+		const dark = state.ui.shadow.host.classList.contains(DARK_CLASS);
 		panel.classList.toggle(DARK_CLASS, dark);
 		applyThemeAccent(panel, dark);
+		const topic = state.ui.shadow.getElementById("app-topic-discussions");
+		if (topic) {
+			const scheme = state.ui.shadow.host.style.getPropertyValue("--reader-scheme");
+			applyThemeAccent(topic, scheme ? scheme === "dark" : dark);
+		}
 	}
 
 	const PAGE_CHROME_CSS = `
@@ -13216,8 +14851,11 @@ html[data-backchannel-installed] .chin {
 
 @media (min-width: 701px) {
 	html[data-backchannel-installed]:has([data-hnewhere-app]) .chin {
-		height:calc(30px + env(safe-area-inset-bottom, 0px));
-		transition:none;
+		display:none;
+	}
+
+	html[data-backchannel-installed]:has([data-hnewhere-app]) .bezel {
+		padding-bottom:calc(6px + env(safe-area-inset-bottom, 0px));
 	}
 
 	html[data-backchannel-installed]:has([data-hnewhere-app]) .chin-bar {
@@ -14098,28 +15736,6 @@ html[data-backchannel-installed] .chin {
 		return { kind: "reader-article", url: url.href, title: pageDocumentTitle().slice(0, 512) };
 	}
 
-	function openSidebarArticleInReader({ note = null } = {}) {
-		const article = sidebarArticlePayload();
-		if (!article) return;
-		let popup;
-		try {
-			popup = window.open("about:blank", "_blank");
-			if (popup) popup.opener = null;
-		} catch {}
-		const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), (part) => part.toString(16).padStart(8, "0")).join("");
-		stageBridgePayload(nonce, { ...article, note })
-			.then(() => {
-				const destination = `${START_PAGE_ORIGIN}/#reader-article=${nonce}`;
-				if (popup && !popup.closed) popup.location.replace(destination);
-				else location.assign(destination);
-			})
-			.catch((error) => {
-				popup?.close();
-				showToast("Couldn’t open the article in Reader.");
-				console.error(error);
-			});
-	}
-
 	async function resumeSidebarArticleInReader() {
 		const nonce = /^#reader-article=([a-f0-9]{32})$/.exec(location.hash)?.[1];
 		if (!nonce) return;
@@ -14151,21 +15767,22 @@ html[data-backchannel-installed] .chin {
 
 			const now = Date.now();
 			const kept = [];
-
-			for (const entry of index) {
-				if (!entry?.nonce) {
-					continue;
+			const stale = [];
+			for (const entry of bridgeEntries(index)) {
+				if (now - entry.ts <= BRIDGE_PAYLOAD_TTL) kept.push(entry);
+				else {
+					const result = BRIDGE_RESULT_PREFIX + entry.nonce;
+					stale.push(BRIDGE_PAYLOAD_PREFIX + entry.nonce, result, result + ":closed");
+					if (/^[a-f0-9]{32}$/.test(entry.nonce)) {
+						for (let i = 1; i <= 50; i++) stale.push(result + ":" + i);
+					}
 				}
-
-				if (Number.isFinite(entry.ts) && now - entry.ts > BRIDGE_PAYLOAD_TTL) {
-					await forget(BRIDGE_PAYLOAD_PREFIX + entry.nonce);
-					await forget(BRIDGE_RESULT_PREFIX + entry.nonce);
-					await forget(BRIDGE_RESULT_PREFIX + entry.nonce + ":closed");
-					if (/^[a-f0-9]{32}$/.test(entry.nonce)) await forgetMany(Array.from({ length: 50 }, (_, index) => BRIDGE_RESULT_PREFIX + entry.nonce + ":" + (index + 1)));
-					continue;
-				}
-
-				kept.push(entry);
+			}
+			if (stale.length) {
+				const listed = await listKeys();
+				const existing = listed && new Set(listed);
+				const keys = existing ? stale.filter((key) => existing.has(key)) : stale;
+				for (let i = 0; i < keys.length; i += 256) await lease.commit(() => forgetMany(keys.slice(i, i + 256)));
 			}
 
 			if (kept.length !== index.length) {
@@ -14193,6 +15810,8 @@ html[data-backchannel-installed] .chin {
 				}
 			} else if (value === null) {
 				stale.push(key);
+			} else if (key.startsWith("HNewhere:storage_lock:")) {
+				if (Number.isFinite(value?.expires) && now - value.expires > 60000) stale.push(key);
 			} else if (key.startsWith("HNewhere:article_identity:") || key === "HNewhere:identity_epoch") {
 				stale.push(key);
 			} else if (key.startsWith("HNewhere:comment_draft:")) {
@@ -14205,7 +15824,7 @@ html[data-backchannel-installed] .chin {
 				if (Number.isFinite(value?.ts) && now - value.ts > BRIDGE_PAYLOAD_TTL) stale.push(key);
 			} else if (key.startsWith(SHARED_THREAD_PREFIX) || key.startsWith(SHARED_REDDIT_PAGE_PREFIX)) {
 				if (!Number.isFinite(value?.at) || now - value.at >= THREAD_TTL) stale.push(key);
-			} else if (key.startsWith(FRONT_PAGE_CACHE_KEY) || key.startsWith(FRONT_PAGE_FEED_KEY)) {
+			} else if (key.startsWith("HNewhere:reader_tab:") || key.startsWith(FRONT_PAGE_CACHE_KEY) || key.startsWith(FRONT_PAGE_FEED_KEY)) {
 				if (Number.isFinite(value?.timestamp) && now - value.timestamp > SWEEP_CACHE_MAX_AGE) {
 					stale.push(key);
 				}
@@ -14273,11 +15892,13 @@ html[data-backchannel-installed] .chin {
 			const readFirst = [
 				BRIDGE_PAYLOAD_PREFIX,
 				BRIDGE_RESULT_PREFIX,
+				"HNewhere:storage_lock:",
 				"HNewhere:comment_draft:",
 				FRONT_PAGE_CACHE_KEY,
 				FRONT_PAGE_FEED_KEY,
 				SHARED_THREAD_PREFIX,
 				SHARED_REDDIT_PAGE_PREFIX,
+				"HNewhere:reader_tab:",
 				STORAGE.pendingFocus,
 				STORAGE.readOut,
 				STORAGE.last,
@@ -14307,10 +15928,9 @@ html[data-backchannel-installed] .chin {
 			}
 		}
 
-		const seen = pruneSeenTimes(await load(STORAGE.seen, {}), Math.floor(now / 1000));
-
-		if (seen) {
-			await save(STORAGE.seen, seen);
+		const nowSeconds = Math.floor(now / 1000);
+		if (pruneSeenTimes(await load(STORAGE.seen, {}), nowSeconds)) {
+			await mutateSeenTimes((seen) => ({ next: pruneSeenTimes(seen, nowSeconds) }));
 		}
 
 		const states = pruneSiteMap(await load(STORAGE.state, {}), (value) => value === "open");
@@ -14329,8 +15949,8 @@ html[data-backchannel-installed] .chin {
 	function keptByClearCache(key) {
 		return [
 			STORAGE.settings, STORAGE.shortcuts, LOOKS_KEY, STORAGE.blocked, STORAGE.width, STORAGE.widths, STORAGE.zoomBySite,
-			STORAGE.position, STORAGE.appListWidth, STORAGE.appSplit, STORAGE.appTopicSplit, STORAGE.appPanes, STORAGE.appRailOrder,
-			STORAGE.appZoom, STORAGE.readerPage, STORAGE.readerFont, STORAGE.readOut, STORAGE.updateCheck, APP_TOPICS_MODE_KEY,
+			STORAGE.position, STORAGE.appListWidth, STORAGE.appSplit, STORAGE.appTopicSplit, STORAGE.appPanes, STORAGE.appSidebarExpanded, STORAGE.appRailOrder,
+			STORAGE.appZoom, STORAGE.readerPage, STORAGE.readerFont, STORAGE.readOut, STORAGE.updateCheck, APP_TOPICS_MODE_KEY, APP_UNREAD_FILTERS_KEY,
 			REDDIT_READ_NOTICE_KEY,
 			STORAGE.queue, STORAGE.saved, STORAGE.collected, COLLECTED_LEGACY_KEY, STORAGE.hiddenStories, STORAGE.votes,
 			NOTES_INDEX_KEY, STORAGE.recentSearches, RECENT_SEARCH_SERIAL,
@@ -14355,13 +15975,20 @@ html[data-backchannel-installed] .chin {
 		itemLoads.clear();
 		itemCache.clear();
 		for (const job of sourceReadJobs.values()) job.cancel();
-		frontPageCacheEpoch++;
-		frontPageLoads.clear();
-		frontPageJobs.clear();
+		resetFrontPageLoads();
 		sharedTopicCache = null;
 		topicPlacementCache = null;
 		commentGradesCache = null;
 		wikiTopicPhotos = undefined;
+		appTopicSourcePreviews.clear();
+		articleLanguagePredictions.clear();
+		lookWrites = lookWrites.catch(() => {}).then(async () => {
+			const looks = await loadLooks();
+			if (!Object.values(looks).some(look => look.articleLanguage)) return;
+			for (const look of Object.values(looks)) delete look.articleLanguage;
+			await save(LOOKS_KEY, looks);
+		});
+		await lookWrites;
 		await Promise.allSettled([...frontPageWrites.values(), ...sourceCacheWrites.values()]);
 		const listed = await listKeys();
 		const keys = listed
@@ -15328,6 +16955,14 @@ html[data-backchannel-installed] .chin {
 	opacity:.75;
 }
 
+.toast .toast-action.toast-dismiss {
+	margin-left:8px;
+	min-width:24px;
+	min-height:24px;
+	font-size:18px;
+	text-decoration:none;
+}
+
 .toast .toast-action {
 	padding:0;
 	border:0;
@@ -15399,7 +17034,7 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
-	function showToast(message, { persist = false, action = null, page = false, kind = "user", loading = false, duration = TOAST_DISMISS_MS, owner = null } = {}) {
+	function showToast(message, { announce = false, sync = false, persist = false, action = null, onDismiss = null, page = false, kind = "user", loading = false, duration = TOAST_DISMISS_MS, owner = null } = {}) {
 		if (sidebarUI?.shadow) {
 			removePageToast();
 		}
@@ -15409,11 +17044,38 @@ html[data-backchannel-installed] .chin {
 		if (!toast) {
 			return;
 		}
+		if (appState && message) {
+			const shadow = appState.ui.shadow;
+			const button = shadow.getElementById("app-list-sync");
+			if (sync && button) {
+				const issue = sync === "partial";
+				toastOwners.set(button, owner);
+				button.toggleAttribute("data-issue", issue);
+				button.dataset.tip = issue ? "Some sources couldn’t refresh. Click to try again." : "Sync";
+				button.setAttribute("aria-description", message);
+			}
+			if (sync || announce) {
+				if (toast.classList.contains("is-showing")) return;
+				toast.dataset.kind = kind;
+				toast.setAttribute("data-announcement", "");
+				clearTimeout(toastTimer);
+				toastOwners.set(toast, owner);
+				toast.textContent = message;
+				return;
+			}
+			toast.removeAttribute("data-announcement");
+			const list = shadow.getElementById("app-list");
+			const viewport = toast.parentElement;
+			if (list?.getClientRects().length && (!appIsPhone() || shadow.getElementById("app").dataset.stage === "list")) {
+				shadow.getElementById("app-list-body").before(viewport);
+			} else shadow.getElementById("app").append(viewport);
+		}
 		toastOwners.set(toast, owner);
 
 		clearTimeout(toastTimer);
 
 		if (!message) {
+			toast.removeAttribute("data-announcement");
 			toast.classList.remove("is-showing", "has-action");
 			releasePageToast(toast);
 			return;
@@ -15426,7 +17088,7 @@ html[data-backchannel-installed] .chin {
 			toast.getBoundingClientRect();
 			toast.style.removeProperty("transition");
 		}
-		const from = toast.classList.contains("is-showing") && toast.dataset.kind === kind && !prefersReducedMotion() ? toast.getBoundingClientRect() : null;
+		const from = !appState && toast.classList.contains("is-showing") && toast.dataset.kind === kind && !prefersReducedMotion() ? toast.getBoundingClientRect() : null;
 
 		clearTimeout(toastSizeTimer);
 		toast.style.width = "";
@@ -15462,6 +17124,18 @@ html[data-backchannel-installed] .chin {
 			toast.appendChild(trailer);
 		}
 
+		if (onDismiss) {
+			const close = document.createElement("button");
+			close.type = "button";
+			close.className = "toast-action toast-dismiss";
+			close.setAttribute("aria-label", "Dismiss");
+			close.textContent = "×";
+			close.onclick = () => {
+				showToast("");
+				onDismiss();
+			};
+			toast.append(close);
+		}
 		toast.classList.add("is-showing");
 
 		if (from) {
@@ -16161,6 +17835,8 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
+	const readerVoteOptions = new WeakMap();
+
 	function renderVoteControls(container, storyID, itemId, voteInfo) {
 		if (!container) {
 			return;
@@ -16169,6 +17845,7 @@ html[data-backchannel-installed] .chin {
 		const sourceID = container.dataset.hnVoteSource;
 
 		warmAuthVerdict(sourceID);
+		readerVoteOptions.delete(container);
 		container.replaceChildren();
 
 		const descriptors = voteDescriptorsFor(sourceID, voteInfo);
@@ -16179,6 +17856,15 @@ html[data-backchannel-installed] .chin {
 		}
 
 		container.classList.remove("hidden");
+
+		if (container.classList.contains("reader-comment-vote")) {
+			readerVoteOptions.set(container, descriptors.map(option => ({
+				label: option.title,
+				symbol: option.active ? "undo" : option.variant === "down" ? "downvote" : "upvote",
+				run: () => submitVote(sourceID, storyID, itemId, option, container),
+			})));
+			return;
+		}
 
 		container.classList.add("vote-controls-arriving");
 		requestAnimationFrame(() => {
@@ -16225,7 +17911,7 @@ html[data-backchannel-installed] .chin {
 		const selector = `[data-hn-vote-story-id="${String(storyID)}"]`;
 		const containers = [
 			...(sidebarUI?.body?.querySelectorAll(selector) || []),
-			...(appState?.ui.shadow.querySelectorAll(`#app-mobile-votes ${selector}, .app-topic-thread-detail ${selector}`) || []),
+			...(appState?.ui.shadow.querySelectorAll(`#app-mobile-votes ${selector}, .app-topic-discussions ${selector}`) || []),
 		];
 
 		if (!containers.length) {
@@ -16458,35 +18144,19 @@ html[data-backchannel-installed] .chin {
 
 	function setBrowseMode(ui, on, options = {}) {
 		const panel = ui?.shadow?.querySelector("#panel");
-		const toggle = ui?.shadow?.querySelector("#browse-toggle");
+		const toggle = ui?.shadow?.querySelector("#sidebar-library");
 		const comments = ui?.shadow?.querySelector("#comments");
 
 		if (!panel || !toggle) {
 			return;
 		}
 
-		if (on && !frontPageAvailable && !queueHasItems && !notedHasItems) {
-			return;
-		}
-		ui.frontPageTransitioning = true;
-		scheduleFrontPageRefresh();
-
 		if (on && comments) {
 			discussionScrollTop = comments.scrollTop;
 		}
 
 		if (on) {
-			browseTab =
-				options.tab ||
-				(ui.browseHome && frontPageAvailable
-					? "front"
-					: queueHasItems
-					? "queue"
-					: frontPageAvailable
-						? "front"
-						: notedHasItems
-							? "collection"
-							: "queue");
+			browseTab = options.tab || (queueHasItems ? "queue" : "collection");
 		}
 
 		const swap = () => {
@@ -16494,25 +18164,22 @@ html[data-backchannel-installed] .chin {
 			if (on) closeSourceMenu(ui.shadow);
 			else closeSidebarSavedList(ui);
 			panel.classList.toggle("browsing", on);
-			ui.frontPageTransitioning = false;
-			scheduleFrontPageRefresh();
+			const close = ui.shadow.getElementById("minimize");
+			if (close) {
+				if (on) panel.querySelector("header .header-actions").append(close);
+				else ui.shadow.getElementById("sidebar-discussion-tools").prepend(close);
+			}
+			updateSidebarAppLink(ui);
 			if (ui.browseHome) {
 				if (!on) setBrowseSearchOpen(ui, false, { restoreFocus: false, restoreScroll: false });
 				paintBrowseHome(ui);
 			}
 			refreshSidebarSubtitle(ui);
 
-			const picking = Boolean(ui.body?.querySelector(".source-picker"));
-			const stranded = on && !sidebarHasDiscussion && !picking && !currentSidebarTopic();
-
-			toggle.disabled = panel.classList.contains("queue-only") || stranded;
-			toggle.title = stranded
-				? "No discussion found for this page"
-				: on
-					? picking
-						? "Back to choosing sources"
-						: "Back to this page's discussion"
-					: browseLabel();
+			toggle.hidden = panel.classList.contains("queue-only") || Boolean(ui.libraryOnly);
+			toggle.setAttribute("aria-pressed", String(on));
+			toggle.title = on ? "Back to this page" : "Queue and Collection";
+			toggle.setAttribute("aria-label", toggle.title);
 
 			if (!on) {
 				setWordmarkLocation(ui, sidebarHasDiscussion || currentSidebarTopic() ? "Discussion" : "", { elsewhere: Boolean(currentSidebarTopic() && !sidebarTopicView.alert) });
@@ -16537,58 +18204,6 @@ html[data-backchannel-installed] .chin {
 		}
 
 		crossFadeCommentsView(comments, swap);
-	}
-
-	const BROWSE_TAB_ORDER = ["front", "queue", "collection"];
-
-	function slideBrowseList(ui, direction, render) {
-		const list = ui?.shadow?.querySelector("#browse-list");
-		const note = ui?.shadow?.querySelector("#browse-blend-note");
-
-		if (!list || prefersReducedMotion()) {
-			render().catch(console.error);
-			return;
-		}
-
-		if (list._hnewhereSlideTimer) {
-			clearTimeout(list._hnewhereSlideTimer);
-		}
-
-		const out = direction > 0 ? "slide-out-left" : "slide-out-right";
-		const enter = direction > 0 ? "slide-in-right" : "slide-in-left";
-
-		for (const element of [list, note]) {
-			element?.classList.remove(
-				"slide-in-left",
-				"slide-in-right",
-				"slide-out-left",
-				"slide-out-right",
-			);
-			element?.classList.add(out);
-		}
-
-		list._hnewhereSlideTimer = window.setTimeout(async () => {
-			try {
-				await render();
-			} catch (error) {
-				console.error(error);
-			}
-
-			for (const element of [list, note]) {
-				element?.classList.remove(out);
-				element?.classList.add(enter);
-			}
-
-			requestAnimationFrame(() => {
-				requestAnimationFrame(() => {
-					for (const element of [list, note]) {
-						element?.classList.remove(enter);
-					}
-				});
-			});
-
-			list._hnewhereSlideTimer = null;
-		}, VIEW_SWAP_FADE_MS);
 	}
 
 	function crossFadeCommentsView(comments, swap) {
@@ -16648,6 +18263,105 @@ html[data-backchannel-installed] .chin {
 		return escapeHTML(parser.content.firstElementChild.title);
 	}
 
+	const TIMELINE_PUBLICATIONS = new Map(Object.entries({
+		"reddit.com": "Reddit", "x.com": "X", "twitter.com": "X", "bsky.app": "Bluesky", "lobste.rs": "Lobsters",
+		"youtube.com": "YouTube", "youtu.be": "YouTube",
+		"apnews.com": "Associated Press", "arstechnica.com": "Ars Technica", "bbc.com": "BBC", "bbc.co.uk": "BBC",
+		"bloomberg.com": "Bloomberg", "cnn.com": "CNN", "economist.com": "The Economist", "ft.com": "Financial Times",
+		"github.com": "GitHub", "news.ycombinator.com": "Hacker News", "npr.org": "NPR", "nytimes.com": "The New York Times",
+		"reuters.com": "Reuters", "theatlantic.com": "The Atlantic", "theguardian.com": "The Guardian", "theverge.com": "The Verge",
+		"washingtonpost.com": "The Washington Post", "wired.com": "WIRED", "wsj.com": "The Wall Street Journal",
+	}));
+
+	function timelinePublisher(url, names) {
+		const host = hostLabel(url);
+		for (const name of names) {
+			const clean = appTopicArticleText(name, 150);
+			if (clean && !clean.includes("/") && !/^[\w.-]+\.[a-z]{2,}(:\d+)?$/i.test(clean)) return clean;
+		}
+		for (const [domain, name] of TIMELINE_PUBLICATIONS) {
+			if (host === domain || host.endsWith("." + domain)) return name;
+		}
+		const parts = host.split(".");
+		if (parts.length > 1 && parts.pop().length === 2 && parts.length > 1 && /^(co|com|org|net|gov|ac)$/.test(parts.at(-1))) parts.pop();
+		if (parts.length > 1 && /^(substack|github|wordpress|blogspot)$/.test(parts.at(-1))) parts.pop();
+		return (parts.at(-1) || "article").replace(/-/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+	}
+
+	function timelineInitials(name) {
+		return name.replace(/^the\s+/i, "").split(/\s+/).slice(0, 2).map((word) => [...word][0]).join("").toUpperCase();
+	}
+
+	const timelineCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
+	function timelineLinkStats(url, total, sources) {
+		const label = pluralize(total, "comment") + (sources > 1 ? ` across ${sources} sources` : "");
+		const stat = `${APP_ICON(APP_CONTROL_PATHS.discussion)}<span>${timelineCount.format(total)}</span>`;
+		return url && total > 0
+			? `<a class="app-topic-stat browse-comments-total" href="${escapeHTML(url)}" title="Open discussion" aria-label="${label}">${stat}</a>`
+			: `<span class="app-topic-stat" aria-label="${label}">${stat}</span>`;
+	}
+
+	const timelineSegmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "sentence" }) : null;
+
+	function timelineDescription(passages, title) {
+		const key = (text) => topicFilterKey(text).replace(/[\p{P}\s]+$/gu, "");
+		const seen = new Set([key(title || "")]);
+		const sentences = [];
+		for (const passage of passages) {
+			const text = appTopicArticleText(passage, 4000);
+			if (!text || /^(?:https?:\/\/|\d+ links?$|subscribe\b|sign (?:in|up)\b|access denied\b)/i.test(text)) continue;
+			const parts = timelineSegmenter ? Array.from(timelineSegmenter.segment(text), (part) => part.segment) : text.match(/[^.!?。！？]+[.!?。！？]*[”’"']*/gu) || [];
+			for (const part of parts) {
+				const sentence = part.trim();
+				const normalized = key(sentence);
+				if (!normalized || seen.has(normalized)) continue;
+				seen.add(normalized);
+				sentences.push(sentence);
+				if (sentences.length === 2) break;
+			}
+			if (sentences.length === 2) break;
+		}
+		return sentences.join(sentences.length && /[\p{L}\p{N}]$/u.test(sentences[0]) ? ". " : " ");
+	}
+
+	function timelineVideo(value) {
+		const url = canonicalSharedTopicURL(value);
+		if (!url) return null;
+		const [route, path] = url.pathname.split("/").slice(1);
+		let id;
+		if (/^(?:www\.)?youtu\.be$/.test(url.hostname)) id = route;
+		else if (/(?:^|\.)youtube(?:-nocookie)?\.com$/.test(url.hostname)) {
+			if (route === "watch") id = url.searchParams.get("v");
+			else if (["shorts", "embed", "live", "v"].includes(route)) id = path;
+		}
+		return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? { id, image: `https://i.ytimg.com/vi/${id}/hqdefault.jpg` } : null;
+	}
+
+	function videoHeadline(title) {
+		const text = String(title || "").trim();
+		return /^(?:https?:\/\/|[\s\-–—|:•]*(?:(?:www|m|music)\.)?(?:youtube(?:\.com)?|youtu\.be)?[\s\-–—|:•]*$)/i.test(text) ? "" : text;
+	}
+
+	function timelineHeadline(story, related = []) {
+		const video = timelineVideo(story.url);
+		if (!video || videoHeadline(story.title)) return story.title;
+		return related.map((entry) => videoHeadline(entry.title)).find(Boolean) ||
+			appTopicSourcePreviews.get(appTopicSourceURL(story.url))?.title || `YouTube video · ${video.id}`;
+	}
+
+	function timelineLinkPreview(story, related = [], look) {
+		const linked = [story, ...related];
+		const url = appTopicSourceURL(story.url);
+		const preview = appTopicSourcePreviews.get(url);
+		const indexed = sharedTopicCache?.index?.publishers?.get(sharedTopicURLKey(story.url));
+		const publisher = timelinePublisher(story.url, [look?.site, preview?.site, indexed, ...linked.map((entry) => entry.publisher)]);
+		const description = timelineDescription([look?.description, preview?.description, ...linked.map((entry) => entry.description)], story.title);
+		const image = preview?.photo?.url || (url && timelineVideo(url)?.image) ||
+			linked.map((entry) => appTopicPhotoURL(entry.image)).find(Boolean);
+		return { publisher, description, image };
+	}
+
 	function renderBrowseRow(story, container, rank, options = {}) {
 		const isWriting = story.kind === "comment" || story.kind === "noted";
 		const readerRow = Boolean(appState) || options.readerRow === true;
@@ -16660,7 +18374,9 @@ html[data-backchannel-installed] .chin {
 		const counted = totalComments > 0 && discussions.some((each) => Number.isFinite(each.descendants));
 		const sourceCount = new Set(discussions.map((each) => each.source || "hn")).size;
 		const commentTotal = `<a class="browse-comments-total" href="${escapeHTML(story.url)}" title="Open discussion">${totalComments}<span class="browse-comments-floor" aria-hidden="true">+</span> ${totalComments === 1 ? "comment" : "comments"}${readerRow && sourceCount > 1 ? ` across ${sourceCount} sources` : ""}</a>`;
-		const metadata = [story.site ? escapeHTML(story.site) : "", readerRow && story.time ? age : "", readerRow && counted ? commentTotal : ""].filter(Boolean).join(", ");
+		const timeline = readerRow && !isWriting;
+		const { publisher: publication, description, image } = timeline ? timelineLinkPreview(story, options.also, options.look) : {};
+		const metadata = !timeline && story.site ? escapeHTML(story.site) : "";
 
 		const rowQueueLink = () => `|
 	<button class="browse-queue-link" type="button">queue</button>`;
@@ -16724,6 +18440,7 @@ html[data-backchannel-installed] .chin {
 			(!rank && !unreadMark ? " browse-row-loose" : "") +
 			(unreadMark && options.unreadDot ? " is-unread" : "");
 		row.dataset.storyId = String(story.id);
+		if (timeline) row.classList.add("timeline-link");
 		row.innerHTML = `
 	<div class="browse-rank${unreadMark ? " app-unread-mark" : ""}"${
 		unreadMark ? ` title="${options.unreadDot ? "Unread" : ""}"` : ""
@@ -16736,12 +18453,15 @@ html[data-backchannel-installed] .chin {
 				? `${rank}.`
 				: ""
 	}</div>
-	${readerRow && !isWriting ? appRowThumbHTML(story, { look: options.look }) : ""}
+	${timeline ? `<div class="timeline-art">${appRowThumbHTML(story, { look: options.look, image, publication })}
+		${timelineLinkStats(story.url, totalComments, sourceCount)}</div>` : ""}
 	<div class="browse-main">
+	${publication ? `<div class="timeline-heading"><span class="timeline-publisher">${escapeHTML(publication)}</span>${story.time ? age : ""}</div>` : ""}
 	<div class="story-title">
-	<a class="browse-title-link${isWriting ? " browse-quote" : ""}" href="${escapeHTML(story.url)}">${isWriting ? escapeHTML(story.title) : linkTitleHTML(story.title)}</a>
+	<a class="browse-title-link${isWriting ? " browse-quote" : ""}" href="${escapeHTML(story.url)}">${isWriting ? escapeHTML(story.title) : linkTitleHTML(timeline ? timelineHeadline(story, options.also) : story.title)}</a>
 	${metadata && !isWriting ? `<span class="browse-site">(${metadata})</span>` : ""}
 	</div>
+	${description ? `<div class="timeline-description">${escapeHTML(description)}</div>` : ""}
 	<div class="story-meta">
 	${meta}
 	</div>
@@ -16749,6 +18469,7 @@ html[data-backchannel-installed] .chin {
 	${options.readerRow && !appState && !isWriting ? `<button class="browse-more app-head-icon" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false">${MORE_ICON}</button>` : ""}
 	`;
 		registerSidebarSaveControls(row);
+		if (timeline && options.publicPreview) hydrateTimelineLink(row, story, options.also);
 
 		const more = row.querySelector(".browse-more");
 
@@ -16862,46 +18583,6 @@ html[data-backchannel-installed] .chin {
 
 	let queueHasItems = false;
 	let notedHasItems = false;
-	let frontPageAvailable = true;
-
-	function browseLabel() {
-		if (frontPageAvailable) return queueHasItems ? "Front\u00a0Pages and your queue" : "Front\u00a0Pages";
-		return queueHasItems ? "Your queue" : "Collection";
-	}
-
-	async function refreshBrowseAffordances(root) {
-		const frontTab = root?.querySelector?.("#browse-tab-all, #browse-tab-front");
-		const wordmark = root?.querySelector?.("#browse-toggle");
-
-		if (!frontTab && !wordmark) {
-			return;
-		}
-
-		const settings = await loadSettings();
-		frontPageAvailable = frontPageFeedsForView(settings).length > 0 || followedFrontPageInterests(settings).length > 0;
-
-		if (frontTab) {
-			frontTab.hidden = !frontPageAvailable;
-		}
-
-		if (wordmark) {
-			wordmark.hidden = !frontPageAvailable && !queueHasItems && !notedHasItems;
-
-			if (!isBrowsing({ shadow: root })) {
-				wordmark.title = browseLabel();
-			}
-		}
-
-		if (!frontPageAvailable && browseTab === "front" && sidebarUI) {
-			if (queueHasItems) {
-				renderBrowseView(sidebarUI, { tab: "queue" }).catch(console.error);
-			} else if (notedHasItems) {
-				renderBrowseView(sidebarUI, { tab: "collection" }).catch(console.error);
-			} else {
-				setBrowseMode(sidebarUI, false);
-			}
-		}
-	}
 
 	const PENDING_FOCUS_TTL = 60000;
 
@@ -17178,7 +18859,7 @@ html[data-backchannel-installed] .chin {
 		if (id === "copy") {
 			try {
 				await copyText(doc.url);
-				showToast("Link copied");
+				showToast("Link copied", { announce: true });
 			} catch {
 				showToast("Couldn't copy the link");
 			}
@@ -17655,7 +19336,7 @@ html[data-backchannel-installed] .chin {
 				const response = await requestPage(doc.url);
 
 				if (response.ok && response.text) {
-					await rememberLookIfMissing(doc.url, lookFromHTML(pageHead(response.text), response.finalUrl || doc.url));
+					await rememberLookIfMissing(doc.url, lookFromHTML(pageHead(response.text), response.finalUrl || doc.url, parseResponseHeaders(response.headers).get("content-language"), doc.url));
 				}
 			}),
 		);
@@ -18270,7 +19951,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 	function readerUsableTopicTitle(value) {
 		if (typeof value !== "string") return false;
 		const title = value.trim().split(/\s+[|–—]\s+/)[0].replace(/[.!…]+$/, "");
-		return Boolean(title) && !/^(?:https?:\/\/|www\.)|^(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(title) &&
+		return Boolean(videoHeadline(title)) && !/^(?:https?:\/\/|www\.)|^(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(title) &&
 			!/^(?:(?:error\s+)?(?:401|403|404|429|503)[\s:-]*)?(?:access (?:denied|forbidden|to this (?:page|site) has been denied)|forbidden|not found|page not found|service unavailable|just a moment|sign in|log in|subscribe|home(?:page)?|untitled|save what matters)$/i.test(title);
 	}
 
@@ -18644,11 +20325,9 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 		const coverage = await loadReaderArticleCoverage([
 			...frontPageRowStories([...rows]), ...queued, ...state.collectionCoverageStories,
 		], settings);
-		let related = relatedReaderArticles(coverage, opened.url, settings.hiddenTopics.length ? Infinity : 3);
-		if (related.length && settings.hiddenTopics.length) {
-			const groups = await readerFrontPageTopicGroups(related, coverage, { cachedOnly: true });
-			related = filterReaderTopicRows(related, settings.hiddenTopics, groups, coverage).slice(0, 3);
-		}
+		const candidates = relatedReaderArticles(coverage, opened.url, Infinity);
+		const filtered = await readerFrontPageTopics(candidates, coverage, settings, false, true);
+		const related = filtered.rows.slice(0, 3);
 		if (state.open !== opened || !related.length) return;
 
 		for (const entry of related) {
@@ -18656,7 +20335,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 			const item = document.createElement("li");
 			const source = getSource(story.source)?.label || sourceShortLabel(story);
 			item.innerHTML = `
-<a class="reader-related-title" href="${escapeHTML(story.url)}">${escapeHTML(story.title)}</a>
+<a class="reader-related-title" href="${escapeHTML(story.url)}">${escapeHTML(timelineHeadline(story))}</a>
 <div>${escapeHTML(hostLabel(story.url))} · <a class="reader-related-discussion" href="${escapeHTML(story.url)}">Discussion on ${escapeHTML(source)}</a></div>`;
 			item.querySelector(".reader-related-title").onclick = (event) => openStoryFromRow(story, event, { row: entry });
 			item.querySelector(".reader-related-discussion").onclick = (event) => openStoryFromRow(story, event, { row: entry, openPanel: true });
@@ -18682,19 +20361,32 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 		row.className = "story browse-row reader-collection-row";
 		row.classList.toggle("is-fresh", doc.fresh);
 		row.dataset.documentKey = doc.key;
-		const title = linkTitleHTML(doc.title);
+		const title = linkTitleHTML(timelineHeadline(doc, doc.discussions || []));
+		const { publisher, description, image } = privateList
+			? { publisher: timelinePublisher(doc.url, [doc.publisher]) } : timelineLinkPreview(doc, doc.discussions, doc.look);
+		const threads = (doc.discussions?.length ? doc.discussions : [doc]).filter(storyHasCommentCount);
+		const comments = threads.reduce((total, thread) => total + (thread.descendants || 0), 0);
+		row.classList.toggle("timeline-link", !privateList);
 		const tagLabels = TOPICS.filter(({ id }) => tags.has(id)).map(({ label }) => `<span>${escapeHTML(label)}</span>`).join(", ");
 		row.innerHTML = `
-${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"></span>' : appRowThumbHTML(doc, { look: doc.look, fallbackFavicon: false })}
+<div class="timeline-art">${privateList ? `<span class="browse-thumb-wrap is-generic" aria-hidden="true" data-initials="${escapeHTML(timelineInitials(publisher))}"></span>` : appRowThumbHTML(doc, { look: doc.look, image, publication: publisher, fallbackFavicon: false })}
+${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new Set(threads.map((thread) => thread.source)).size) : ""}</div>
 <div class="browse-main">
+	${publisher ? `<div class="timeline-publisher">${escapeHTML(publisher)}</div>` : ""}
 	<div class="story-title">${doc.url ? `<a class="browse-title-link" href="${escapeHTML(doc.url)}">${title}</a>` : title}</div>
-	<div class="browse-site reader-collection-meta">${escapeHTML(doc.site)}${doc.fresh ? `<span class="reader-collection-new">${doc.site ? " · " : ""}${doc.found ? escapeHTML(pluralize(doc.found, "new comment")) : "New discussion"}</span>` : ""}${tagLabels ? `${doc.site || doc.fresh ? " · " : ""}${tagLabels}` : ""}</div>
+	${description ? `<div class="timeline-description">${escapeHTML(description)}</div>` : ""}
+	<div class="browse-site reader-collection-meta">${doc.fresh ? `<span class="reader-collection-new">${doc.found ? escapeHTML(pluralize(doc.found, "new comment")) : "New discussion"}</span>` : ""}${tagLabels ? `${doc.fresh ? " · " : ""}${tagLabels}` : ""}</div>
 </div>`;
 		if (privateList) return row;
 
+		const total = row.querySelector(".browse-comments-total");
+		if (total) total.onclick = (event) => {
+			event.stopPropagation();
+			openStoryFromRow(documentStory(doc), event, { openPanel: true });
+		};
 		const link = row.querySelector(".browse-title-link");
 		if (link) link.onclick = (event) => openStoryFromRow(documentStory(doc), event);
-		mountAppRowMenu(row, (button) => appLinkRowMenuItems(row, button, doc), { label: "Actions for this page" });
+		mountAppRowMenu(row, (button) => appLinkRowMenuItems(row, button, doc));
 		return row;
 	}
 
@@ -18706,9 +20398,15 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function readerCollectionMatches(documents, tagsByPage, collectionFilter, collectionTagFilter) {
-		return documents.filter((doc) =>
-			(!collectionTagFilter || tagsByPage.get(doc.key).has(collectionTagFilter)) &&
-			(collectionFilter === "all" || (collectionFilter === "notes" ? doc.notes.length || doc.quotes.length : doc.fresh)));
+		return documents.filter((doc) => {
+			if (collectionTagFilter && !tagsByPage.get(doc.key).has(collectionTagFilter)) return false;
+			switch (collectionFilter) {
+				case "favorites": return doc.discussions.length > 0;
+				case "notes": return doc.notes.length > 0 || doc.quotes.length > 0;
+				case "discussion": return doc.fresh;
+				default: return true;
+			}
+		});
 	}
 
 	async function renderReaderCollectionView(ui, list, isCurrent) {
@@ -18730,6 +20428,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		}
 		if (collectionSort === "title") matched.sort((a, b) => a.title.localeCompare(b.title));
 		if (collectionSort === "saved") matched.sort((a, b) => (b.collected?.addedAt || b.touched) - (a.collected?.addedAt || a.touched));
+		if (matched.length > 1) paintAppTopicTabs(true);
 		const projection = await appSavedTopicProjection(matched, (doc) => doc.url,
 			(index) => readerCollectionSubjectGroups(documents, tagsByPage, index), coverage, documents);
 		await applyAppTopicVisits(projection, isCurrent);
@@ -18793,48 +20492,11 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		);
 
 		await refreshNotedCount(root);
-		await refreshBrowseAffordances(root);
 	}
 
-	let browsePage = 1;
-	let browseTab = "front";
+	let browseTab = "collection";
 
 	const FRONT_PAGE_SIZE = 30;
-
-	function renderBrowseNav(view, { page, nextPage }, onNavigate) {
-		const nav = document.createElement("div");
-		nav.className = "browse-nav";
-
-		const link = (text, target, disabled = false) => {
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "browse-nav-link";
-			button.textContent = text;
-			button.disabled = disabled;
-			button.onclick = () => onNavigate(target);
-			return button;
-		};
-
-		if (page <= 1) {
-			if (nextPage) {
-				nav.appendChild(link("more", nextPage));
-				view.appendChild(nav);
-			}
-
-			return;
-		}
-
-		const label = document.createElement("span");
-		label.className = "browse-nav-page";
-		label.textContent = "page " + page;
-
-		nav.append(
-			link("‹ prev", page - 1),
-			label,
-			link("next ›", nextPage, !nextPage),
-		);
-		view.appendChild(nav);
-	}
 
 	async function refreshNextUp(root) {
 		const strip = root?.querySelector?.("#next-up");
@@ -18907,10 +20569,12 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 				: "No discussion found for this page yet.");
 
 		body.appendChild(message);
+		loadSettings().then((settings) => {
+			if (!message.isConnected) return;
+			showDiscussionNotepad(ui, Boolean(settings.notepad));
+			if (!appState) mountSidebarComposer(ui, [], Boolean(settings.notepad));
+		}).catch(console.error);
 		if (!appState) {
-			loadSettings().then((settings) => {
-				if (message.isConnected) mountSidebarComposer(ui, [], Boolean(settings.notepad));
-			}).catch(console.error);
 			ui.syncStatus = { ...(ui.syncStatus || {}), onSync: (releaseRead, redditReady) => syncDiscussions(ui, [], releaseRead, { redditReady }) };
 			ui.syncAgeDismissed = true;
 			paintSidebarSyncButton(ui);
@@ -18935,7 +20599,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		panel.animate(
 			[
-				{ transform: "translateX(100%)", opacity: 0 },
+				{ transform: panel.classList.contains("is-sheet") ? "translateY(100%)" : "translateX(100%)", opacity: 0 },
 				{ transform: "none", opacity: 1 },
 			],
 			{ duration: PANEL_ENTER_MS, easing: "ease" },
@@ -18994,13 +20658,13 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			return;
 		}
 
-		const [blocked, , entries] = await Promise.all([
+		const [blocked, settings, entries] = await Promise.all([
 			isSiteBlocked(),
 			loadSettings(),
 			loadQueue(),
 		]);
 
-		if (blocked || !entries.length) {
+		if (blocked || settings.sidebarEnabled === false || !entries.length) {
 			return;
 		}
 
@@ -19026,14 +20690,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		};
 
 		return button;
-	}
-
-	function scrollBrowseToTop(ui) {
-		const comments = ui?.shadow?.querySelector("#comments");
-
-		if (comments) {
-			comments.scrollTop = 0;
-		}
 	}
 
 	const QUEUE_REFRESH_BATCH = 6;
@@ -19146,8 +20802,11 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	async function renderQueueView(ui, list, isCurrent = () => true) {
-		const entries = sortQueue(await loadQueue());
+		const queued = sortQueue(await loadQueue());
 		const reader = appState?.ui === ui;
+		const order = reader && appState.timelineSorts.get("queue");
+		const entries = reader && appUnreadOnly(appState, "queue") ? queued.filter((entry) => !entry.readAt) : queued;
+		if (reader && entries.length > 1 && isCurrent()) paintAppTopicTabs(true);
 		const coverage = appState && entries.length ? await loadReaderArticleCoverage(entries) : null;
 		const projection = reader ? await appSavedTopicProjection(entries, (entry) => entry.url,
 			(index) => readerStorySubjectGroups(entries, (entry) => [entry], coverage, index, true), coverage) : null;
@@ -19167,23 +20826,23 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		let rank = 0;
 
 		list.replaceChildren();
-		if (projection) paintAppTopicProjection(list, projection, isCurrent);
+		if (projection) paintAppTopicProjection(list, { ...projection, topics: sortedTimeline(projection.topics || [], order, true) }, isCurrent);
 
 		if (!entries.length) {
 			const empty = document.createElement("div");
 			empty.className = "browse-empty";
-			empty.textContent =
+			empty.textContent = queued.length ? "All caught up." :
 				"Nothing queued yet. Use queue on any article, here or on Hacker\u00a0News, to read it later.";
 			list.appendChild(empty);
 			return;
 		}
 
-		for (const entry of projection?.rows ?? entries) {
+		for (const entry of sortedTimeline(projection?.rows ?? entries, order)) {
 			const row = renderBrowseRow(entry, list, (rank += 1), {
 				inQueue: true,
 				reload,
 				readerRow: Boolean(ui.browseHome),
-				unreadDot: ui.browseHome ? !entry.readAt : undefined,
+				unreadDot: reader || ui.browseHome ? !entry.readAt : undefined,
 			});
 
 			row.classList.toggle("browse-row-read", Boolean(entry.readAt));
@@ -19276,6 +20935,7 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			const row = document.createElement("div");
 
 			row.className = "browse-skeleton-row";
+			row.setAttribute("aria-hidden", "true");
 			row.style.setProperty("--skeleton-title", width);
 			row.innerHTML = `<span class="browse-skeleton-rank"></span>
 <span class="browse-skeleton-lines"><span class="browse-skeleton-bar"></span><span class="browse-skeleton-bar"></span></span>`;
@@ -19290,16 +20950,13 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	}
 
 	function sidebarHomeChromeHTML() {
-		const interestsTab = `<button id="browse-tab-interests" class="browse-tab browse-home-tab" data-browse-view="interests" type="button" role="tab" aria-label="Interests" aria-selected="false" aria-controls="browse-list" tabindex="-1">${browseTabContents("Interests", APP_INTERESTS_ICON)}</button>`;
-		const tabs = APP_VIEWS.map(({ id, label, icon }) => {
-			const current = id === "all";
+		const tabs = APP_VIEWS.filter(({ id }) => id !== "all").map(({ id, label, icon }) => {
+			const current = id === "collection";
 			return `<button id="browse-tab-${id}" class="browse-tab browse-home-tab${current ? " is-current" : ""}" data-browse-view="${id}" type="button" role="tab" aria-label="${label}" aria-selected="${current}" aria-controls="browse-list" tabindex="${current ? 0 : -1}"${current ? "" : " hidden"}>${browseTabContents(label, icon)}</button>`;
 		}).join("");
 
 		return `<div class="browse-home-toolbar">
-<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}${interestsTab}</nav></div>
-<div id="browse-home-filters" class="is-collapsed" hidden><div class="browse-home-filter-section"><div class="browse-home-scroll" role="group" aria-label="Front\u00a0Pages"></div></div></div>
-<div id="app-list-view" role="tablist" aria-label="Link view" hidden><button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="browse-list" tabindex="-1">By topic</button><button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="browse-list">By link</button></div>
+<div class="browse-home-nav-row"><button id="browse-home-search-toggle" type="button" aria-label="Search Backchannel" title="Search Backchannel" aria-expanded="false" aria-controls="browse-home-search-page">${APP_ICON('<circle cx="7" cy="7" r="4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10 10 3.5 3.5" stroke="currentColor" stroke-width="1.5"/>')}</button><nav class="browse-tabs browse-home-nav browse-home-scroll" role="tablist" aria-label="Backchannel views">${tabs}</nav></div>
 </div>
 <div id="browse-home-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="browse-home-search" class="app-search-input" type="search" placeholder="Search Backchannel" aria-label="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false"><button id="browse-home-search-close" class="app-search-close" type="button">Cancel</button></div><div id="browse-home-search-results" class="app-search-results"></div></div>`;
 	}
@@ -19369,17 +21026,44 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		}
 	}
 
+	function frontPageSite(value) {
+		const host = value.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+		if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]+$/.test(host)) return "";
+		return isHiddenSite("https://" + host) ? "" : host;
+	}
+
+	function frontPageSourceForSite(site) {
+		if (site === "reddit.com" || site.endsWith(".reddit.com") || site === "redd.it") return "reddit";
+		return ({
+			"news.ycombinator.com": "hn", "lobste.rs": "lobsters", "bsky.app": "bsky",
+			"lemmy.world": "lemmy", "mastodon.social": "mastodon",
+		})[site];
+	}
+
+	function publisherFirst(entries, site, matches) {
+		if (!site || entries.length < 2) return entries;
+		const preferred = [], rest = [];
+		for (const entry of entries) (matches(entry) ? preferred : rest).push(entry);
+		return preferred.concat(rest);
+	}
+
+	function updateSidebarAppLink(ui) {
+		const link = ui.shadow.getElementById("browse-toggle");
+		const article = !isBrowsing(ui) && !onStartPage() && sidebarArticlePayload(location.href);
+		const site = article && frontPageSite(hostLabel(article.url));
+		const base = GM.info?.scriptHandler === "Backchannel Safari" ? "backchannel://front-pages" : START_PAGE_ORIGIN + "/?view=front-pages";
+		link.href = base + (site ? "#site=" + encodeURIComponent(site) : "");
+		link.title = site ? "More from " + site : "Open Front Pages";
+		link.setAttribute("aria-label", link.title);
+	}
+
 	function paintBrowseHome(ui) {
 		const state = ui.browseHome;
 		const view = state.view;
-		const markable = isBrowsing(ui) && !state.searchOpen && appViewIsFrontPage(view);
-
-		ui.shadow.querySelector("#browse-home-mark-read").hidden = !markable;
-		paintFrontPageUnreadFilter(ui.shadow.getElementById("browse-home-unread-filter"), state, markable);
 		paintSidebarSyncButton(ui);
 
 		for (const button of ui.shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
-			const matches = button.dataset.browseView === view || (button.dataset.browseView === "interests" && frontPageViewIsFiltered(view));
+			const matches = button.dataset.browseView === view;
 			const current = matches && !state.searchOpen;
 
 			button.classList.toggle("is-current", current);
@@ -19388,57 +21072,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			if (current) ui.shadow.querySelector("#browse-list").setAttribute("aria-labelledby", button.id);
 		}
 
-		const filters = ui.shadow.getElementById("browse-home-filters");
-		const visible = !filters.hidden && !state.searchOpen && frontPageViewIsFiltered(view);
-
-		filters.classList.toggle("is-collapsed", !visible);
-		filters.setAttribute("aria-hidden", String(!visible));
-		filters.inert = !visible;
-		paintSidebarTopicTabs(ui);
-	}
-
-	function renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines) {
-		const filters = ui.shadow.getElementById("browse-home-filters");
-		const scroller = filters.querySelector(".browse-home-scroll");
-		const focused = scroller.contains(ui.shadow.activeElement) ? ui.shadow.activeElement.dataset.browseView : "";
-		const scrollLeft = scroller.scrollLeft;
-		const interests = topicIds.map((id) => ({ view: "topic:" + id, mark: TOPIC_ICONS[id], count: counts.topics[id] }));
-		const sources = sourceIds.map((id) => ({ view: "source:" + id, mark: APP_SOURCE_ICONS[id], count: counts.sources[id] }));
-		if (hasHeadlines) interests.unshift(APP_HEADLINES);
-
-		const buttons = [...interests, ...sources].map(({ view: key, mark, count }) => {
-			const name = appViewLabel(key);
-			const icon = mark || `<span class="rail-monogram">${escapeHTML(name.slice(0, 2))}</span>`;
-			const button = document.createElement("button");
-
-			button.type = "button";
-			button.className = "browse-home-tab browse-home-filter";
-			button.dataset.browseView = key;
-			button.setAttribute("aria-pressed", String(view === key));
-			button.innerHTML = browseTabContents(name, icon, count);
-			button.onclick = () => renderBrowseView(ui, { view: key }).catch(console.error);
-			return button;
-		});
-		scroller.replaceChildren(...buttons);
-		filters.hidden = !buttons.length;
-		paintBrowseHome(ui);
-		scroller.scrollLeft = scrollLeft;
-		const restore = buttons.find((button) => button.dataset.browseView === focused);
-
-		if (restore && !filters.inert) {
-			restore.focus({ preventScroll: true });
-			restore.scrollIntoView({ block: "nearest", inline: "nearest" });
-		}
-	}
-
-	function sidebarInterestFilters(settings) {
-		const filters = followedFrontPageInterests(settings).map((id) => ({ view: "topic:" + id, label: appViewLabel("topic:" + id), mark: TOPIC_ICONS[id] }));
-		if (frontPageHasHeadlines(settings)) filters.unshift(APP_HEADLINES);
-		for (const id of new Set(frontPageFeedsForView(settings).map((feed) => feed.source))) {
-			const label = appViewLabel("source:" + id);
-			filters.push({ view: "source:" + id, label, mark: APP_SOURCE_ICONS[id] || `<span class="rail-monogram" aria-hidden="true">${escapeHTML(label.slice(0, 2))}</span>` });
-		}
-		return filters;
 	}
 
 	function setBrowseSearchOpen(ui, open, { restoreFocus = true, restoreScroll = true } = {}) {
@@ -19456,7 +21089,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		if (show) state.searchScroll = list.scrollTop;
 		state.searchOpen = show;
-		state.searchSequence = (state.searchSequence || 0) + 1;
 		shadow.querySelector("#browse-view").classList.toggle("is-searching", show);
 		shadow.querySelector("#browse-home-search-page").hidden = !show;
 		toggle.setAttribute("aria-expanded", String(show));
@@ -19468,39 +21100,19 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			renderBrowseSearch(ui);
 			input.focus({ preventScroll: true });
 		} else {
-			if (restoreScroll) {
-				list.scrollTop = state.searchScroll || 0;
-				const held = list.scrollTop;
-				const sequence = state.sequence;
-				const searchSequence = state.searchSequence;
-
-				Promise.all(shadow.querySelector("#browse-home-filters").getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {}))).then(() => {
-					if (!state.searchOpen && state.sequence === sequence && state.searchSequence === searchSequence && list.scrollTop === held) list.scrollTop = state.searchScroll || 0;
-				});
-			}
+			if (restoreScroll) list.scrollTop = state.searchScroll || 0;
 			if (restoreFocus) toggle.focus({ preventScroll: true });
 		}
-		scheduleFrontPageRefresh();
 	}
 
 	function browseSearchEntries(ui) {
-		const { browseHome: state, shadow } = ui;
-		const entries = APP_VIEWS.map((view) => ({ group: "Go to", title: view.label, note: "", keys: view.id === "collection" ? `${view.label} saved` : view.label, run: () => renderBrowseView(ui, { view: view.id }).catch(console.error) }));
+		const { shadow } = ui;
+		const entries = APP_VIEWS.map((view) => ({
+			group: "Go to", title: view.label, note: "", keys: view.id === "collection" ? `${view.label} saved` : view.label,
+			run: () => view.id === "all" ? shadow.getElementById("browse-toggle").click() : renderBrowseView(ui, { view: view.id }).catch(console.error),
+		}));
 
 		entries.push({ group: "Go to", title: "Settings", note: "", keys: "settings preferences", run: () => openAppSettingsSection("general") });
-		for (const [kind, ids] of [["Topic", state.topicIds || []], ["Source", state.sourceIds || []]]) {
-			for (const id of ids) {
-				const view = kind.toLowerCase() + ":" + id;
-				const label = appViewLabel(view);
-
-				entries.push({ group: "Go to", title: label, note: kind, keys: `${label} ${kind} ${kind}s ${id}`, typed: true, run: () => renderBrowseView(ui, { view }).catch(console.error) });
-			}
-		}
-		for (const row of state.searchRows || state.rows || []) {
-			const story = row.story;
-
-			entries.push({ group: "Articles", title: story.title, note: story.site || "", url: story.url, keys: `${story.title} ${story.site || ""}`, run: () => openStoryFromRow(story, new MouseEvent("click")) });
-		}
 		entries.push(...settingsSearchEntries(shadow, openAppSettingsSection));
 		return entries;
 	}
@@ -19508,49 +21120,10 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 	function renderBrowseSearch(ui) {
 		if (!ui.browseHome.searchOpen) return;
 		const input = ui.shadow.querySelector("#browse-home-search");
-		renderSearchResults(ui.shadow.querySelector("#browse-home-search-results"), browseSearchEntries(ui), input.value, (entry) => {
+		renderSearchResults(ui.shadow.querySelector("#browse-home-search-results"), browseSearchEntries(ui), input.value, (entry, event) => {
 			setBrowseSearchOpen(ui, false);
-			setTimeout(() => entry.run(), 0);
+			entry.run(event);
 		});
-	}
-
-	async function openBrowseSearch(ui) {
-		const { browseHome: state } = ui;
-
-		if (state.searchOpen) {
-			ui.shadow.querySelector("#browse-home-search").focus({ preventScroll: true });
-			return;
-		}
-
-		state.searchRows = state.feedRows?.length ? state.feedRows : state.searchRows || [];
-		setBrowseSearchOpen(ui, true);
-		const sequence = state.searchSequence;
-		const [hidden, settings, front] = await Promise.all([loadHiddenStoryKeys(), loadSettings(), state.feedRows?.length ? null : loadFrontPages()]);
-
-		if (!state.searchOpen || state.searchSequence !== sequence || ui !== sidebarUI) return;
-
-		const feeds = frontPageFeedsForView(settings);
-
-		state.sourceIds = [...new Set(feeds.map((feed) => feed.source))];
-		state.topicIds = followedFrontPageInterests(settings);
-		state.searchRows = (front?.rows || state.feedRows || []).filter((row) => !isStoryHidden(row.story, hidden));
-		renderBrowseSearch(ui);
-	}
-
-	async function markBrowseHomeRead(ui) {
-		const state = ui.browseHome;
-		if (state.view !== state.rowsView) return;
-		const rows = appViewRows(state.rows || [], state.view, state.seen || {}).filter((row) => rowIsUnread(row, state.seen || {}));
-		const keys = rows.flatMap(rowReadKeys);
-
-		if (!keys.length) {
-			return;
-		}
-
-		const previous = await markManySeen(keys);
-
-		await renderBrowseView(ui);
-		showToast(`Marked ${pluralize(rows.length, "article", "articles")} as read`, { action: { label: "undo", onAct: () => restoreManySeen(previous).then(() => renderBrowseView(ui)).catch(console.error) } });
 	}
 
 	function wireBrowseHome(ui) {
@@ -19558,21 +21131,6 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		const list = shadow.querySelector("#browse-list");
 		const search = shadow.querySelector("#browse-home-search");
 		const toggle = shadow.querySelector("#browse-home-search-toggle");
-		const linkView = shadow.getElementById("app-list-view");
-		if (linkView) {
-			linkView.onclick = (event) => {
-				const tab = event.target.closest('[role="tab"]');
-				if (tab) setSidebarTopicsMode(ui, tab.id === "app-topics-tab");
-			};
-			linkView.onkeydown = (event) => {
-				if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-				event.preventDefault();
-				const topicsMode = event.key === "Home" || (event.key === "ArrowLeft" ? true : event.key === "ArrowRight" ? false : !state.topicsMode);
-				const wanted = event.key === "End" ? false : topicsMode;
-				setSidebarTopicsMode(ui, wanted);
-				shadow.getElementById(wanted ? "app-topics-tab" : "app-all-links-tab")?.focus();
-			};
-		}
 
 		for (const button of shadow.querySelectorAll(".browse-home-nav [data-browse-view]")) {
 			button.onclick = () => {
@@ -19599,44 +21157,12 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 			event.stopPropagation();
 		});
 
-		toggle.onclick = () => state.searchOpen ? setBrowseSearchOpen(ui, false) : openBrowseSearch(ui).catch(console.error);
+		toggle.onclick = () => state.searchOpen ? setBrowseSearchOpen(ui, false) : setBrowseSearchOpen(ui, true);
 		search.oninput = () => renderBrowseSearch(ui);
 		shadow.querySelector("#browse-home-search-close").onclick = () => setBrowseSearchOpen(ui, false);
-		shadow.querySelector("#browse-home-search-page").addEventListener("keydown", (event) => {
-			if (event.key !== "Escape") return;
-
-			event.preventDefault();
-			event.stopPropagation();
-			setBrowseSearchOpen(ui, false);
-		});
-		shadow.querySelector("#browse-home-sync").onclick = async (event) => {
-			const browsing = isBrowsing(ui);
-			if (browsing) {
-				window.clearTimeout(ui.browseSyncedTimer);
-				ui.browseSyncedTimer = null;
-				ui.browseSynced = false;
-				ui.browseSyncing = true;
-				refreshSidebarSubtitle(ui);
-			}
-
-			try {
-				await runSync((releaseRead, redditReady) => isBrowsing(ui)
-					? renderBrowseView(ui, { force: !sharedRefreshSince, redditReady })
-					: ui.syncStatus?.onSync?.(releaseRead, redditReady), { feedOnly: browsing, overlapReddit: true });
-			} catch (error) {
-				console.error(error);
-			}
-
-			if (browsing) {
-				ui.browseSyncing = false;
-				refreshSidebarSubtitle(ui);
-			}
-
-		};
-		shadow.querySelector("#browse-home-mark-read").onclick = () => markBrowseHomeRead(ui).catch(console.error);
-		shadow.getElementById("browse-home-unread-filter").onclick = () => {
-			if (toggleFrontPageUnread(state)) renderBrowseView(ui).catch(console.error);
-		};
+		wireSearchKeys(shadow.getElementById("browse-home-search-page"), search, () => setBrowseSearchOpen(ui, false));
+		shadow.querySelector("#browse-home-sync").onclick = () =>
+			runSync((releaseRead, redditReady) => ui.syncStatus?.onSync?.(releaseRead, redditReady), { overlapReddit: true }).catch(console.error);
 		list.addEventListener("click", (event) => {
 			if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.target.closest("a, button, input, textarea, .browse-row-menu")) return;
 
@@ -19663,171 +21189,18 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 		});
 	}
 
-	async function renderFrontPageView(ui, list, options = {}, isCurrent = () => true) {
-		if (!list.childElementCount) {
-			renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
-		}
-
-		const settings = await loadSettings();
-		if (!isCurrent() || browseTab !== "front") return;
-		const state = ui.browseHome;
-		if (state && state.topicsMode === undefined) state.topicsMode = (await load(APP_TOPICS_MODE_KEY, false)) === true;
-		if (!isCurrent() || browseTab !== "front") return;
-		const sourceIds = [...new Set(frontPageFeedsForView(settings).map((feed) => feed.source))];
-		const topicIds = followedFrontPageInterests(settings);
-		const hasHeadlines = frontPageHasHeadlines(settings);
-		let view = state?.view || "all";
-
-		if (!frontPageViewAvailable(view, sourceIds, topicIds, hasHeadlines)) {
-			view = state.view = state.frontView = "all";
-		}
-		const unread = state?.unreadViews.has(view);
-
-		const metadata = () => Promise.all([
-			loadQueue(),
-			loadHiddenStoryKeys(),
-			load(STORAGE.seen, {}),
-		]);
-		let paintRevision = 0;
-		const paint = async ({ rows: allRows, sources, topics, feedStates = [], pending = false }, defaultList) => {
-			const revision = ++paintRevision;
-			const syncButton = ui.shadow.querySelector("#browse-home-sync");
-			if (syncButton) syncButton._feedStates = feedStates;
-			const [queued, hiddenKeys, seen] = await metadata();
-
-			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) {
-				return;
-			}
-
-			const queuedKeys = new Set(queued.map(queueKey));
-			const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-			const topicsMode = Boolean(state?.topicsMode);
-			const coverage = state || settings.hiddenTopics.length ? readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys) : null;
-			const { rows, groups = [] } = settings.hiddenTopics.length || topicsMode
-				? await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics, topicsMode)
-				: { rows: candidates };
-			if (!isCurrent() || browseTab !== "front" || revision !== paintRevision) return;
-			const shown = appViewRows(rows, view, seen || {}, unread);
-			const paintCurrent = () => isCurrent() && browseTab === "front" && revision === paintRevision;
-			const projection = state && topicsMode && shown.length
-				? appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows) : null;
-			if (projection) await applyAppTopicVisits(projection, paintCurrent);
-			if (!paintCurrent()) return;
-			const topicCards = projection?.topics?.length
-				? rankFrontPageTopics(unread ? appUnreadTopics(projection.topics, { topicArticle: null, unreadTopic: null, visitedTopics: new Set() }) : projection.topics)
-				: [];
-			const filteredEmpty = !shown.length && rows !== candidates && appViewRows(candidates, view, seen || {}, unread).length > 0;
-			const failureText = frontPageFailureText(feedStates, view);
-
-			setBlendNote(ui, sources, topics);
-			while (list._hnewherePointer) {
-				await list._hnewherePointer.done;
-				if (!isCurrent() || revision !== paintRevision) return;
-			}
-			list.replaceChildren();
-
-			if (!shown.length) {
-				const note = document.createElement("div");
-				const unavailable = frontPageViewUnavailable(feedStates, view);
-				const allHidden = frontPageTopicRows(allRows, view).length && !frontPageTopicRows(candidates, view).length;
-
-				note.className = "browse-empty";
-				note.textContent = pending ? "Loading Front\u00a0Pages…" : failureText || (unavailable ? "Could not load Front\u00a0Pages." : filteredEmpty ? "No links match your topic filters." : allHidden ? "Everything in Front\u00a0Pages is hidden." : unread ? "All caught up." : "Nothing here right now.");
-				list.append(note);
-			} else if (failureText) {
-				const notice = document.createElement("div");
-				notice.className = "browse-feed-status";
-				notice.setAttribute("role", "status");
-				notice.textContent = failureText;
-				list.append(notice);
-			}
-
-			if (state) {
-				if (topicsMode) paintSidebarTopicTabs(ui, Boolean(projection?.topics?.length));
-				else if (shown.length > 1) {
-					paintSidebarTopicTabs(ui, false);
-					readerFrontPageTopicGroups(rows, coverage, { includeStories: true })
-						.then((local) => { if (paintCurrent()) paintSidebarTopicTabs(ui, appTopicProjection(shown, local).topics.length > 0); })
-						.catch(() => {});
-				} else paintSidebarTopicTabs(ui, false);
-			}
-			if (topicCards.length) paintSidebarTopicCards(ui, list, topicCards, paintCurrent);
-			(projection?.topics?.length ? projection.rows : shown).forEach((row, index) => {
-				const element = renderBrowseRow(row.story, list, state ? 0 : index + 1, {
-						also: row.also,
-						queuedKeys,
-						hideable: true,
-						reload: () => renderBrowseView(ui),
-						readerRow: Boolean(state),
-						unreadDot: state ? rowIsUnread(row, seen || {}) : undefined,
-					});
-
-				element.classList.toggle("is-unread", rowIsUnread(row, seen || {}));
-			});
-
-			if (settings.frontPageMode === undefined) {
-				list.prepend(frontPageCardElement(settings, () => refreshFrontPageConsumers()));
-			}
-
-			refreshSaveControls().catch(console.error);
-
-			if (state) {
-				state.rows = rows;
-				state.rowsView = view;
-				state.feedRows = defaultList ? mergeStoriesByURL([...defaultList.candidates, ...candidates]) : candidates;
-				state.seen = seen || {};
-				state.sourceIds = sourceIds;
-				state.topicIds = topicIds;
-				const counts = appViewCounts(defaultList?.rows || rows, state.seen, sourceIds, topicIds);
-				if (defaultList && view.startsWith("topic:")) {
-					counts.topics[view.slice("topic:".length)] = shown.filter((row) => rowIsUnread(row, state.seen)).length;
-				}
-
-				renderBrowseHomeFilters(ui, sourceIds, topicIds, counts, view, hasHeadlines);
-			}
-		};
-		return loadFrontPageView(view, settings, { force: options.force, automatic: options.automatic, redditReady: options.redditReady, dueFeedKeys: options.dueFeedKeys }, paint);
-	}
-
 	async function renderBrowseView(ui, options = {}) {
 		const list = ui?.shadow?.querySelector("#browse-list");
-
-		if (!list) {
-			return;
-		}
+		const state = ui?.browseHome;
+		if (!list || !state || !isBrowsing(ui)) return;
 		closeSidebarSavedList(ui);
-
-		if (options.tab) {
-			browseTab = options.tab;
-		}
-
-		const state = ui.browseHome;
-		let sequence;
-		let outcome;
-
-		if (state) {
-			const previous = state.view;
-
-			const wanted = options.view === "interests" ? state.interestView || sidebarInterestFilters(await loadSettings())[0]?.view || "all" : options.view;
-			state.view = wanted || (browseTab === "front" ? state.frontView : browseTab) || "all";
-			if (frontPageViewIsFiltered(state.view)) state.interestView = state.view;
-			browseTab = appViewIsFrontPage(state.view) ? "front" : state.view;
-			if (browseTab === "front") state.frontView = state.view;
-			sequence = ++state.sequence;
-			closeBrowseRowMenus(ui.shadow);
-			if (previous !== state.view) {
-				list.scrollTop = 0;
-			}
-			paintBrowseHome(ui);
-		} else {
-			for (const tab of ui.shadow.querySelectorAll(".browse-tab")) {
-				const current = tab.id === "browse-tab-" + (browseTab || "front");
-				tab.classList.toggle("is-current", current);
-				tab.setAttribute("aria-selected", String(current));
-			}
-		}
-
-		const isCurrent = () => !state || (state.sequence === sequence && isBrowsing(ui));
+		closeBrowseRowMenus(ui.shadow);
+		const view = (options.view || options.tab || browseTab) === "queue" ? "queue" : "collection";
+		if (view !== state.view) list.scrollTop = 0;
+		browseTab = state.view = view;
+		const sequence = ++state.sequence;
+		const isCurrent = () => sequence === state.sequence && isBrowsing(ui);
+		paintBrowseHome(ui);
 
 		if (sidebarHasDiscussion || currentSidebarTopic()) {
 			setWordmarkLocation(ui, "Discussion", { elsewhere: true });
@@ -19839,29 +21212,14 @@ ${privateList ? '<span class="browse-thumb-wrap is-generic" aria-hidden="true"><
 
 		refreshQueueCount(ui.shadow).catch(console.error);
 
-		const view = state?.view || browseTab;
-
 		if (list.dataset.browseTab !== view) {
 			list.replaceChildren();
 			list.dataset.browseTab = view;
 		}
 
-		if (browseTab === "queue") {
-			setBrowseNote(ui, QUEUE_NOTE);
-			await renderSidebarSavedList(ui, list, "queue", isCurrent);
-		} else if (browseTab === "collection") {
-			setBrowseNote(ui, COLLECTION_NOTE);
-			await renderSidebarSavedList(ui, list, "collection", isCurrent);
-		} else {
-			outcome = await renderFrontPageView(ui, list, options, isCurrent);
-		}
-
-		if (state && isCurrent()) {
-			fillAppRowThumbs(list);
-			paintBrowseHome(ui);
-		}
-		scheduleFrontPageRefresh();
-		return outcome;
+		setBrowseNote(ui, view === "queue" ? QUEUE_NOTE : COLLECTION_NOTE);
+		await renderSidebarSavedList(ui, list, view, isCurrent);
+		if (isCurrent()) paintBrowseHome(ui);
 	}
 
 	function sidebarFrameKey() {
@@ -20147,6 +21505,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		const wasHidden = sidebar.style.display === "none";
 
 		sidebar.style.display = "";
+		if (wasHidden) slidePanelIn(sidebarUI);
 		scheduleFrontPageRefresh();
 		showUpdateTips();
 		scheduleRedditReadNotice();
@@ -20303,14 +21662,18 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 
 		const list = target.querySelector(".source-picker-list");
 		const save = target.querySelector(".source-picker-save");
+		const chosen = {};
 
 		const syncSave = () => {
-			save.disabled = !list.querySelector("input[data-source]:checked");
+			save.disabled = Boolean(list.querySelector("input[data-source]:disabled")) || !list.querySelector("input[data-source]:checked");
 		};
 
-		list.addEventListener("change", (event) => {
+		list.addEventListener("change", async (event) => {
+			const input = event.target.closest("input[data-source]");
+			if (!input) return;
+			await chooseInitialSource(input, chosen, save);
 			syncSave();
-			syncSourceHint(event.target.closest("input[data-source]"));
+			syncSourceHint(input);
 		});
 		syncSave();
 
@@ -20319,15 +21682,9 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		}
 
 		save.onclick = async () => {
-			const chosen = {};
-
-			for (const input of list.querySelectorAll("input[data-source]")) {
-				chosen[input.dataset.source] = input.checked;
-			}
-
 			save.disabled = true;
 
-			const settings = await saveSettings({ sources: chosen });
+			const settings = await saveSettings({ sources: { ...chosen } }, Object.keys(chosen));
 
 			if (settings.frontPageMode !== undefined) {
 				await refreshForSourceChange();
@@ -20550,20 +21907,11 @@ ${frontPageChooserHTML()}
 		return card;
 	}
 
-	async function refreshFrontPageConsumers() {
+	async function refreshFrontPageConsumers({ cachedOnly = false } = {}) {
 		syncSettingsFrontPage?.(await loadSettings());
 
 		if (appState) {
-			await refreshAppSources();
-			return;
-		}
-
-		if (sidebarUI) {
-			await refreshBrowseAffordances(sidebarUI.shadow);
-
-			if (sidebarUI.shadow.querySelector("#panel")?.classList.contains("browsing") && browseTab === "front") {
-				await renderBrowseView(sidebarUI);
-			}
+			await refreshAppSources({ cachedOnly });
 		}
 	}
 
@@ -20848,7 +22196,6 @@ header {
 }
 
 .rail-button.is-current,
-#app-rail-search,
 #panel:not(.app-docked) > header .header-actions button[aria-pressed="true"]:enabled {
 	background:var(--rail-fg, var(--header-text));
 	color:var(--rail-bg, var(--header-bg));
@@ -20859,7 +22206,7 @@ header {
 	justify-content:flex-end;
 }
 
-#sidebar-discussion-tools:not(:has(.page-sort, .source-menu-anchor)),
+#sidebar-discussion-tools:not(:has(.page-sort, .source-menu-anchor, #discussion-notes:not([hidden]))),
 #sidebar-article-actions:empty,
 #panel.browsing :is(#sidebar-discussion-tools, #sidebar-article-actions) {
 	display:none;
@@ -21008,38 +22355,14 @@ header {
 }
 
 .wordmark-root {
+	color:inherit;
+	text-decoration:none;
 	transition:color .2s ease;
 	flex:0 0 auto;
 }
 
 #panel.has-trail:not(.trail-elsewhere) .wordmark-root {
 	color:var(--subtitle-stage);
-}
-
-.header-wordmark:disabled {
-	cursor:default;
-	opacity:1;
-}
-
-.header-wordmark:disabled .wordmark-more {
-	width:0;
-	margin-left:0;
-	opacity:0;
-}
-
-.wordmark-more {
-	flex:0 0 auto;
-	width:auto;
-	margin-left:4px;
-	overflow:hidden;
-	color:var(--subtitle-stage);
-	transition:width .2s ease, margin-left .2s ease, opacity .2s ease;
-}
-
-#panel.has-trail .wordmark-more {
-	width:0;
-	margin-left:0;
-	opacity:0;
 }
 
 .wordmark-tail {
@@ -21079,7 +22402,7 @@ header {
 	color:var(--subtitle-stage);
 }
 
-.header-wordmark:focus-visible {
+.wordmark-root:focus-visible {
 	outline:1px solid var(--link);
 	outline-offset:2px;
 }
@@ -21128,42 +22451,6 @@ header {
 #browse-list {
 	padding-left:8px;
 	transition:opacity .16s ease, transform .16s ease;
-}
-
-#browse-list.slide-out-left,
-#browse-blend-note.slide-out-left {
-	opacity:0;
-	transform:translateX(-14px);
-}
-
-#browse-list.slide-out-right,
-#browse-blend-note.slide-out-right {
-	opacity:0;
-	transform:translateX(14px);
-}
-
-#browse-list.slide-in-right,
-#browse-list.slide-in-left,
-#browse-blend-note.slide-in-right,
-#browse-blend-note.slide-in-left {
-	transition:none;
-	opacity:0;
-}
-
-#browse-list.slide-in-right,
-#browse-blend-note.slide-in-right {
-	transform:translateX(14px);
-}
-
-#browse-list.slide-in-left,
-#browse-blend-note.slide-in-left {
-	transform:translateX(-14px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	#browse-list {
-		transition:none;
-	}
 }
 
 .browse-tabs {
@@ -22240,31 +23527,6 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 	color:var(--subtitle-stage);
 }
 
-.wordmark-where-done {
-	animation:hnewhere-crumb-settle .9s ease-out;
-}
-
-@keyframes hnewhere-crumb-settle {
-	0%, 30% { color:var(--subtitle-stage-peak); }
-	100% { color:var(--subtitle-stage); }
-}
-
-.wordmark-where-loading {
-	background:linear-gradient(
-		90deg,
-		var(--subtitle-stage) 0%,
-		var(--subtitle-stage) 40%,
-		var(--subtitle-stage-peak) 50%,
-		var(--subtitle-stage) 60%,
-		var(--subtitle-stage) 100%
-	);
-	background-size:220% 100%;
-	-webkit-background-clip:text;
-	background-clip:text;
-	-webkit-text-fill-color:transparent;
-	animation:hnewhere-subtitle-shimmer 1.6s linear infinite;
-}
-
 header button svg {
 	display:block;
 }
@@ -22325,6 +23587,15 @@ header button svg {
 	border-left:1.5px solid var(--accent-ink);
 	border-bottom:1.5px solid var(--accent-ink);
 	transform:translateY(-1px) rotate(-45deg);
+}
+
+.settings-option input[data-source]:indeterminate::after {
+	content:"";
+	width:7px;
+	height:1.5px;
+	border:0;
+	transform:none;
+	background:var(--accent-ink);
 }
 
 .settings-option input[type="checkbox"].settings-switch {
@@ -22418,33 +23689,8 @@ header button svg {
 
 @media (hover: hover) {
 	.settings-byline-action:hover,
-	.settings-reset:hover,
-	.settings-credits a:hover {
+	.settings-reset:hover {
 		color:var(--text);
-	}
-}
-
-.settings-credits {
-	display:flex;
-	align-items:baseline;
-	justify-content:space-between;
-	gap:10px;
-	color:var(--muted);
-	font-size:11px;
-	line-height:1.45;
-}
-
-.settings-credits a {
-	color:var(--muted);
-	text-decoration:underline dotted;
-	text-decoration-color:var(--border);
-	text-underline-offset:2px;
-}
-
-@media (hover: hover) {
-	.settings-credits a:hover {
-		color:var(--accent);
-		text-decoration-color:rgba(var(--accent-rgb),.5);
 	}
 }
 
@@ -22604,24 +23850,6 @@ ${DISCUSSION_CHOICE_CSS}
 	text-decoration:underline dotted;
 	text-underline-offset:2px;
 	text-decoration-color:var(--border);
-}
-
-.source-menu .source-menu-hint {
-	margin:-1.5px 0 0 25px;
-}
-
-.source-menu .source-menu-title,
-.source-menu .source-menu-row-title .choice-label {
-	display:-webkit-box;
-	-webkit-box-orient:vertical;
-	-webkit-line-clamp:2;
-	overflow:hidden;
-	overflow-wrap:anywhere;
-	white-space:normal;
-}
-
-.source-menu .source-menu-hint + .source-menu-option {
-	margin-top:5px;
 }
 
 @media (hover: hover) {
@@ -22835,6 +24063,11 @@ ${DISCUSSION_CHOICE_CSS}
 	font-weight:400;
 }
 
+a.settings-button {
+	display:inline-block;
+	text-decoration:none;
+}
+
 .settings-button:not(.settings-button--primary) {
 	border-color:var(--button-border);
 	background:var(--button-bg);
@@ -22908,14 +24141,14 @@ ${DISCUSSION_CHOICE_CSS}
 
 #settings-topic-search::placeholder { color:var(--muted); }
 
-#settings-topic-list,
 #settings-topic-results {
 	display:flex;
 	flex-wrap:wrap;
 	gap:5px;
 }
 
-#settings-topic-list { padding:2px 0; }
+#settings-topic-field { margin-top:6px; }
+#settings-topic-field[hidden] { display:none; }
 
 #settings-topic-results {
 	max-height:130px;
@@ -23135,20 +24368,14 @@ ${DISCUSSION_CHOICE_CSS}
 	color:var(--accent);
 }
 
-.settings-app-only {
-	display:none;
+.settings-sidebar-master .settings-sidebar-title { display:none; }
+
+.settings-sidebar-master {
+	margin-bottom:12px;
 }
 
-:host([data-hnewhere-app]) #app-settings-content .settings-app-only {
-	display:block;
-}
-
-:host([data-hnewhere-app]) #app-settings-modal[data-section="sidebar"] #app-settings-heading {
-	display:none;
-}
-
-#app-settings-modal[data-section="shortcuts"] #app-settings-heading {
-	display:none;
+.settings-panel.sidebar-off .settings-sidebar-master {
+	margin-bottom:0;
 }
 
 .settings-sidebar-head {
@@ -23175,7 +24402,7 @@ ${DISCUSSION_CHOICE_CSS}
 	margin-bottom:0;
 }
 
-.settings-panel.sidebar-off .settings-group:has(#setting-sidebar-enabled) > :not(.settings-app-only):not(#settings-blocked-section) {
+.settings-panel.sidebar-off [data-app-section="sidebar"] > :not(.settings-sidebar-master) {
 	display:none;
 }
 
@@ -23273,14 +24500,6 @@ ${DISCUSSION_CHOICE_CSS}
 	color:var(--muted);
 	font-size:11px;
 	line-height:1.35;
-}
-
-#app-settings-modal:is([data-section="sources"], [data-section="appearance"], [data-section="filters"]) #app-settings-heading {
-	margin-bottom:4px;
-}
-
-#app-settings-modal[data-section="account"] #app-settings-heading {
-	display:none;
 }
 
 .appearance-row {
@@ -23714,6 +24933,56 @@ button.shortcut-key {
 	min-width:0;
 }
 
+input[data-source][hidden], .source-enable-progress[hidden] {
+	display:none;
+}
+
+.source-account-button {
+	display:inline-grid;
+	place-items:center;
+	width:24px;
+	height:24px;
+	margin-inline-start:auto;
+	padding:0;
+	border:0;
+	border-radius:6px;
+	background:transparent;
+	color:var(--accent);
+	cursor:pointer;
+}
+.source-account-button:hover { background:rgba(var(--accent-rgb), .12); }
+.source-account-button[data-account-state="disabled"],
+.source-account-button[data-account-state="unknown"] { opacity:.5; }
+.source-account-button[data-account-state="signed-in"] .source-account-ring { fill:currentColor; }
+.source-account-button[data-account-state="signed-in"] .source-account-person { fill:var(--accent-ink); }
+.source-account-badge { fill:var(--surface); stroke:currentColor; }
+.source-account-check, .source-account-warning { stroke:currentColor; }
+.source-account-button:not([data-account-state="signed-in"]) .source-account-check,
+.source-account-button:not([data-account-state="signed-out"], [data-account-state="restricted"], [data-account-state="verification"], [data-account-state="reload"]) .source-account-warning,
+.source-account-button:is([data-account-state="disabled"], [data-account-state="unknown"]) .source-account-badge { display:none; }
+
+.source-enable-progress {
+	flex:0 0 15px;
+	height:15px;
+	margin:calc((1.35em - 15px) / 2) 0 0;
+}
+
+.source-enable-progress::before {
+	content:"";
+	display:block;
+	box-sizing:border-box;
+	height:100%;
+	border:2px solid var(--help-border);
+	border-top-color:var(--accent);
+	border-radius:50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.source-enable-progress::before {
+		animation:settings-update-spin .8s linear infinite;
+	}
+}
+
 .source-help {
 	position:relative;
 	flex:0 0 auto;
@@ -23795,24 +25064,13 @@ button.shortcut-key {
 	margin-top:10px;
 }
 
+.source-table-head { display:none; }
+
 .sources-grid {
 	display:grid;
 	grid-template-columns:repeat(2, minmax(0, 1fr));
 	gap:10px 18px;
 	align-items:start;
-}
-
-.app-sources-head {
-	display:flex;
-	align-items:baseline;
-	margin:0 0 8px;
-}
-
-.app-sources-title {
-	color:inherit;
-	font-size:12px;
-	font-weight:600;
-	line-height:1.3;
 }
 
 .front-page-card {
@@ -24447,6 +25705,18 @@ button.shortcut-key {
 	contain-intrinsic-size:auto 26px;
 }
 
+.manage-row .restore-topic {
+	font:inherit;
+	color:inherit;
+	background:none;
+	border:0;
+	padding:0;
+	cursor:pointer;
+}
+.manage-row .restore-topic::before { content:"⊗"; margin-right:6px; }
+#settings-hidden-section { margin-top:8px; }
+#settings-topic-field .settings-button { flex:none; }
+#web-watch-permission { margin-top:8px; }
 .manage-row:nth-child(even) {
 	background:var(--hover-tint, rgba(0,0,0,.035));
 }
@@ -24597,11 +25867,10 @@ button.shortcut-key {
 <span class="header-title">
 ${
 	browse
-		? `<button id="browse-toggle" class="header-wordmark" type="button"
-title="${escapeHTML(browseLabel())}"><span
-class="wordmark-root"><b>Back</b>channel</span><span class="wordmark-more" aria-hidden="true">&#8943;</span><span
+		? `<span class="header-wordmark"><a id="browse-toggle" class="wordmark-root" title="Open Front Pages" aria-label="Open Front Pages"
+${GM.info?.scriptHandler === "Backchannel Safari" ? 'href="backchannel://front-pages"' : `href="${START_PAGE_ORIGIN}/?view=front-pages" target="_blank" rel="noopener noreferrer"`}><b>Back</b>channel</a><span
 class="wordmark-tail"><span class="wordmark-sep">/</span><span
-class="wordmark-where">Discussion</span></span></button>`
+class="wordmark-where">Discussion</span></span></span>`
 		: `<span><b>Back</b>channel</span>`
 }
 ${subtitle ? `<span id="header-subtitle" class="header-subtitle" role="status" aria-live="polite"></span>` : ""}
@@ -24614,7 +25883,7 @@ ${browse ? '<span id="sidebar-article-actions" class="app-article-actions"></spa
 <path fill="currentColor" fill-rule="evenodd" d="M3.7 2.5h8.6A1.5 1.5 0 0 1 13.8 4v5.5A1.5 1.5 0 0 1 12.3 11H7.6l-2.5 2.4V11H3.7A1.5 1.5 0 0 1 2.2 9.5V4A1.5 1.5 0 0 1 3.7 2.5ZM5.3 5.8a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm2.7 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm2.7 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Z"/>
 </svg>
 </button>
-${browse ? `${frontPageUnreadFilterHTML("browse-home-unread-filter", "browse-list")}<button id="browse-home-mark-read" type="button" aria-label="Mark all as read" title="Mark all as read" hidden>${APP_MARK_READ_ICON}</button><button id="browse-home-sync" type="button" aria-label="Sync" title="Sync" hidden><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>` : ""}
+${browse ? `<button id="sidebar-library" type="button" aria-label="Queue and Collection" title="Queue and Collection" aria-controls="browse-view" aria-pressed="false">${APP_ICON('<path d="M3 2v12M6 2v12M9 3l4 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>')}</button><button id="browse-home-sync" type="button" aria-label="Sync" title="Sync" hidden><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>` : ""}
 ${hide ? `<span class="hide-control">
 <button id="hide-site" class="has-scope" aria-haspopup="true" aria-expanded="false" aria-label="Disable Backchannel here" title="Disable Backchannel here">
 <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
@@ -24635,9 +25904,9 @@ ${
 }
 ${
 	minimize
-		? `<button id="minimize" aria-label="Minimize Backchannel" title="Minimize">
-<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
-<line x1="3.4" y1="8" x2="12.6" y2="8" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+		? `<button id="minimize" type="button" aria-label="Minimize Backchannel" title="Minimize">
+<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+<path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
 </svg>
 </button>`
 		: ""
@@ -24656,9 +25925,18 @@ ${
 	}
 
 	function appDiscussionHeaderHTML(actions, { topic = false, titleId = "" } = {}) {
-		return `<header class="app-discussion-header${topic ? " app-topic-discussion-head" : ""}">
-<div class="app-discussion-title"><h2 class="header-static-title"${titleId ? ` id="${escapeHTML(titleId)}"` : ""}>Discussion</h2></div>
-<div class="app-discussion-actions ${topic ? "app-topic-controls" : "header-actions"}">${actions}</div>
+		const prefix = topic ? "topic-" : "";
+		return `<header class="app-discussion-header reader-discussion-head${topic ? " app-topic-discussion-head" : ""}">
+<h2 class="discussion-switch" aria-label="Discussion"${titleId ? ` id="${escapeHTML(titleId)}"` : ""}>
+<button id="${prefix}discussion-comments" type="button" aria-pressed="true">Discussion</button>
+<button id="${prefix}discussion-notes" type="button" aria-pressed="false" hidden>Notes</button>
+</h2>
+<div class="app-discussion-actions ${topic ? "app-topic-controls" : "header-actions"}">
+${topic ? "" : '<span id="app-discussion-meta" class="app-discussion-meta"></span>'}
+<span ${topic ? "" : 'id="app-discussion-sort"'} class="app-discussion-sort"></span>
+${actions}
+</div>
+<div class="reader-discussion-tools"></div>
 </header>`;
 	}
 
@@ -24810,7 +26088,7 @@ ${
 	}
 
 	function settingsPrivacyHTML() {
-		return `<div id="settings-privacy" class="settings-group settings-privacy" data-app-section="general">
+		return `<div id="settings-privacy" class="settings-group settings-privacy" data-app-section="disclosures">
 <div class="sources-subhead">Privacy</div>
 <div class="settings-privacy-body"><p class="privacy-meta">Triglavis\u00a0LLC &middot; backchnnl.app &middot; Last updated 24 November 2026</p>
 
@@ -24824,7 +26102,7 @@ ${
           <li>If you set up Account\u00a0sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key stays on your devices.</li>
           <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. A link you open in the reader from Mastodon's front page is looked up on mastodon.social by its address. A source you have turned off is asked nothing.</li>
           <li>Backchannel checks saved Collection links for new discussion through Hacker\u00a0News, Bluesky's link index and the Reddit archive, when those sources are on. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it.</li>
-          <li>Reader downloads a public topic index and matches links on your device. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics\u00a0Worker uses public publisher material for the brief. If a brief is empty, Reader may request previews directly from the linked publishers. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia and image credits on Wikimedia\u00a0Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
+          <li>Reader downloads a public topic index and matches links on your device. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics\u00a0Worker uses public publisher material for the brief. Reader may request previews directly from linked publishers for public Timeline rows and empty briefs. For YouTube links, Reader may request a thumbnail and a missing title from YouTube using the video ID. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia and image credits on Wikimedia\u00a0Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
           <li>When you submit a topic report, Reader gets a five-minute reporting credential from Backchannel\u00a0Accounts. Older Reader and Account versions use your session for this request. Backchannel stores the link without its query or fragment, the displayed topic, your suggestion, and a hashed account identifier for internal review. Reports expire after 90 days and are queued for removal when you delete your account.</li>
           <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker\u00a0News</strong> can tell who you are. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
           <li>Voting and replying happen in a window on that source's own site, using the session you already have there.</li>
@@ -24849,51 +26127,58 @@ ${
 	function disabledSitesSettingsHTML() {
 		return `<div id="settings-blocked-section">
 <div class="sources-subhead">Disabled sites</div>
-<div class="sources-subhint">Sites and pages where you've turned Backchannel off.</div>
+<div class="sources-subhint">Hide the Sidebar on a whole site or on a specific page.</div>
 <div class="manage-table">
 <div class="manage-table-head" aria-hidden="true"><span>Site</span><span>Covers</span></div>
 <div id="settings-blocked-list" class="manage-table-body" role="listbox" aria-label="Disabled sites" tabindex="0"></div>
-<div class="manage-table-tools"><button type="button" class="manage-table-add" aria-label="Disable Backchannel on a site or page" title="Disable Backchannel on a site or page">+</button><button type="button" class="manage-table-remove" aria-label="Turn Backchannel back on for the chosen site" title="Turn Backchannel back on for the chosen site" disabled>&minus;</button></div>
+<div class="manage-table-tools"><button type="button" class="manage-table-add" aria-label="Disable the Sidebar on a site or page" title="Disable the Sidebar on a site or page">+</button><button type="button" class="manage-table-remove" aria-label="Turn the Sidebar back on for the chosen site" title="Turn the Sidebar back on for the chosen site" disabled>&minus;</button></div>
 </div>
 </div>`;
 	}
 
 	function filterSettingsHTML() {
-		return `<div data-app-section="filters" id="settings-topic-filters">
+		return `<div data-app-section="content" id="settings-topic-filters">
+<div role="group" aria-labelledby="settings-filters-heading">
+<h3 id="settings-filters-heading" class="settings-subheading" aria-label="Filters">Filters</h3>
 <div id="settings-topic-hint" class="settings-section-hint">Choose which topics and links to hide from Front\u00a0Pages.</div>
-<h3 class="settings-subheading">Hidden topics</h3>
-<div id="settings-topic-field">
-<div id="settings-topic-list" role="group" aria-label="Hidden topics" hidden></div>
+<div class="appearance-row" id="settings-article-language">
+<div class="appearance-row-text"><label for="setting-article-language" class="appearance-row-label">Article language</label>
+<div class="appearance-row-hint" id="article-language-hint">Show articles in this language in Front&#160;Pages. Articles with an unknown language stay visible.</div></div>
+<select id="setting-article-language" class="settings-select-toggle" aria-describedby="article-language-hint" disabled></select>
+</div>
+<div id="settings-hidden-section">
+<div class="manage-table">
+<div class="manage-table-head" aria-hidden="true"><span>Hidden item</span><span>Type or site</span></div>
+<div id="settings-hidden-list" class="manage-table-body" role="listbox" aria-label="Hidden topics and links" tabindex="0"></div>
+<div class="manage-table-tools"><button type="button" class="manage-table-add" aria-label="Add filter" title="Add filter">+</button><button type="button" class="manage-table-remove" aria-label="Show selected item again" title="Show selected item again" disabled>&minus;</button></div>
+</div>
+</div>
+<div id="settings-topic-field" hidden>
 <div class="settings-topic-search-row">
 ${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.2 10.2 3.3 3.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>')}
-<input id="settings-topic-search" type="search" placeholder="Search topics…" aria-label="Search topics" aria-describedby="settings-topic-hint" aria-controls="settings-topic-results" autocomplete="off" autocorrect="off" spellcheck="false">
+<input id="settings-topic-search" type="search" placeholder="Paste a URL or type a topic" aria-label="Topic or URL" aria-describedby="settings-topic-hint" aria-controls="settings-topic-results" autocomplete="off" autocorrect="off" spellcheck="false">
+<button type="button" class="settings-button" id="settings-filter-hide">Hide</button>
+<button type="button" class="settings-button" id="settings-filter-cancel">Cancel</button>
 </div>
 </div>
 <div id="settings-topic-results" role="group" aria-label="Matching topics" hidden></div>
 <div id="settings-topic-status" role="status" hidden></div>
-<div id="settings-hidden-section">
-<div class="sources-subhead">Hidden links</div>
-<div class="sources-subhint">Links you've hidden from Front\u00a0Pages.</div>
-<div class="manage-table">
-<div class="manage-table-head" aria-hidden="true"><span>Link</span><span>Site</span></div>
-<div id="settings-hidden-list" class="manage-table-body" role="listbox" aria-label="Hidden links" tabindex="0"></div>
-<div class="manage-table-tools"><button type="button" class="manage-table-add" aria-label="Hide a link" title="Hide a link">+</button><button type="button" class="manage-table-remove" aria-label="Show the chosen link again" title="Show the chosen link again" disabled>&minus;</button></div>
-</div>
 </div>
 </div>`;
 	}
 
 	function settingsPanelHTML(privateContent) {
+		const safari = GM.info?.scriptHandler === "Backchannel Safari";
 		return `
 <div id="settings-panel" class="settings-panel">
 <div id="settings-pdf-notice" class="settings-notice" hidden>Backchannel not supported in Firefox's PDF viewer</div>
 
 <div class="settings-group" data-app-section="sidebar">
-<div class="settings-app-only">
-<label class="settings-option settings-sidebar-head"><span class="settings-sidebar-title">Sidebar</span><input id="setting-sidebar-enabled" class="settings-switch" role="switch" data-setting="sidebarEnabled" type="checkbox" aria-describedby="settings-sidebar-hint"></label>
-<div id="settings-sidebar-hint" class="settings-sidebar-hint">Sidebar allows you to access Backchannel features like discussions and Front\u00a0Pages directly onto the sites you visit.</div>
+<div class="settings-sidebar-master">
+<label class="settings-option settings-sidebar-head"><span class="settings-sidebar-title" aria-hidden="true">Sidebar</span><input id="setting-sidebar-enabled" data-setting="sidebarEnabled" type="checkbox" aria-describedby="settings-sidebar-hint"><span>Enable the Sidebar</span></label>
+<div id="settings-sidebar-hint" class="settings-sidebar-hint">Open discussions and notes alongside the pages you visit.</div>
 </div>
-<label class="settings-option">
+${safari ? "" : `<label class="settings-option">
 <input id="setting-auto-open-sidebar" data-setting="autoOpenSidebar" type="checkbox">
 <span>Automatically open the Sidebar when a discussion exists</span>
 </label>
@@ -24917,13 +26202,19 @@ ${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stro
 <input id="setting-keep-sidebar-size" data-setting="keepSidebarSize" type="checkbox">
 <span>Keep the Sidebar the same size when a page is zoomed</span>
 </label>
+`}
+<label class="settings-option">
+<input id="setting-sidebar-annotations" data-setting="safariAnnotations" type="checkbox">
+<span>${safari ? "Annotations in Safari" : "Annotations on websites"}</span>
+</label>
+<div class="settings-option-hint">Highlight passages quoted in discussions on the sites you visit. Reader has a separate setting in General.</div>
 ${privateContent ? disabledSitesSettingsHTML() : sidebarPrivateSettingsHTML("sidebar")}
 </div>
 
-<div class="settings-group" data-app-section="general">
+<div data-form-label="Annotations" class="settings-group" data-app-section="general">
 <label class="settings-option">
 <input id="setting-annotations" data-setting="annotations" type="checkbox">
-<span>Enable annotations <span class="op-pill">BETA</span></span>
+<span>Annotations in Reader <span class="op-pill">BETA</span></span>
 </label>
 <div class="settings-option-hint">
 Highlights the passages commenters quote, so you can jump between the article and what was said about it.
@@ -24931,7 +26222,7 @@ Highlights the passages commenters quote, so you can jump between the article an
 <div class="settings-suboptions" data-suboptions-of="annotations">
 <label class="settings-option sub-option">
 <input id="setting-annotations-closed" data-setting="annotationsWhenSidebarClosed" type="checkbox">
-<span>Show when Sidebar closed</span>
+<span>Show when discussions are closed</span>
 </label>
 <label class="settings-option sub-option">
 <input id="setting-pdf-reader" data-setting="pdfReader" type="checkbox">
@@ -24943,26 +26234,14 @@ The default PDF reader will be replaced with
 to allow highlighting and annotation directly onto PDFs.
 </div>
 </div>
+</div>
+<div data-form-label="Comments" class="settings-group" data-app-section="general">
 <label class="settings-option">
 <input id="setting-comment-images" data-setting="commentImages" type="checkbox">
 <span>Show images in comments</span>
 </label>
 <div class="settings-option-hint">
 Comments that include images will render them inline with the comment. When disabled, the images will be replaced with a link.
-</div>
-<label class="settings-option">
-<input id="setting-notepad" data-setting="notepad" type="checkbox">
-<span>Enable notepad</span>
-</label>
-<div class="settings-option-hint">
-Write your own notes on any article or PDF, with support for annotation.
-All stored locally.
-</div>
-<div class="settings-suboptions" data-suboptions-of="notepad">
-<label class="settings-option sub-option">
-<input id="setting-note-on-selection" data-setting="noteOnSelection" type="checkbox">
-<span>Show “Add note” when selecting text</span>
-</label>
 </div>
 </div>
 
@@ -25013,20 +26292,38 @@ ${settingsUpdatesHTML()}
 </div>
 </div>
 
+<div class="settings-group" data-form-label="Support" data-app-section="disclosures">
+<a class="settings-button" href="${escapeHTML(REPO_URL)}/issues" target="_blank" rel="noopener noreferrer">Report an issue</a>
+</div>
 ${settingsPrivacyHTML()}
 
+<section data-form-label="Activity" class="settings-group" data-app-section="notifications">
+<label class="settings-option">
+<input id="setting-watch-updates" data-setting="watchUpdates" type="checkbox" aria-describedby="collection-watch-hint">
+<span>Send notifications for watched items</span>
+</label>
+<div id="collection-watch-hint" class="settings-section-hint">Check saved stories for new discussions. Updates appear in Collection. Turning this off pauses checks and keeps your saved links.</div>
+<div id="web-watch-permission" hidden><button type="button" class="settings-button">Allow browser notifications…</button></div>
+<div id="web-watch-status" class="settings-section-hint" role="status" hidden></div>
+</section>
+${onStartPage() && typeof navigator.setAppBadge === "function" ? `<section data-form-label="App icon" class="settings-group" data-app-section="notifications">
+<label class="settings-option"><input type="checkbox" id="setting-web-badge" data-setting="webBadge"><span>Show unread count on app icon</span></label>
+</section>` : ""}
 ${privateContent ? collectionSettingsHTML() : sidebarPrivateSettingsHTML("collection")}
 
-<div data-app-section="sources">
-<div class="settings-section-hint">Where Backchannel looks for discussions and links for Front\u00a0Pages. <a href="${escapeHTML(REPO_URL)}#what-exactly-is-the-script-doing-with-my-information" target="_blank" rel="noopener noreferrer">How each source works</a></div>
-<div class="sources-grid">${sourceListHTML({ idPrefix: "setting-source-", cells: true, help: true })}</div>
-<div class="sources-subhead">Front\u00a0Pages</div>
-<div class="sources-subhint">Choose what opens in Front\u00a0Pages. Links come from your enabled sources.</div>
-${frontPageChooserHTML()}
+<div data-app-section="content">
+<div class="sources-subhead">Sources</div>
+<div class="settings-section-hint">Choose where to find discussions and links for Front\u00a0Pages. <a href="${escapeHTML(REPO_URL)}#what-exactly-is-the-script-doing-with-my-information" target="_blank" rel="noopener noreferrer">How each source works</a></div>
+<div class="sources-grid">
+<div class="source-table-head" aria-hidden="true"><span>Source</span><span>Signed in</span></div>
+${sourceListHTML({ idPrefix: "setting-source-", cells: true, help: true })}</div>
 <div class="appearance-row settings-sync-schedule">
 <div class="appearance-row-text"><div id="setting-source-refresh-label" class="appearance-row-label">Sync schedule</div><div id="setting-source-refresh-hint" class="appearance-row-hint">Determine how often sources should automatically sync.</div></div>
 ${settingsSelectHTML("setting-source-refresh", "sourceRefreshMinutes", "setting-source-refresh-label", "setting-source-refresh-hint", [[5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [0, "Manual"]])}
 </div>
+<div class="sources-subhead">Front\u00a0Pages</div>
+<div class="sources-subhint">Choose top links from your sources or follow specific interests and optionally include top headlines.</div>
+${frontPageChooserHTML()}
 </div>
 
 ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
@@ -25054,7 +26351,47 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		};
 	}
 
+	function articleLanguageOptions(selected) {
+		const codes = "aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu acf agq ain apw arn asa ast bas bem ber bez bgc bho bla blo brx bua byn ccp ceb cgg cho chr cic ckb com crj crk crl crm cst csw cwd dav dje doi dsb dua dyo ebu ewo fil fla fur gaa gcf gsw guz haw hch hmn hsb inh isc jbo jgo jmc kab kaj kam kcg kde kea kgp khq kio kkj kln kok kpe ksb ksf ksh kxv lag lij lkt lmo lrc luo lut luy mai mas mer mfe mgh mgo mic mid mni moh mua mus myv mzn naq nds nez nmg nnh nnp nqo nso nus nyn osa pcm pms pqm prg raj rej rhg rof rwk sah saq sat sbp scn seh ses shi shn shp sjd sje sju smn srs syr szl teo tig tok trv twq tyv tzm vai vec vmw vun wae wal xnr xog yav yrl yue zgh".split(" ");
+		const system = preferredArticleLanguage("system");
+		const names = [...new Set([...codes, selected, system].map(baseArticleLanguage).filter(Boolean))]
+			.map((code) => [code, articleLanguageNames.of(code)]).sort((a, b) => a[1].localeCompare(b[1]));
+		return [["system", system ? "System (" + articleLanguageNames.of(system) + ")" : "System"], ["all", "All languages"], ...names];
+	}
+
+	function wireArticleLanguage(root, actions) {
+		const select = root.getElementById("setting-article-language");
+		if (!select) return () => {};
+		let revision = 0;
+		const sync = async () => {
+			const request = ++revision;
+			const { value, options } = await actions.languageOptions();
+			if (request !== revision) return;
+			select.replaceChildren(...options.map(([code, name]) => new Option(name, code)));
+			select.value = value;
+			select.disabled = false;
+		};
+		select.onchange = async () => {
+			select.disabled = true;
+			try { await actions.setLanguage(select.value); }
+			catch (error) { console.error(error); }
+			finally { await sync(); }
+		};
+		return sync;
+	}
+
 	const topicSettingsActions = {
+		async languageOptions() {
+			const value = (await loadSettings()).articleLanguage;
+			return { value, options: articleLanguageOptions(value) };
+		},
+		async setLanguage(value) {
+			const articleLanguage = articleLanguageSelection(value);
+			if (value !== articleLanguage) return;
+			await saveSettings({ articleLanguage });
+			if (appState && appViewIsFrontPage(appState.view)) endAppSelection();
+			await refreshFrontPageConsumers({ cachedOnly: true });
+		},
 		async hiddenTopics() {
 			return (await loadSettings()).hiddenTopics;
 		},
@@ -25083,7 +26420,10 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		const panel = shadow.getElementById("settings-topic-filters");
 		if (!panel) return { sync() {}, async refresh() {} };
 		const search = shadow.getElementById("settings-topic-search");
-		const tags = shadow.getElementById("settings-topic-list");
+		const editor = shadow.getElementById("settings-topic-field");
+		const list = shadow.getElementById("settings-hidden-list");
+		const submit = shadow.getElementById("settings-filter-hide");
+		const cancel = shadow.getElementById("settings-filter-cancel");
 		const results = shadow.getElementById("settings-topic-results");
 		const status = shadow.getElementById("settings-topic-status");
 		let available = broadTopics;
@@ -25094,29 +26434,56 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		let request = 0;
 		let edits = 0;
 
-		const topicChip = (label, hide) => {
+		const link = () => {
+			const value = search.value.trim();
+			if (!value || /\s/.test(value)) return null;
+			try {
+				const url = new URL(value.includes("://") ? value : "https://" + value);
+				return /^https?:$/.test(url.protocol) && url.hostname.includes(".") && !url.username && !url.password ? url.href : null;
+			} catch { return null; }
+		};
+		const render = wireSettingsManageTable(list, {
+			empty: "Nothing hidden yet.",
+			async load() {
+				const links = await actions.load();
+				return [...hidden.map(label => ({
+					key: "topic:" + label, cells: [topicDisplayName(label), "Topic"], topic: label,
+				})), ...links];
+			},
+			async remove(key) {
+				if (key.startsWith("topic:")) await update(key.slice(6), false);
+				else await actions.remove(key);
+			},
+			beginAdding() {
+				editor.hidden = false;
+				search.focus();
+				paintMatches();
+			},
+		});
+		const closeEditor = () => {
+			editor.hidden = true;
+			search.value = "";
+			paintMatches();
+			list.focus({preventScroll:true});
+		};
+		cancel.onclick = closeEditor;
+		const topicChip = (label) => {
 			const chip = document.createElement("button");
 			chip.type = "button";
 			chip.className = "front-page-topic settings-topic-chip";
-			chip.classList.toggle("is-hidden-topic", !hide);
 			chip.dataset.topic = label;
-			chip.setAttribute("aria-label", (hide ? "Hide " : "Show again, ") + label);
+			chip.setAttribute("aria-label", "Hide " + label);
 			const text = document.createElement("span");
 			text.textContent = topicDisplayName(label);
-			if (hide) {
-				chip.innerHTML = addIcon;
-				chip.append(text);
-			} else {
-				chip.append(text);
-				chip.insertAdjacentHTML("beforeend", closeIcon);
-			}
+			chip.innerHTML = addIcon;
+			chip.append(text);
 			chip.disabled = updating;
-			chip.onclick = () => update(label, hide);
+			chip.onclick = () => update(label, true);
 			return chip;
 		};
 
 		const paintMatches = () => {
-			const query = topicFilterKey(search.value);
+			const query = link() ? "" : topicFilterKey(search.value);
 			const terms = query.split(" ");
 			const excluded = new Set(hidden.map(topicFilterKey));
 			const labels = query ? available.filter((label) => {
@@ -25125,7 +26492,8 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 			}) : [];
 			const active = shadow.activeElement;
 			const focused = results.contains(active) ? active.dataset.topic : "";
-			const chips = labels.map((label) => topicChip(label, true));
+			const chips = labels.map(topicChip);
+			submit.disabled = updating || !(link() || chips.length === 1 || labels.some(label => topicFilterKey(label) === query));
 			results.replaceChildren(...chips);
 			results.hidden = !chips.length;
 			status.hidden = !query || Boolean(chips.length);
@@ -25137,8 +26505,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 			const changed = hidden.length !== topics.length || hidden.some((label, index) => label !== topics[index]);
 			if (changed) {
 				hidden = topics;
-				tags.replaceChildren(...hidden.map((label) => topicChip(label, false)));
-				tags.hidden = !hidden.length;
+				render().catch(console.error);
 			}
 			paintMatches();
 			return changed;
@@ -25150,10 +26517,10 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 			edits++;
 			const focus = shadow.activeElement;
 			const query = search.value;
-			for (const chip of [...tags.children, ...results.children]) chip.disabled = true;
+			for (const chip of results.children) chip.disabled = true;
 			try {
 				const topics = await actions.setTopic(label, hide);
-				if (hide && search.value === query) search.value = "";
+				if (hide && search.value === query) closeEditor();
 				sync(topics);
 			} catch (error) {
 				console.error(error);
@@ -25161,33 +26528,44 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 				status.textContent = "Could not update hidden topics";
 			} finally {
 				updating = false;
-				for (const chip of [...tags.children, ...results.children]) chip.disabled = false;
-				if (!panel.hidden && !shadow.getElementById("app-settings-modal")?.hidden &&
+				for (const chip of results.children) chip.disabled = false;
+				paintMatches();
+				if (!editor.hidden && !panel.hidden && !shadow.getElementById("app-settings-modal")?.hidden &&
 					(!shadow.activeElement || hide && shadow.activeElement === focus)) search.focus({ preventScroll: true });
 			}
 		};
 
-		search.oninput = paintMatches;
-		search.onkeydown = (event) => {
-			if (event.isComposing) return;
-			if (event.key === "Escape" && search.value) {
-				event.preventDefault();
-				event.stopPropagation();
-				search.value = "";
-				paintMatches();
+		submit.onclick = async () => {
+			if (updating) return;
+			const address = link();
+			if (!address) {
+				const exact = [...results.children].find(chip => topicFilterKey(chip.dataset.topic) === topicFilterKey(search.value));
+				if (exact || results.childElementCount === 1) (exact || results.firstElementChild).click();
 				return;
 			}
-			if (updating || !results.childElementCount || !["Enter", "ArrowDown"].includes(event.key)) return;
-			event.preventDefault();
-			const first = results.firstElementChild;
-			if (event.key === "Enter") {
-				const exact = [...results.children].find((chip) => topicFilterKey(chip.dataset.topic) === topicFilterKey(search.value));
-				if (exact || results.childElementCount === 1) {
-					(exact || first).click();
-					return;
-				}
+			updating = true;
+			submit.disabled = true;
+			try {
+				await actions.add(address);
+				await render();
+				closeEditor();
+			} finally {
+				updating = false;
+				paintMatches();
 			}
-			first.focus();
+		};
+		search.oninput = paintMatches;
+		search.onkeydown = event => {
+			if (event.isComposing) return;
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopPropagation();
+				closeEditor();
+			} else if (event.key === "Enter" || event.key === "ArrowDown") {
+				event.preventDefault();
+				if (event.key === "Enter" && !submit.disabled) submit.click();
+				else results.firstElementChild?.focus();
+			}
 		};
 
 		return {
@@ -25195,7 +26573,9 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 			async refresh() {
 				const revision = ++request;
 				const startedWith = edits;
+				editor.hidden = true;
 				search.value = "";
+				render().catch(console.error);
 				loading = true;
 				paintMatches();
 				try {
@@ -25216,7 +26596,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		};
 	}
 
-	function wireSettingsManageTable(body, { load, add, remove, empty, placeholder }) {
+	function wireSettingsManageTable(body, { load, add, remove, empty, placeholder, beginAdding }) {
 		const table = body?.closest(".manage-table");
 
 		if (!table) {
@@ -25227,6 +26607,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		const removeButton = table.querySelector(".manage-table-remove");
 		let chosen = null;
 
+		let revision = 0;
 		const rows = () => [...body.querySelectorAll(".manage-row")];
 
 		const sync = () => {
@@ -25242,7 +26623,9 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		};
 
 		const render = async () => {
+			const current = ++revision;
 			const items = await load();
+			if (current !== revision) return;
 
 			if (!items.some((item) => item.key === chosen)) {
 				chosen = null;
@@ -25265,12 +26648,27 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 				row.setAttribute("role", "option");
 				row.dataset.key = item.key;
 				row.title = item.title || "";
+				if (item.topic) row.dataset.topic = item.topic;
 
 				for (const text of item.cells) {
 					const cell = document.createElement("span");
 
 					cell.textContent = text;
 					row.appendChild(cell);
+				}
+
+				if (item.topic) {
+					const restore = document.createElement("button");
+					restore.type = "button";
+					restore.className = "restore-topic";
+					restore.setAttribute("aria-label", "Show again, " + item.topic);
+					restore.textContent = row.firstChild.textContent;
+					restore.onclick = event => {
+						event.stopPropagation();
+						chosen = item.key;
+						removeChosen().catch(console.error);
+					};
+					row.firstChild.replaceChildren(restore);
 				}
 
 				row.onclick = () => {
@@ -25330,6 +26728,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 		});
 
 		addButton.onclick = () => {
+			if (beginAdding) return beginAdding();
 			const existing = body.querySelector(".manage-add-row input");
 
 			if (existing) {
@@ -25469,7 +26868,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 	}
 
 	function sidebarPrivateSettingsHTML(section) {
-		const group = section === "sidebar" ? ' id="settings-blocked-section"' : ` data-app-section="${section}"`;
+		const group = section === "sidebar" ? ' id="settings-blocked-section"' : ` data-app-section="${section === "filters" ? "content" : section}"`;
 		return `<div${group} data-sidebar-settings="${section}"></div>`;
 	}
 
@@ -25544,12 +26943,14 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 
 			const filters = options.section === "filters";
 			const list = document.getElementById(filters ? "settings-hidden-list" : "settings-blocked-list");
-			wireSettingsManageTable(list, {
+			if (!filters) wireSettingsManageTable(list, {
 				...options.list,
 				load: call("load"), add: call("add"), remove: call("remove"),
 			})().catch(console.error);
 			if (filters) {
+				wireArticleLanguage(document, { languageOptions: call("languageOptions"), setLanguage: call("setLanguage") })().catch(console.error);
 				wireSettingsTopicFilters(document, {
+					load: call("load"), add: call("add"), remove: call("remove"),
 					hiddenTopics: call("hiddenTopics"), topicOptions: call("topicOptions"), setTopic: call("setTopic"),
 				}, options.topics).refresh().catch(console.error);
 			}
@@ -25581,7 +26982,7 @@ main { display:flow-root; }
 
 	function sidebarPrivateSettingsDocument(section, connectKey, readyKey) {
 		const components = section === "collection" ? [pluralize, downloadFile, openBookmarkImport, wireBookmarkImport, wireCollectionDownloads]
-			: section === "filters" ? [topicFilterKey, topicDisplayName, wireSettingsTopicFilters, wireSettingsManageTable] : [wireSettingsManageTable];
+			: section === "filters" ? [topicFilterKey, topicDisplayName, wireSettingsTopicFilters, wireSettingsManageTable, wireArticleLanguage] : [wireSettingsManageTable];
 		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <title>${SIDEBAR_SETTINGS_TITLES[section]}</title><style>${sidebarSettingsFrameCSS()}</style><body><main>${sidebarSettingsMarkup(section)}</main>
@@ -25788,10 +27189,12 @@ ${components.map((component) => component.toString()).join("\n")}
 		const settingsToggle = shadow.querySelector("#settings-toggle");
 		const shortcutsPane = wireShortcutsPane(shadow);
 		const topicFilters = wireSettingsTopicFilters(shadow, {
+			...hiddenLinkSettings,
 			...topicSettingsActions,
 			refreshFrontPages: () => refreshFrontPageConsumers().catch(console.error),
 		}, settingsTopicFilterOptions());
 		const privateSettings = wireSidebarPrivateSettings(shadow);
+		const syncArticleLanguage = wireArticleLanguage(shadow, topicSettingsActions);
 
 		if (settingsToggle) watchUpdateGear(settingsToggle);
 
@@ -25807,8 +27210,9 @@ ${components.map((component) => component.toString()).join("\n")}
 				"#setting-annotations-closed",
 			),
 			pdfReader: shadow.querySelector("#setting-pdf-reader"),
-			notepad: shadow.querySelector("#setting-notepad"),
-			noteOnSelection: shadow.querySelector("#setting-note-on-selection"),
+			safariAnnotations: shadow.querySelector("#setting-sidebar-annotations"),
+			watchUpdates: shadow.querySelector("#setting-watch-updates"),
+			webBadge: shadow.querySelector("#setting-web-badge"),
 			autoOpenSidebarOnlyFromHN: shadow.querySelector(
 				"#setting-auto-open-only-from-hn",
 			),
@@ -25944,7 +27348,85 @@ ${components.map((component) => component.toString()).join("\n")}
 		];
 		const syncSourceSchedule = wireSettingsSelect(settingsPanel.querySelector("[data-settings-select]"));
 
+		let xLoginRestricted = false;
+		const updateSourceAccount = async input => {
+			const source = input.dataset.source;
+			const button = input.closest(".source-line")?.querySelector("[data-source-account]");
+			if (!button) return;
+			const check = button._accountCheck = {};
+			const status = input.checked ? await load(sourceAccountKey(source), null) : null;
+			if (check !== button._accountCheck || input.disabled) return;
+			if (source === "x" && status === "signed-in") xLoginRestricted = false;
+			const state = source === "x" && xLoginRestricted ? "restricted" : !input.checked ? "disabled"
+				: ["signed-in", "restricted", "verification"].includes(status) ? status : "signed-out";
+			input.indeterminate = state === "signed-out";
+			const reload = source === "x" && state === "signed-in" && xSearchReloadFailed;
+			const name = getSource(source).label;
+			const label = reload ? "X couldn’t load search results." : state === "signed-in" ? name + " account, signed in"
+				: state === "restricted" ? "X reported an account restriction."
+				: state === "verification" ? "Verify your account on X."
+				: state === "disabled" ? "Enable and sign in to " + name : "Sign in to " + name;
+			button.dataset.accountState = reload ? "reload" : state;
+			const warning = Boolean(settingsPanel.querySelector('[data-source-account]:not([data-account-state="signed-in"], [data-account-state="disabled"])'));
+			for (const target of shadow.querySelectorAll('#settings-toggle, [data-settings-section="content"]')) {
+				target.toggleAttribute("data-source-warning", warning);
+				if (warning) target.setAttribute("aria-description", "A source account needs attention");
+				else target.removeAttribute("aria-description");
+			}
+			button.disabled = input.disabled;
+			button.setAttribute("aria-label", label);
+			button.title = label;
+		};
+
+		const applySourceChoices = settings => {
+			const sourceState = normalizeSourceSettings(settings.sources, registeredSourceIds());
+			for (const input of settingsPanel.querySelectorAll("input[data-source]")) {
+				if (input.disabled) continue;
+				input.checked = Boolean(sourceState[input.dataset.source]);
+				syncSourceHint(input);
+				updateSourceAccount(input).catch(console.error);
+			}
+		};
+		let contentEvents = null;
+		const refreshSourceChoices = async () => {
+			if (!settingsPanel.isConnected) { contentEvents?.abort(); return; }
+			if (document.hidden) return;
+			const events = contentEvents;
+			const pendingWrite = settingsWrite;
+			const settings = await GM.getValue(STORAGE.settings, {}) || {};
+			if (events !== contentEvents || pendingWrite !== settingsWrite || !settingsPanel.isConnected) return;
+			applySourceChoices(settings);
+			syncSettingsFrontPage?.(settings, { sourcesOnly: true });
+		};
+
+		const refreshAccounts = () => {
+			if (!settingsPanel.isConnected) {
+				window.removeEventListener("focus", refreshAccounts);
+				document.removeEventListener("visibilitychange", refreshAccounts);
+			} else if (!contentEvents) refreshSourceChoices().catch(console.error);
+		};
+		settingsPanel.addEventListener("source-account-changed", () => refreshSourceChoices().catch(console.error));
+		window.addEventListener("focus", refreshAccounts);
+		document.addEventListener("visibilitychange", refreshAccounts);
+
+		const permission = shadow.getElementById("web-watch-permission");
+		const watchStatus = shadow.getElementById("web-watch-status");
+		const canNotify = onStartPage() && typeof globalThis.Notification?.requestPermission === "function";
+		const updatePermission = settings => {
+			const enabled = canNotify && settings.watchUpdates;
+			const denied = enabled && Notification.permission === "denied";
+			permission.hidden = !enabled || denied || (settings.webWatchAlerts && Notification.permission === "granted");
+			watchStatus.hidden = !denied;
+			watchStatus.textContent = denied ? "Allow notifications for Backchannel in your browser’s site settings." : "";
+		};
+		permission.querySelector("button").onclick = async () => {
+			if (!canNotify) return;
+			const granted = await Notification.requestPermission() === "granted";
+			updatePermission(await saveSettings({ webWatchAlerts: granted }));
+		};
+
 		const applySettingsPanelState = (settings) => {
+			updatePermission(settings);
 			for (const [key, input] of Object.entries(settingsInputs)) {
 				if (input) {
 					input.checked = Boolean(settings[key]);
@@ -25966,17 +27448,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			topicFilters.sync(settings.hiddenTopics);
 			syncSourceSchedule(normalizeSourceRefreshMinutes(settings.sourceRefreshMinutes));
 
-			const sourceState = normalizeSourceSettings(
-				settings.sources,
-				registeredSourceIds(),
-			);
-
-			for (const input of settingsPanel.querySelectorAll(
-				"input[data-source]",
-			)) {
-				input.checked = Boolean(sourceState[input.dataset.source]);
-				syncSourceHint(input);
-			}
+			applySourceChoices(settings);
 
 			for (const group of suboptionGroups) {
 				const enabled = Boolean(settings[group.dataset.suboptionsOf]);
@@ -26107,25 +27579,74 @@ ${components.map((component) => component.toString()).join("\n")}
 			};
 		}
 
-		settingsPanel.addEventListener("change", async (event) => {
-			const sourceInput = event.target.closest("input[data-source]");
-
-			if (sourceInput) {
-				syncSourceHint(sourceInput);
-
-				const source = sourceInput.dataset.source;
-				const enabled = sourceInput.checked;
-				const saved = await saveSettings((current) => ({
-					sources: {
-						...normalizeSourceSettings(current.sources, registeredSourceIds()),
-						[source]: enabled,
-					},
-				}));
+		const changeSource = async (sourceInput, enabled, reconnect = false) => {
+			if (sourceInput.disabled) return;
+			const source = sourceInput.dataset.source;
+			const previous = !enabled || reconnect;
+			const progress = sourceInput.nextElementSibling;
+			const focused = shadow.activeElement === sourceInput;
+			sourceInput.disabled = true;
+			const accountButton = sourceInput.closest(".source-line")?.querySelector("[data-source-account]");
+			if (accountButton) accountButton.disabled = true;
+			if (enabled) {
+				sourceInput.checked = false;
+				sourceInput.hidden = true;
+				progress.hidden = false;
+				if (focused) progress.focus({ preventScroll: true });
+			}
+			try {
+				const requiresSignIn = enabled && Object.hasOwn(providerLogin, source);
+				if (requiresSignIn) {
+					const result = await requestProviderSignIn(source);
+					if (source === "x") xLoginRestricted = result === "restricted";
+					if (result !== "signed-in") {
+						sourceInput.checked = previous;
+						return;
+					}
+				}
+				const saved = await saveSettings({ sources: { [source]: enabled } }, requiresSignIn ? [source] : []);
+				if (source === "x") {
+					xLoginRestricted = false;
+					xSearchReloadFailed = false;
+				}
+				sourceInput.checked = Boolean(saved.sources[source]);
 				syncSettingsFrontPage?.(saved, { sourcesOnly: true });
+			} catch {
+				const saved = await load(STORAGE.settings, { sources: { [source]: previous } });
+				sourceInput.checked = Boolean(saved?.sources?.[source]);
+				showToast("Couldn’t save the source preference.", { kind: "system" });
+				return;
+			} finally {
+				const restoreFocus = shadow.activeElement === progress;
+				progress.hidden = true;
+				sourceInput.hidden = false;
+				sourceInput.disabled = false;
+				syncSourceHint(sourceInput);
+				updateSourceAccount(sourceInput).catch(console.error);
+				if (restoreFocus) sourceInput.focus({ preventScroll: true });
+			}
+			await refreshForSourceChange().catch(console.error);
+		};
 
-				await refreshForSourceChange();
+		settingsPanel.addEventListener("click", event => {
+			const button = event.target.closest("[data-source-account]");
+			if (!button || button.disabled) return;
+			const input = button.closest(".source-line")?.querySelector("input[data-source]");
+			if (!input || input.disabled) return;
+			const state = button.dataset.accountState;
+			if (!input.checked || state === "signed-out") {
+				changeSource(input, true, input.checked).catch(console.error);
 				return;
 			}
+			const destination = button.dataset.sourceAccount === "reddit" ? "https://www.reddit.com/settings/account"
+				: state === "verification" ? "https://x.com/account/access"
+				: state === "signed-in" ? "https://x.com/logout" : "https://x.com/settings/account";
+			window.open(destination, "_blank", "noopener,noreferrer");
+		});
+
+		settingsPanel.addEventListener("change", async (event) => {
+			const sourceInput = event.target.closest("input[data-source]");
+			if (sourceInput) return changeSource(sourceInput, sourceInput.checked);
 
 			const input = event.target.closest("input[data-setting], select[data-setting]");
 
@@ -26142,20 +27663,26 @@ ${components.map((component) => component.toString()).join("\n")}
 
 			const setting = input.dataset.setting;
 
+			if (setting === "sidebarEnabled" && settings.sidebarEnabled === false && sidebar === shadow.host &&
+			    shadow.querySelector("#app-settings-modal")?.hidden && !appState) {
+				teardownSurfaces();
+				return;
+			}
+
+			if (setting === "webBadge") {
+				if (!settings.webBadge) await navigator.clearAppBadge?.().catch(() => {});
+				else await paintAppCounts();
+				return;
+			}
+
+			if (setting === "watchUpdates") {
+				if (settings.watchUpdates) scheduleCollectedChecks();
+				return;
+			}
+
 			if (setting === "theme") {
 				refreshThemeSurfaces();
 				await onAnnotationChange?.();
-				return;
-			}
-
-			if (setting === "notepad") {
-				watchNoteSelection(settings);
-				await reopenForNotes();
-				return;
-			}
-
-			if (setting === "noteOnSelection") {
-				watchNoteSelection(settings);
 				return;
 			}
 
@@ -26173,7 +27700,7 @@ ${components.map((component) => component.toString()).join("\n")}
 				return;
 			}
 
-			if (["annotations", "annotationsWhenSidebarClosed"].includes(setting)) {
+			if (["annotations", "safariAnnotations", "annotationsWhenSidebarClosed"].includes(setting)) {
 				await onAnnotationChange?.();
 			}
 		});
@@ -26517,7 +28044,6 @@ ${components.map((component) => component.toString()).join("\n")}
 				.catch(console.error);
 		}
 
-		const renderHiddenList = wireSettingsManageTable(shadow.getElementById("settings-hidden-list"), hiddenLinkSettings);
 		const renderBlockedList = wireSettingsManageTable(shadow.getElementById("settings-blocked-list"), disabledSiteSettings);
 
 		return {
@@ -26527,19 +28053,31 @@ ${components.map((component) => component.toString()).join("\n")}
 				refreshNotesCount?.().catch(console.error);
 			},
 			show(section, moveTab, event) {
-				privateSettings.show(section, moveTab, event);
+				contentEvents?.abort();
+				contentEvents = null;
+				privateSettings.show(section === "content" ? "filters" : section, moveTab, event);
 				if (section === "shortcuts") shortcutsPane.refresh().catch(console.error);
 				else shortcutsPane.close();
 				if (section === "sidebar") renderBlockedList().catch(console.error);
-				if (section === "filters") {
-					renderHiddenList().catch(console.error);
+				if (section === "content") {
+					contentEvents = new AbortController();
+					const refresh = () => refreshSourceChoices().catch(console.error);
+					window.addEventListener("focus", refresh, { signal: contentEvents.signal });
+					document.addEventListener("visibilitychange", refresh, { signal: contentEvents.signal });
+					const timer = window.setInterval(refresh, 2000);
+					contentEvents.signal.addEventListener("abort", () => window.clearInterval(timer), { once: true });
+					refresh();
+					Promise.resolve(syncArticleLanguage()).catch(console.error);
 					topicFilters.refresh().catch(console.error);
 				}
 			},
 			focusPrivateFrame: privateSettings.focus,
 			close() {
+				contentEvents?.abort();
+				contentEvents = null;
 				privateSettings.close();
 				shortcutsPane.close();
+				if (!appState && sidebar === shadow.host && settingsPanel.classList.contains("sidebar-off")) teardownSurfaces();
 			},
 		};
 	}
@@ -26911,6 +28449,427 @@ ${components.map((component) => component.toString()).join("\n")}
 }
 `;
 
+	const SIDEBAR_SOURCES_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" aria-hidden="true"><path d="M19 10a8.5 8.5 0 1 0-8 9.5M2.5 11H11m-7-5h13M4 16h6M11 2.5c-5 4-5 13 0 17m0-17c2.3 2 3.3 4.5 3.5 6.5"/><circle cx="17.5" cy="13" r="2.7"/><path d="M12.5 21c0-5.5 10-5.5 10 0z"/></svg>`;
+
+	const DISCUSSION_BRANCH_CSS = `
+.top-level-comments, .app-topic-comments {container:discussion / inline-size;}
+:is(#panel,#app) [data-branch] {
+	--step:20px;
+	--level:min(var(--depth),var(--branch-limit,1));
+	--mark-height:24px;
+	--branch-gap:10px;
+	--axis:calc(10px + var(--level)*var(--step));
+	--thread-rule:color-mix(in srgb,var(--muted) 48%,var(--bg));
+	--fork:calc(var(--branch-gap) + var(--mark-height)/2 - 9px);
+	--rail:var(--thread-rule);
+	--bend:block;
+	--stem:block;
+	--parent:none;
+	position:relative;
+	margin:0;
+	padding:0;
+	border:0;
+}
+:is(#panel,#app) [data-branch="0"] {--level:0;--branch-gap:12px;--bend:none;}
+:is(#panel,#app) [data-branch="0"]:first-child {--branch-gap:6px;}
+:is(#panel,#app) .branch-folded {--branch-gap:7px;}
+:is(#panel,#app) .branch-folded + [data-branch] {--branch-gap:4px;}
+:is(#panel,#app) .branch-folded > .comment-layout .comment-gutter,
+#panel.floating-panel .comment.branch-folded > .comment-layout > .comment-vote-slot::after,
+#app li.branch-folded .comment-gutter {min-height:4px;margin-top:-2px;}
+:is(#panel,#app) [data-branch].branch-folded {--parent:none;}
+:is(#panel,#app) .branch-terminal {--stem:none;}
+:is(#panel,#app) .branch-flat {--bend:none;--parent:block;}
+@media (max-width:700px) {
+	:is(#panel,#app) [data-branch] {--mark-height:30px;}
+}
+:is(#panel,#app) [data-branch]:is(:hover,:focus-within) {--rail:var(--accent);}
+.comment-layout:has(> .comment-vote-slot > [data-source="bsky"]) {--mark-left:6.75px;--mark-bottom:3.25px;}
+.comment-layout:has(> .comment-vote-slot > [data-source="lemmy"]) {--mark-left:4.75px;--mark-bottom:4.75px;}
+.comment-layout:has(> .comment-vote-slot > [data-source="x"]) {--mark-left:2px;--mark-bottom:3px;}
+.comment-layout:has(> .comment-vote-slot > [data-source="wikipedia"]) {--mark-left:3.75px;--mark-bottom:.75px;}
+.comment-layout:has(> .comment-vote-slot > [data-source="hypothesis"]) {--mark-left:6.5px;--mark-bottom:7.25px;}
+.comment-layout:has(> .comment-vote-slot > [data-source="mastodon"]) {--mark-left:7px;--mark-bottom:7.25px;}
+:is(#panel,#app) :is(.comment[data-branch] > .comment-layout,li[data-branch]) {
+	position:relative;
+	padding-block-start:var(--branch-gap);
+	padding-inline-start:calc(var(--axis) - 10px);
+}
+:is(#panel,#app) :is(.comment[data-branch] > .comment-layout,li[data-branch])::before,
+:is(#panel,#app) .children > .comment[data-branch]:has(~ [data-branch]:not(.comment-filter-hidden))::after,
+#app .branch-rail {
+	content:"";
+	position:absolute;
+	display:var(--bend);
+	inset-block-start:0;
+	inset-inline-start:calc(var(--axis) - var(--step) - .5px);
+	border-inline-start:1px solid var(--rail);
+	pointer-events:none;
+}
+:is(#panel,#app) :is(.comment[data-branch] > .comment-layout,li[data-branch])::before {
+	box-sizing:border-box;
+	width:calc(var(--step) - var(--mark-left,7.5px) + 1px);
+	height:calc(var(--branch-gap) + var(--mark-height)/2 + .5px);
+	border-block-end:1px solid var(--rail);
+	border-end-start-radius:9px;
+}
+:is(#panel,#app) .children > .comment[data-branch]:has(~ [data-branch]:not(.comment-filter-hidden))::after,
+#app .branch-rail {inset-block-end:0;border-color:var(--thread-rule);}
+:is(#panel,#app) .children > .comment[data-branch]:has(~ [data-branch]:not(.comment-filter-hidden))::after,
+#app .branch-rail.fork {inset-block-start:var(--fork);}
+:is(#panel,#app) .children > .comment[data-branch]:has(~ [data-branch]:is(:hover,:focus-within))::after {border-color:var(--accent);}
+#app .branch-rail {display:block;inset-inline-start:calc(9.5px + var(--rail-level)*var(--step));}
+:is(#panel,#app) [data-branch] .comment-attribution {min-height:var(--mark-height);}
+:is(#panel,#app) .compact-actions :is(.toggle,.reply-at-source,.reply-link,.focus-link,[data-item-action="save"])[hidden] {display:none!important;}
+:is(#panel,#app) .compact-actions:has([data-item-action="save"].item-action-on)::after {
+	content:"";
+	width:10px;
+	height:14px;
+	background:var(--accent);
+	clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%);
+}
+:is(#panel,#app) .comment-attribution .comment-more {
+	display:inline-grid;
+	flex:none;
+	place-items:center;
+	color:var(--meta);
+	background:none;
+	border:0;
+	border-radius:50%;
+	width:var(--mark-height);
+	height:var(--mark-height);
+	padding:0;
+	cursor:pointer;
+}
+:is(#panel,#app) .comment-more:is(:hover,:focus-visible,[aria-expanded=true]) {color:var(--accent);background:rgba(var(--accent-rgb),.1);}
+.sidebar-comment-menu .app-row-item, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item {display:flex;align-items:center;gap:8px;}
+.sidebar-comment-menu .app-row-item svg, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item svg {flex:none;color:inherit;}
+.sidebar-comment-menu {position:fixed;inset:auto;margin:0;overflow:auto;max-height:calc(100dvh - 16px);}
+.sidebar-comment-menu .dropdown-item:is(:hover,:focus-visible) {background:var(--accent);color:var(--accent-ink);outline:none;}
+:is(#app,#panel.floating-panel) [data-branch] .comment-vote-slot {
+	flex:0 0 20px;
+	width:20px;
+	padding:0;
+	margin-inline-end:6px;
+}
+#panel.floating-panel [data-branch] .thread-mark {
+	display:grid;
+	place-items:center;
+	height:var(--mark-height);
+	width:100%;
+	order:-1;
+}
+#panel.floating-panel [data-branch] .thread-mark svg {width:15px;height:15px;}
+#app [data-branch] .comment-gutter {padding:0;position:relative;}
+#app [data-branch] .comment-gutter::before,
+#panel.floating-panel [data-branch] .comment-vote-slot::after {
+	content:none;
+	margin-top:calc(var(--mark-bottom,7.5px) - .5px - var(--mark-height)/2);
+	background:transparent;
+}
+#app :is(.comment[data-branch]:has(> .children > .comment:not(.comment-filter-hidden)) > .comment-layout,li.has-children) > .comment-vote-slot > .comment-gutter::before,
+#panel.floating-panel .comment[data-branch]:has(> .children > .comment:not(.comment-filter-hidden)) > .comment-layout > .comment-vote-slot::after {
+	content:"";
+	display:var(--stem);
+	background:var(--rail);
+}
+
+:is(#panel,#app) [data-branch] .branch-parent {
+	display:var(--parent);
+	padding:0;
+	max-width:100%;
+	margin:4px 0;
+	background:none;
+	border:none;
+	font:500 12px/1.5 var(--app-ui-font);
+	color:var(--accent);
+	cursor:pointer;
+	white-space:nowrap;
+	text-overflow:ellipsis;
+	overflow:hidden;
+}
+:is(#panel,#app) [data-branch] .branch-parent:hover {text-decoration:underline;}
+:is(#panel,#app) [data-branch] .branch-parent svg {vertical-align:-2px;margin-inline-end:5px;width:13px;height:13px;}
+:is(#panel,#app) [data-branch] .thread-mark {position:relative;}
+:is(#panel,#app) :is(.comment[data-branch].new-comment:not(.comment-new-seen) > .comment-layout,li.app-topic-unread) > .comment-vote-slot > .thread-mark::before {
+	content:"";
+	position:absolute;
+	inset-inline-start:-4px;
+	inset-block-start:calc(50% - 12px);
+	height:5px;
+	width:5px;
+	border-radius:50%;
+	background:var(--accent);
+}
+:is(#panel,#app) .comment[data-branch]:has(> .comment-layout > .comment-main > .comment-content.hidden) > .children {display:none;}
+`;
+
+	const SIDEBAR_PANEL_CSS = `
+#panel.floating-panel {
+	--control:30px;
+	--panel-gap:10px;
+	--glass:color-mix(in srgb,var(--surface) 88%,transparent);
+	--inset:inset 0 1px 0 #ffffff35,0 1px 3px #0001,0 3px 10px #00000008;
+	inset:var(--panel-gap) var(--panel-gap) var(--panel-gap) auto;
+	height:auto;
+	min-width:280px;
+	max-width:calc(80vw / var(--viewport-zoom,1));
+	border:1px solid color-mix(in srgb,var(--text) 16%,transparent);
+	border-radius:21px;
+	overflow:clip;
+	background:var(--bg);
+	box-shadow:0 2px 6px #0001,0 8px 32px #0003;
+}
+@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))) {
+	#panel.floating-panel:not(.is-sheet) {
+		background:color-mix(in srgb,var(--bg) 98%,transparent);
+		-webkit-backdrop-filter:blur(28px) saturate(140%);
+		backdrop-filter:blur(28px) saturate(140%);
+	}
+}
+#panel.floating-panel > header {
+	--header-text:var(--text);
+	--header-bg:var(--bg);
+	--subtitle-stage:var(--meta);
+	flex:none;
+	gap:4px;
+	background:transparent;
+	padding:9px 10px 4px 15px;
+	color:var(--text);
+}
+#panel.floating-panel .header-title {padding:0;}
+#panel.floating-panel > header .header-wordmark .wordmark-root {font-size:14px;letter-spacing:-.35px;color:var(--accent);}
+#panel.floating-panel:not(.browsing,.trail-elsewhere) .wordmark-tail {display:none;}
+#panel.floating-panel .header-subtitle {white-space:nowrap;text-overflow:ellipsis;color:var(--meta);}
+#panel.floating-panel > header .header-actions > :is(button,.hide-control button),
+#panel.floating-panel #sidebar-article-actions button {
+	width:var(--control);
+	height:var(--control);
+	color:var(--text);
+}
+#panel.floating-panel > header .header-actions button[aria-pressed="true"]:enabled {background:rgba(var(--accent-rgb),.13);color:var(--accent);}
+#panel.floating-panel #hide-site .hide-caret {right:2px;bottom:4px;}
+#panel.floating-panel:not(.browsing) #sidebar-discussion-tools {
+	display:grid;
+	grid-template-columns:var(--control) 1fr var(--control);
+	align-items:center;
+	gap:0 8px;
+	height:auto;
+	padding:6px 12px 9px;
+	border-bottom:1px solid var(--border-soft);
+}
+#panel.floating-panel #minimize,
+#panel.floating-panel .app-discussion-meta .page-header-disclosure,
+#panel.floating-panel #comment-sort {
+	border:1px solid color-mix(in srgb,var(--text) 10%,transparent);
+	background:var(--glass);
+	color:var(--text);
+	box-shadow:var(--inset);
+	border-radius:999px;
+	box-sizing:border-box;
+	height:var(--control);
+	width:var(--control);
+}
+#panel.floating-panel #minimize {grid-area:1 / 1;}
+#panel.floating-panel #sidebar-discussion-meta {grid-area:1 / 3;}
+#panel.floating-panel .page-header-disclosure:is(.is-filtered,[aria-expanded="true"]) {color:var(--accent);background:rgba(var(--accent-rgb),.15);}
+#panel.floating-panel .discussion-switch {
+	grid-area:1 / 2;
+	display:flex;
+	justify-self:center;
+	border-radius:99px;
+	background:color-mix(in srgb,var(--text) 8%,transparent);
+	padding:3px;
+	width:min(100%,202px);
+	box-sizing:border-box;
+}
+#panel.floating-panel .discussion-switch button {
+	flex:1;
+	width:auto;
+	height:calc(var(--control) - 6px);
+	min-width:0;
+	padding:0;
+	font:550 12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;
+	color:var(--text);
+}
+#panel.floating-panel .discussion-switch button[aria-pressed="true"] {background:var(--accent);color:var(--accent-ink);box-shadow:var(--inset);}
+#panel.floating-panel .discussion-switch:has(#discussion-notes[hidden]) {background:none;}
+#panel.floating-panel .discussion-switch:has(#discussion-notes[hidden]) button {color:var(--text);box-shadow:none;background:none;font-weight:650;cursor:default;}
+#panel.floating-panel #sidebar-discussion-sort {grid-area:2 / 1 / 3 / 4;justify-self:start;}
+#panel.floating-panel .sidebar-extended-link {grid-area:2 / 2 / 3 / 4;justify-self:end;margin:8px 0 0;}
+#panel.floating-panel .page-sort {margin-top:8px;font-size:12px;}
+#panel.floating-panel .page-sort-label {position:absolute;clip-path:inset(50%);}
+#panel.floating-panel #comment-sort {width:auto;height:26px;padding:0 10px;font-weight:550;}
+#panel.floating-panel #comment-sort-value::before {content:"Sort: ";}
+#panel.floating-panel .page-sort .settings-select-menu {max-height:calc(var(--panel-height,100dvh) - 165px);overflow:auto;}
+#panel.floating-panel :is(#source-menu,.settings-select-menu,.hide-menu) {border-radius:14px;box-shadow:0 5px 22px #0002;}
+#panel.floating-panel :is(button,a):focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+#panel.floating-panel .header-actions button:enabled:active {opacity:.65;}
+#panel.floating-panel #comments {padding-top:0;background:var(--bg);}
+#panel.floating-panel :is(.comment-attribution,.app-discussion-byline) {font-size:11px;}
+#panel.floating-panel .comment-attribution {gap:6px;align-items:center;}
+#panel.floating-panel .comment-attribution a {text-decoration:none;}
+#panel.floating-panel .comment-author {font-weight:650;}
+#panel.floating-panel .comment-author a {color:var(--text);}
+#panel.floating-panel .comment-attribution-actions {margin-left:auto;}
+#panel.floating-panel .thread-mark {color:var(--muted);display:inline-flex;align-items:center;flex:none;font:700 10px/1 var(--app-ui-font);}
+#panel.floating-panel .thread-mark svg {width:14px;height:14px;}
+#panel.floating-panel .thread-mark:hover {color:var(--accent);}
+#panel.floating-panel .comment-attribution:has(.thread-mark) .comment-source {display:none;}
+#panel.floating-panel .comment-content > .text {line-height:1.45;margin-top:3px;}
+#panel.floating-panel:not(.browsing):has(#discussion-notes[aria-pressed="true"]) :is(#comments,#sidebar-discussion-sort,.sidebar-extended-link,#sidebar-discussion-meta,.compose-minimize) {display:none;}
+#panel.floating-panel:not(.browsing):has(#discussion-notes[aria-pressed="true"]) .compose-area {
+	display:flex;
+	flex-direction:column;
+	flex:1;
+	min-height:0;
+}
+#panel.floating-panel:has(#discussion-notes[aria-pressed="true"]) .sidebar-compose-bar:not([hidden]) {
+	flex:1;
+	min-height:0;
+	overflow:auto;
+	border-top:none;
+}
+#panel.floating-panel:has(#discussion-notes[aria-pressed="true"]) .sidebar-compose-bar > .private-composer {height:100%;}
+#panel.floating-panel #sheet-grabber {display:none;}
+#panel.floating-panel.is-sheet {
+	inset:auto auto var(--sheet-offset,0px) 0;
+	width:var(--sheet-width,100vw) !important;
+	height:var(--panel-height);
+	min-width:0;
+	max-width:none;
+	border-radius:26px 26px 0 0;
+	border-width:1px 0 0;
+	box-shadow:0 -4px 28px #0002,0 -1px 5px #0001;
+	padding-inline:env(safe-area-inset-left) env(safe-area-inset-right);
+}
+#panel.floating-panel.is-sheet #resize-handle {display:none;}
+#panel.floating-panel.is-sheet #sidebar-discussion-tools {padding-top:4px;}
+#panel.floating-panel.is-sheet .header-actions #browse-home-sync svg {width:20px;height:20px;}
+#panel.floating-panel.is-sheet #sheet-grabber {
+	display:grid;
+	place-items:center;
+	flex:none;
+	height:22px;
+	padding:0;
+	background:none;
+	color:var(--meta);
+	border:0;
+	cursor:grab;
+	touch-action:none;
+	user-select:none;
+	-webkit-user-select:none;
+}
+#sheet-grabber::before {content:"";width:36px;height:5px;background:currentColor;opacity:.45;border-radius:4px;}
+#panel.is-sheet > header {padding-top:0;}
+#panel.floating-panel.is-sheet #sheet-grabber:active {cursor:grabbing;}
+#panel.floating-panel.is-touch {--control:36px;font-size:15px;}
+#panel.floating-panel.is-touch .discussion-switch button {font-size:13px;}
+#panel.floating-panel.is-touch #comment-sort {font-size:13px;height:30px;}
+#panel.floating-panel.is-touch :is(.comment-attribution,.app-discussion-byline) {font-size:12px;}
+#panel.floating-panel.is-touch .comment-attribution .toggle {width:26px;height:26px;}
+#panel.floating-panel.is-touch .comment-attribution-actions {font-size:11px;}
+@media (prefers-reduced-transparency:reduce), (prefers-contrast:more) {
+	#panel.floating-panel:not(.app-docked) {background:var(--bg);--glass:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;}
+}
+@media (prefers-reduced-motion:no-preference) {
+	#panel.is-sheet.is-snapping {transition:height .26s cubic-bezier(.2,.85,.32,1);}
+}
+`;
+
+	function wireSidebarPanel(panel, ui) {
+		const grabber = ui.shadow.getElementById("sheet-grabber");
+		const close = ui.shadow.getElementById("minimize");
+		ui.shadow.getElementById("sidebar-discussion-tools").prepend(close);
+		const viewport = window.visualViewport;
+		const touch = navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
+		panel.classList.toggle("is-touch", touch);
+		let expanded = false;
+		let drag = null;
+		let medium, large;
+		let moved = false;
+		const setHeight = height => panel.style.setProperty("--panel-height", height + "px");
+		const snap = (full, animate = true) => {
+			expanded = full;
+			grabber.setAttribute("aria-expanded", String(full));
+			grabber.setAttribute("aria-label", full ? "Collapse panel" : "Expand panel");
+			panel.classList.toggle("is-snapping", animate);
+			setHeight(full ? large : medium);
+		};
+		const layout = () => {
+			const scale = Math.min(1, viewport?.scale || 1);
+			const sheet = innerWidth * scale <= 700 || (touch && innerHeight * scale <= 500 && innerWidth * scale < 1000);
+			panel.classList.toggle("is-sheet", sheet);
+			if (!sheet) {
+				drag = null;
+				panel.style.removeProperty("--panel-height");
+				return;
+			}
+			const zoom = Number(panel.style.zoom) || 1;
+			const height = (viewport?.height || innerHeight) / zoom;
+			large = Math.max(0, height - 10);
+			medium = Math.min(large, Math.max(335, Math.round(height * .53)));
+			panel.style.setProperty("--sheet-width", innerWidth / zoom + "px");
+			panel.style.setProperty("--sheet-offset", Math.max(0, (innerHeight - (viewport?.height || innerHeight) - (viewport?.offsetTop || 0)) / zoom) + "px");
+			if (!drag) snap(expanded, false);
+		};
+		layout();
+		ui.resetPanel = () => {
+			if (panel.classList.contains("is-sheet")) snap(false, false);
+		};
+		ui.expandPanel = () => {
+			if (panel.classList.contains("is-sheet")) snap(true);
+		};
+		grabber.onclick = event => {
+			if (moved && event.detail) return;
+			snap(!expanded);
+		};
+		grabber.onkeydown = event => {
+			if (!["ArrowUp", "ArrowDown", "Escape"].includes(event.key)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.key === "Escape") close.click();
+			else snap(event.key === "ArrowUp");
+		};
+		grabber.onpointerdown = event => {
+			if (!event.isPrimary || event.button !== 0) return;
+			moved = false;
+			grabber.setPointerCapture(event.pointerId);
+			drag = { id:event.pointerId, start:event.clientY, height:panel.offsetHeight, time:event.timeStamp };
+			panel.classList.remove("is-snapping");
+		};
+		grabber.onpointermove = event => {
+			if (drag?.id !== event.pointerId) return;
+			const distance = (event.clientY - drag.start) / sidebarZoom;
+			if (!moved && Math.abs(distance) < 4) return;
+			moved = true;
+			setHeight(Math.max(60, Math.min(large, drag.height - distance)));
+		};
+		grabber.onpointerup = event => {
+			if (drag?.id !== event.pointerId) return;
+			const distance = (event.clientY - drag.start) / sidebarZoom;
+			const speed = distance / Math.max(1, event.timeStamp - drag.time);
+			const projected = drag.height - distance - Math.max(-180, Math.min(180, speed * 120));
+			drag = null;
+			if (!moved) return;
+			if (projected < medium * .7) close.click();
+			else snap(projected >= (medium + large) / 2);
+		};
+		grabber.onlostpointercapture = () => {
+			if (!drag) return;
+			drag = null;
+			snap(expanded);
+		};
+		window.addEventListener("resize", layout);
+		viewport?.addEventListener("resize", layout);
+		viewport?.addEventListener("scroll", layout);
+		return () => {
+			window.removeEventListener("resize", layout);
+			viewport?.removeEventListener("resize", layout);
+			viewport?.removeEventListener("scroll", layout);
+		};
+	}
+
 	async function createSidebar({ pageMode = false, appMode = false } = {}) {
 		if (sidebar) {
 			sidebar._cleanup?.();
@@ -26993,18 +28952,6 @@ ${components.map((component) => component.toString()).join("\n")}
 	box-shadow:none;
 }
 
-#panel:not(.page-mode):not(.app-docked) {
-	border-radius:12px 0 0 12px;
-}
-
-#panel:not(.page-mode):not(.app-docked) > header {
-	border-top-left-radius:12px;
-}
-
-#panel:not(.page-mode):not(.app-docked) > #comments {
-	border-bottom-left-radius:12px;
-}
-
 #panel.page-mode > header {
 	position:sticky;
 	top:0;
@@ -27057,7 +29004,7 @@ ${CHROME_CSS}
 		justify-content:center;
 	}
 
-	#resize-handle::before {
+	#panel:not(.app-docked) #resize-handle::before {
 		content:"";
 		width:4px;
 		height:40px;
@@ -27147,6 +29094,32 @@ ${CHROME_CSS}
 	opacity:.12;
 }
 
+#panel #sidebar-discussion-tools .focus-mode-badge, #app .reader-discussion-tools .focus-mode-badge {
+	display:inline-flex;
+	grid-area:2 / 1 / 3 / 4;
+	justify-self:start;
+	align-items:center;
+	gap:6px;
+	width:auto;
+	height:28px;
+	padding:0 10px;
+	border:none;
+	border-radius:999px;
+	font:600 12px/1 var(--app-ui-font,system-ui);
+	color:var(--control-ink,var(--accent-ink));
+	background:var(--control-active,var(--accent));
+	cursor:pointer;
+	white-space:nowrap;
+}
+#panel.floating-panel #sidebar-discussion-tools .focus-mode-badge {margin-top:8px;}
+.focus-mode-badge svg {width:15px;height:15px;}
+.focus-mode-badge svg:last-child {width:12px;height:12px;}
+#panel #sidebar-discussion-tools .focus-mode-badge ~ #sidebar-discussion-sort,
+#panel:has(#discussion-notes[aria-pressed="true"]) #sidebar-discussion-tools .focus-mode-badge,
+#app .reader-discussion-tools > .focus-mode-badge ~ * {display:none!important;}
+@media (max-width:700px) {
+	#app .reader-discussion-tools .focus-mode-badge, #panel #sidebar-discussion-tools .focus-mode-badge {height:34px;font-size:13px;}
+}
 .app-discussion-focus-banner {
 	color:var(--meta);
 	margin:0 calc(-1 * var(--comments-gutter)) 9px;
@@ -28112,13 +30085,6 @@ ${COMPOSER_CSS}
 	height:16px;
 }
 
-#app .compose-area > .compose-toggle.app-head-icon {
-	border:0;
-	border-radius:50%;
-	background:var(--accent);
-	color:var(--accent-ink, #fff);
-}
-
 .compose-area > .compose-minimize {
 	position:absolute;
 	top:-6px;
@@ -28170,19 +30136,65 @@ ${COMPOSER_CSS}
 }
 
 ${TOAST_CSS}
-${appMode ? APP_CSS : SIDEBAR_SETTINGS_MODAL_CSS + SIDEBAR_HOME_CSS}
+${ARTICLE_NOTEPAD_CSS}
+:is(#panel.floating-panel, #app) .compact-actions {display:inline-flex;align-items:center;}
+:is(#panel.floating-panel, #app) .compact-actions :is(a,button) {
+	display:inline-grid;
+	place-items:center;
+	box-sizing:border-box;
+	width:24px;
+	height:24px;
+	border:0;
+	padding:0;
+	background:none;
+	color:var(--meta);
+	border-radius:50%;
+}
+#panel.floating-panel.is-touch .compact-actions :is(a,button) {width:30px;height:30px;}
+:is(#panel.floating-panel, #app) .compact-actions .item-action-link {font-size:0;}
+:is(#panel.floating-panel, #app) .compact-actions :is(.item-action-on,a:hover,button:hover) {background:rgba(var(--accent-rgb),.1);color:var(--accent);}
+#panel.floating-panel .comment-attribution .toggle {
+	display:inline-grid;
+	vertical-align:middle;
+	place-items:center;
+	width:21px;
+	height:21px;
+	font-size:0;
+	color:var(--meta);
+}
+#panel.floating-panel .comment-attribution .toggle::before {
+	content:"";
+	width:6px;
+	height:6px;
+	border:solid currentColor;
+	border-width:0 1.5px 1.5px 0;
+	transform:rotate(45deg);
+}
+#panel.floating-panel .comment-main:has(> .comment-content.hidden) > .comment-attribution .toggle::before {transform:rotate(-45deg);}
+#discussion-notes[hidden] {display:none!important;}
+#panel:has(> .article-notepad:not([hidden])) > :is(#comments, .compose-area) {display:none;}
+${appMode ? APP_CSS + READER_DISCUSSION_CSS : SIDEBAR_SETTINGS_MODAL_CSS + SIDEBAR_HOME_CSS}
+${docked ? "" : SIDEBAR_PANEL_CSS}
+${DISCUSSION_BRANCH_CSS}
 </style>
 
-${appMode ? appShellOpenHTML() : ""}<div id="panel"${appMode ? ' class="app-docked"' : pageMode ? ' class="page-mode"' : ""}>
+${appMode ? appShellOpenHTML() : ""}<div id="panel"${appMode ? ' class="app-docked"' : pageMode ? ' class="page-mode"' : ' class="floating-panel" role="region" aria-label="Backchannel"'}>
 
+${docked ? "" : '<button type="button" id="sheet-grabber" aria-label="Expand panel" aria-expanded="false" aria-controls="comments"></button>'}
 <div id="resize-handle" aria-hidden="true"></div>
 
 ${appMode ? appDiscussionHeaderHTML(`
-<span id="app-discussion-sort" class="app-discussion-sort"></span><span id="app-discussion-meta" class="app-discussion-meta"></span>
 <button id="app-discussion-sync-empty" class="app-head-icon" type="button" aria-label="Sync" title="Sync" hidden><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
 <button id="app-bar-compose" class="app-head-icon" type="button" aria-label="Comment and note composer" aria-expanded="false" title="Comment and note composer" hidden>${APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>')}</button>
 `) : headerHTML({ subtitle: true, minimize: !docked, browse: true })}
-${appMode ? "" : '<div id="sidebar-discussion-tools" class="app-discussion-header app-discussion-actions header-actions"><span id="sidebar-discussion-sort" class="app-discussion-sort"></span><span id="sidebar-discussion-meta" class="app-discussion-meta"></span></div>'}
+${appMode ? "" : `<div id="sidebar-discussion-tools" class="app-discussion-header app-discussion-actions header-actions">
+<span id="sidebar-discussion-sort" class="app-discussion-sort"></span>
+<span id="sidebar-discussion-meta" class="app-discussion-meta"></span>
+${pageMode ? "" : '<div class="discussion-switch" role="group" aria-label="Reading panel"><button id="discussion-comments" type="button" aria-pressed="true">Discussion</button>'}
+<button id="discussion-notes" type="button" aria-pressed="false" hidden>Notes</button>
+${pageMode ? "" : "</div>"}
+</div>`}
+${appMode ? ARTICLE_NOTEPAD_HTML : ""}
 ${appMode ? "" : `<div class="toast-viewport">${TOAST_HTML}</div>`}
 <div class="toast-layer">${appMode ? "" : `<div id="compose-dock" class="compose-dock" hidden><button id="compose-dock-close" class="compose-dock-close" type="button" aria-label="Close the composer" title="Close">&times;</button><div id="compose-dock-slot" class="compose-dock-slot"></div></div>`}</div>
 <div id="comments">
@@ -28192,19 +30204,15 @@ ${appMode ? "" : `<div class="toast-viewport">${TOAST_HTML}</div>`}
 </div>
 <div id="comments-content">Loading...</div>
 <div id="browse-view" class="browse-view${appMode ? "" : " browse-home"}">
-${appMode ? `<div class="browse-tabs" role="tablist">
-<button id="browse-tab-front" class="browse-tab is-current" type="button" role="tab">front\u00a0pages</button>
-<button id="browse-tab-queue" class="browse-tab is-collapsed" type="button" role="tab" aria-hidden="true" tabindex="-1">queue</button>
-<button id="browse-tab-collection" class="browse-tab is-collapsed" type="button" role="tab" aria-hidden="true" tabindex="-1">collection</button>
-</div>` : sidebarHomeChromeHTML()}
+${appMode ? "" : sidebarHomeChromeHTML()}
 <div id="browse-blend-note" class="browse-blend-note" hidden></div>
-<div id="browse-list"${appMode ? "" : ' class="reader-list" role="tabpanel" aria-labelledby="browse-tab-all"'}></div>
+<div id="browse-list"${appMode ? "" : ' class="reader-list" role="tabpanel" aria-labelledby="browse-tab-collection"'}></div>
 </div>
 ${appMode ? "" : '<div id="next-up" class="next-up hidden"></div>'}
 </div>
 ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussion-compose" class="app-compose-bar"></div>' : '<div id="sidebar-discussion-compose" class="sidebar-compose-bar" hidden></div>', appMode ? "app-discussion-compose" : "sidebar-discussion-compose")}
 
-		</div>${appMode ? "</div>" + appChinHTML() + "</div>" : settingsModalHTML()}
+		</div>${appMode ? "</div></div>" : settingsModalHTML()}
 `;
 
 		adoptStyles(shadow);
@@ -28235,7 +30243,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		let resizing = false;
 		let startX = 0;
 		let startWidth = 0;
-		let userResized = false;
 
 		const resizeHandle = shadow.querySelector("#resize-handle");
 
@@ -28268,7 +30275,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			);
 
 			panel.style.width = newWidth + "px";
-			userResized = true;
 
 			clearTimeout(resizeTimer);
 
@@ -28323,7 +30329,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			);
 
 			panel.style.width = newWidth + "px";
-			userResized = true;
 			e.preventDefault();
 
 			clearTimeout(resizeTimer);
@@ -28352,8 +30357,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			resizeHandle.addEventListener("touchcancel", onTouchEnd);
 		}
 
-		let wasPortrait = isPortraitPhone();
-
 		const clampSidebarWidth = () => {
 			if (docked) {
 				return;
@@ -28362,17 +30365,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			applySidebarZoom(panel);
 
 			const maxWidth = maxSidebarWidth() / sidebarZoom;
-			const portrait = isPortraitPhone();
-
-			if (portrait !== wasPortrait) {
-				wasPortrait = portrait;
-
-				if (portrait && !userResized) {
-					panel.style.width = maxWidth + "px";
-					return;
-				}
-			}
-
+			if (panel.classList.contains("is-sheet") || isPortraitPhone()) return;
 			if (panel.offsetWidth > maxWidth) {
 				panel.style.width = maxWidth + "px";
 			}
@@ -28386,11 +30379,16 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 
 		window.addEventListener("resize", clampSidebarWidth);
 		window.visualViewport?.addEventListener("resize", onViewportResize);
-		const flushDrafts = () => flushComposerDrafts(shadow).catch(console.error);
+		const flushDrafts = () => {
+			for (const session of pendingNotepads.values()) session.action({ action: "flush" });
+			flushComposerDrafts(shadow).catch(console.error);
+		};
 		window.addEventListener("pagehide", flushDrafts);
 
+		let stopPanel;
 		host._cleanup = () => {
 			destroyed = true;
+			stopPanel?.();
 			closeSettings();
 			flushDrafts();
 			window.removeEventListener("pagehide", flushDrafts);
@@ -28416,7 +30414,14 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		if (minimizeButton) {
 			minimizeButton.onclick = async () => {
 				closeBrowseRowMenus(shadow);
+				closeSourceMenu(shadow);
+				if (!prefersReducedMotion() && panel.animate && host.style.display !== "none") {
+					const transform = panel.classList.contains("is-sheet") ? "translateY(100%)" : "translateX(100%)";
+					await panel.animate([{opacity:1}, {transform, opacity:0}], {duration:150, easing:"ease-in"}).finished.catch(() => {});
+					if (destroyed) return;
+				}
 				host.style.display = "none";
+				ui.resetPanel?.();
 				clearArticleAnnotations();
 				closeSettings();
 
@@ -28451,58 +30456,19 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			headerSubtitle: shadow.querySelector("#header-subtitle"),
 			filterBanner,
 			filterBannerQuote,
-			browseHome: appMode ? null : { view: "all", frontView: "all", unreadViews: new Set(["all"]), sequence: 0, rows: [], seen: {} },
+			clearFilterButton,
+			browseHome: appMode ? null : { view: "collection", sequence: 0 },
 		};
 
-		const browseToggle = shadow.querySelector("#browse-toggle");
-
-		if (browseToggle) {
-			browseToggle.onclick = (event) => {
-				const browsing = isBrowsing(ui);
-				if (!browsing && currentSidebarTopic() && !sidebarTopicView.alert && event.target?.closest?.(".wordmark-where")) {
-					closeSidebarTopic(ui).catch(console.error);
-					return;
-				}
-				const where = shadow.querySelector(".wordmark-where");
-				const target = browsing ? where && where.clientWidth < where.scrollWidth ? ".wordmark-root, .wordmark-where" : ".wordmark-where" : ".wordmark-root";
-
-				if (
-					event.detail &&
-					shadow.querySelector("#panel")?.classList.contains("has-trail") &&
-					!event.target?.closest?.(target)
-				) {
-					return;
-				}
-
-				setBrowseMode(ui, !browsing);
-			};
-		}
-
-		for (const [id, tab] of [
-			["#browse-tab-front", "front"],
-			["#browse-tab-queue", "queue"],
-			["#browse-tab-collection", "collection"],
-		]) {
-			const button = shadow.querySelector(id);
-
-			if (button) {
-				button.onclick = () => {
-					const from = BROWSE_TAB_ORDER.indexOf(browseTab || "front");
-					const to = BROWSE_TAB_ORDER.indexOf(tab);
-
-					if (from === to) {
-						return;
-					}
-
-					scrollBrowseToTop(ui);
-					slideBrowseList(ui, to > from ? 1 : -1, () =>
-						renderBrowseView(ui, { tab }),
-					);
-				};
-			}
-		}
-
+		if (!docked) stopPanel = wireSidebarPanel(panel, ui);
 		if (ui.browseHome) {
+			updateSidebarAppLink(ui);
+			shadow.getElementById("browse-toggle").addEventListener("click", () => updateSidebarAppLink(ui));
+			shadow.getElementById("sidebar-library").onclick = () => setBrowseMode(ui, !isBrowsing(ui));
+			shadow.querySelector(".wordmark-where").onclick = () => {
+				if (isBrowsing(ui)) setBrowseMode(ui, false);
+				else if (currentSidebarTopic() && !sidebarTopicView.alert) closeSidebarTopic(ui).catch(console.error);
+			};
 			mountSidebarPageSave(shadow);
 			wireBrowseHome(ui);
 		}
@@ -28898,25 +30864,37 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		}
 	}
 
+	// #region hnewhere-test-export
 	const COMPOSE_RICH_TAGS = "i, em, b, strong, u, s, strike, del, pre, blockquote";
 
-	function composeMarkup(root) {
+	function composeMarkup(root, note = false) {
+		const tags = COMPOSE_RICH_TAGS + ", div, p" + (note ? ", h1, h2, h3, h4, h5, h6, ol, ul, li, code" : "");
 		const encode = (node) => {
 			if (node.nodeType === Node.TEXT_NODE) return escapeHTML(node.data);
 			if (node.nodeType !== Node.ELEMENT_NODE) return "";
 			const tag = node.localName === "strike" ? "s" : node.localName;
 			if (tag === "br") return "<br>";
 			const contents = Array.from(node.childNodes, encode).join("");
-			return node.matches(COMPOSE_RICH_TAGS + ", div, p") ? "<" + tag + ">" + contents + "</" + tag + ">" : contents;
+			if (note && tag === "a") {
+				try {
+					const url = new URL(node.getAttribute("href"));
+					if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+						return '<a href="' + escapeHTML(url.href) + '">' + contents + "</a>";
+					}
+				} catch {}
+			}
+			return node.matches(tags) ? "<" + tag + ">" + contents + "</" + tag + ">" : contents;
 		};
 		return Array.from(root.childNodes, encode).join("");
 	}
 
-	function cleanComposeMarkup(html) {
+	function cleanComposeMarkup(html, note = false) {
 		const template = document.createElement("template");
 		template.innerHTML = html;
-		return composeMarkup(template.content);
+		return composeMarkup(template.content, note);
 	}
+
+	// #endregion hnewhere-test-export
 
 	function composeDraft(field) {
 		const text = composeFieldText(field);
@@ -28925,7 +30903,16 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 
 	function noteFromComposeDraft(draft) {
 		const note = noteFromText(typeof draft === "string" ? draft : draft.text);
-		if (!note.exact && typeof draft.rich === "string") note.rich = cleanComposeMarkup(draft.rich);
+		if (typeof draft.rich === "string") {
+			const rich = cleanComposeMarkup(draft.rich);
+			if (!note.exact) note.rich = rich;
+			else if (note.text) {
+				const template = document.createElement("template");
+				template.innerHTML = rich;
+				const body = noteFromText(notepadMarkdown(template.content)).text;
+				if (body) note.rich = notepadHTML(body);
+			}
+		}
 		return note;
 	}
 
@@ -29060,6 +31047,8 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		let choices = "";
 		let popup = null;
 		let confirmQuote = false;
+		const pad = root.querySelector(".article-notepad");
+		const receivePad = wireArticleNotepad(pad, notepad => send({ notepad }));
 		const say = (message, error = false) => {
 			status.textContent = message;
 			status.classList.toggle("hidden", !message);
@@ -29110,8 +31099,35 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		window.addEventListener("pagehide", closePopup);
 		syncComposeSendable(box);
 		return (data) => {
+			if (data.notepad) {
+				const ready = pad.querySelector(".article-note-formatted").isContentEditable;
+				receivePad(data.notepad);
+				if (!ready && !pad.hidden && typeof data.notepad.text === "string") {
+					const editor = pad.querySelector('.article-note-source:not([hidden]), [contenteditable="true"]:not([hidden])');
+					requestAnimationFrame(() => {
+						if (!editor || pad.hidden || pad.contains(document.activeElement)) return;
+						if (editor.isContentEditable) document.getSelection()?.collapse(editor, 0);
+						editor.focus({ preventScroll: true });
+					});
+				}
+				return;
+			}
 			if (data.options) {
-				const { canNote, theme, darkClass, phone, viewportScale } = data.options;
+				const open = data.options.notesOpen;
+				if (open === pad.hidden) {
+					pad.hidden = !open;
+					box.hidden = open;
+					send({ notepad: { action: open ? "open" : "flush" } });
+				}
+				const { canNote, theme, darkClass, phone, viewportScale, selectedQuote } = data.options;
+				if (selectedQuote && field.dataset.selection !== selectedQuote.id) {
+					field.dataset.selection = selectedQuote.id;
+					const quote = selectedQuote.text.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n";
+					if (field.localName === "textarea") field.value = quote + field.value;
+					else field.prepend(document.createTextNode(quote));
+					field.focus();
+					if (field.isContentEditable) root.getSelection()?.collapse(field, field.childNodes.length);
+				}
 				if (choices !== data.options.choices) closeComposeTargets(box);
 				choices = data.options.choices;
 				targets = data.options.targets;
@@ -29208,9 +31224,13 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		${DISCUSSION_CHOICE_CSS}
 		${COMPOSER_CSS}
 		${COMPACT_COMPOSER_CSS}
+		${ARTICLE_NOTEPAD_CSS}
 		html {overflow-x:hidden;}
 		.sidebar-composer {margin:0;padding:2px;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
 		.sidebar-composer:not(.is-ready) {visibility:hidden;}
+		.sidebar-composer:not(.is-window) .article-notepad:not([hidden]) {display:flex;flex-direction:column;box-sizing:border-box;height:calc(100dvh - 4px);min-height:140px;}
+		.sidebar-composer .article-notepad :is(.article-note-formatted,.article-note-source) {flex:1;min-height:48px;max-height:none;border:none;resize:none;}
+		.sidebar-composer .article-notepad :is(.article-note-formatted,.article-note-source):focus {outline:none;caret-color:var(--accent);}
 		.sidebar-composer.is-phone {${PHONE_COMPOSER_FIELD_CSS}}
 		.sidebar-composer.is-phone .compose-field:not(:focus-within, :has(> .composer-text:not([data-empty]), > .composer-formatting:not([hidden]))) {
 			--composer-actions-display:none;
@@ -29253,13 +31273,13 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 	}
 
 	function sidebarComposerDocument(connectKey, readyKey) {
-		const controls = [escapeHTML, closeComposeTargets, composeFieldText, setComposeFieldState, setComposeFieldDraft,
+		const controls = [escapeHTML, markdownAnchor, markdownImage, markdownInline, markdownToHTML, notepadHTML, notepadMarkdown, wireArticleNotepad, closeComposeTargets, composeFieldText, setComposeFieldState, setComposeFieldDraft,
 			composeMarkup, cleanComposeMarkup, composeDraft, commentSupportsComposeFormat, composePostText, syncComposeSendable, setComposeOptions,
 			composePlaceholder, wireComposerFormatting, wireComposeControls, wireSidebarComposerClient, paintSidebarFrameTheme, sidebarComposerFrame];
 		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>${SIDEBAR_COMPOSER_CSS}</style><body class="sidebar-composer app-compose-bar">
-${composeBoxHTML({ canComment: true, canNote: true, placeholder: "" })}
+${composeBoxHTML({ canComment: true, canNote: true, placeholder: "" })}${ARTICLE_NOTEPAD_HTML}
 <script>
 let composeTargetsMenu = null;
 const COMPOSE_RICH_TAGS = ${JSON.stringify(COMPOSE_RICH_TAGS)};
@@ -29268,8 +31288,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 </script></body></html>`;
 	}
 
-	function sidebarComposerOptions({ targets, canNote }, theme, phone, viewportScale) {
+	function sidebarComposerOptions({ targets, canNote, selectedQuote, notesOpen }, theme, phone, viewportScale) {
 		return {
+			notesOpen: Boolean(notesOpen && canNote),
+			selectedQuote: selectedQuote && { id: selectedQuote.id, text: selectedQuote.text },
 			targets: targets.map(({ key, source }) => ({ key, source })),
 			choices: targets.length > 1 ? composeCommentChoices(targets) : "",
 			canNote,
@@ -29280,7 +31302,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 	}
 
-	async function submitSidebarComposition(data, { targets, canNote, ui, context = null }, reply) {
+	async function submitSidebarComposition(data, { targets, canNote, ui, context = null, selectedQuote }, reply) {
 		const finish = (message, saved = false, confirmQuote = false) =>
 			reply({ message, saved, error: !saved, confirmQuote, done: true, closePopup: true });
 		if (typeof data?.text !== "string" || data.text.length > 20000 || !data.text.trim()) {
@@ -29294,11 +31316,13 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					finish("Write something first.");
 					return;
 				}
-				if (note.exact && !data.confirmQuote && (context || !anchorNoteQuote(note.exact))) {
+				const anchor = note.exact && selectedQuote?.text.replace(/\s+/g, " ").trim() === note.exact ? selectedQuote : null;
+				if (note.exact && !anchor && !data.confirmQuote && (context || !anchorNoteQuote(note.exact))) {
 					finish("Press note again to keep the quotation without a highlight.", false, true);
 					return;
 				}
-				await writeNote(note, context);
+				if (anchor) await writeSidebarSelectionNote(note, anchor, context);
+				else await writeNote(note, context);
 				finish("Note saved.", true);
 				return;
 			}
@@ -29332,7 +31356,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		document.documentElement.lang = "en";
 		document.body.className = "sidebar-composer app-compose-bar";
 		document.body.classList.toggle("is-window", standalone);
-		document.body.innerHTML = composeBoxHTML({ canComment: true, canNote: true, placeholder: "" });
+		document.body.innerHTML = composeBoxHTML({ canComment: true, canNote: true, placeholder: "" }) + ARTICLE_NOTEPAD_HTML;
 		if (!adoptStyle(document, SIDEBAR_COMPOSER_CSS)) {
 			const style = document.createElement("style");
 			style.textContent = SIDEBAR_COMPOSER_CSS;
@@ -29371,7 +31395,15 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		mountSidebarComposerPage(true);
 		const phone = matchMedia("(max-width: 700px), (pointer: coarse)");
-		const receive = wireSidebarComposerClient(document, (data) => submitSidebarComposition(data, staged, receive));
+		const report = notepad => receive({ notepad });
+		const session = articleNotepadSession(staged.context, report);
+		const receive = wireSidebarComposerClient(document, data => {
+			if (!data.notepad) return submitSidebarComposition(data, staged, receive);
+			if (!staged.canNote || !staged.notesOpen) return;
+			if (data.notepad.action === "open") session.connect(report);
+			else session.action(data.notepad);
+		});
+		window.addEventListener("pagehide", () => session.action({action: "flush"}));
 		const update = () => receive({ options: sidebarComposerOptions(staged, staged.theme, phone.matches, window.visualViewport?.scale || 1) });
 		update();
 		phone.addEventListener("change", update);
@@ -29395,6 +31427,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		const host = document.createElement("div");
 		host.dataset.loading = "";
+		host.className = "private-composer";
 		const panel = bar.closest("#panel");
 		const panelZoom = () => Number(panel?.style.zoom) || 1;
 		let frameZoom = panelZoom();
@@ -29412,19 +31445,28 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		let viewportScale = visual?.scale || 1;
 		let nonce = "";
 		let activePort = null;
+		let session = null;
+		let openWindow = null;
 		let stopFrame = null;
 		let disposed = false;
 		const active = () => !disposed && ui.sidebarComposer === composer && bar.isConnected && sameURL(pageHref(), composer.article.url);
 		const composer = ui.sidebarComposer = {
 			article, targets, canNote,
+			focusNotes() {
+				root.querySelector("iframe")?.focus({ preventScroll: true });
+			},
 			update() {
 				viewportScale = visual?.scale || 1;
+				const frame = root.querySelector("iframe");
+				if (frame) frame.style.height = composer.notesOpen && panel.classList.contains("floating-panel") ? "100%" : "";
+				if (openWindow) openWindow.textContent = composer.notesOpen ? "Open notes in Backchannel" : "Open composer in Backchannel";
 				frameZoom = panelZoom();
 				host.style.zoom = frameZoom === 1 ? "" : String(1 / frameZoom);
 				activePort?.postMessage({ options: sidebarComposerOptions(composer, { ...sidebarFrameTheme(ui.shadow), zoom: frameZoom }, phone.matches, viewportScale) });
 			},
 			dispose() {
 				disposed = true;
+				session?.action({ action: "flush" });
 				themeObserver.disconnect();
 				zoomObserver.disconnect();
 				phone.removeEventListener("change", composer.update);
@@ -29449,7 +31491,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			const open = document.createElement("button");
 			open.type = "button";
 			open.className = "settings-button";
-			open.textContent = "Open composer in Backchannel";
+			openWindow = open;
+			open.textContent = composer.notesOpen ? "Open notes in Backchannel" : "Open composer in Backchannel";
 			open.onclick = async (event) => {
 				if (!event.isTrusted || !active()) return;
 				const popup = window.open("about:blank", "_blank", "width=640,height=420,resizable=yes,scrollbars=yes");
@@ -29464,7 +31507,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				try {
 					await stageBridgePayload(key, {
 						kind: "sidebar-composer-window", context: { link, title, site },
-						targets, canNote: composer.canNote, theme: sidebarFrameTheme(ui.shadow),
+						targets, canNote: composer.canNote, selectedQuote: composer.selectedQuote, notesOpen: composer.notesOpen, theme: sidebarFrameTheme(ui.shadow),
 					});
 					if (popup.closed) {
 						await clearBridgePayload(key);
@@ -29557,6 +31600,16 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					frame.height = String(Math.max(34, Math.min(room, Math.ceil(data.height))));
 					return;
 				}
+				if (data?.notepad) {
+					if (data.notepad.action === "flush") return session?.action(data.notepad);
+					if (!composer.notesOpen || !composer.canNote) return;
+					const report = notepad => { if (!disposed && activePort === port) port.postMessage({ notepad }); };
+					if (data.notepad.action === "open") {
+						session = articleNotepadSession(openPageContext(), report);
+						session.connect(report);
+					} else session?.action(data.notepad);
+					return;
+				}
 				if (sending) return;
 				if (bar.hidden || bar.closest("#panel").classList.contains("browsing")) {
 					port.postMessage({ message: "Return to Discussion to send.", error: true, done: true, closePopup: true });
@@ -29577,6 +31630,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 	function mountComposeBox(ui, stories, settings, before, kept = null, { anticipateReplies = false } = {}) {
 		const canNote = Boolean(settings.notepad);
+		showDiscussionNotepad(ui, canNote);
 		if (!appState) {
 			mountSidebarComposer(ui, replyTargets(stories), canNote);
 			return null;
@@ -30642,21 +32696,271 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 	}
 
+	function timelineMenuIcon(label) {
+		return ({
+			"Open": "read", "Open in new tab": "open", "View links": "list", "Select links": "select",
+			"Hide": "hide", "Queue": "queue", "Queued": "unqueue", "Unqueue": "unqueue",
+			"Save": "save", "Unsave": "unsave", "Remove": "delete", "Mark as seen": "seen",
+			"Report incorrect topic…": "flag", "Copy link": "copy", "Select link": "select",
+		})[label];
+	}
+
+	function commentActionIcon(name) {
+		const icon = path => `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.4" fill="none"><path d="${path}"/></svg>`;
+		switch (name) {
+			case "reply": return icon("M6 3 1.5 7.5 6 12V9c4 0 6 1 8.5 4C14 7 11 6 6 6Z");
+			case "collapse": return icon("m3 10 5-5 5 5");
+			case "expand": return icon("m3 6 5 5 5-5");
+			case "upvote": return icon("M8 14V2M3 7l5-5 5 5");
+			case "downvote": return icon("M8 2v12m-5-5 5 5 5-5");
+			case "undo": return icon("M6 2 2 6l4 4M2 6h7a5 5 0 0 1 0 10");
+			case "save": return icon("M3.5 2h9v12L8 11l-4.5 3z");
+			case "unsave": return icon("M3.5 5.5V14L8 11l4.5 3v-1M6 2h6.5v7M1.5 1.5l13 13");
+			case "open": return APP_OPEN_ICON;
+			case "read": return icon("M8 4Q5 2 1 3v10q4-1 7 1 3-2 7-1V3Q11 2 8 4v10");
+			case "list": return icon("M2 4h.5M2 8h.5M2 12h.5M6 4h8M6 8h8M6 12h8");
+			case "hide": return icon("M2 2l12 12M6 4q5-2 9 4l-2 2M3 6 1 8q4 6 10 4");
+			case "queue": return icon("M2 3h12M2 7h8M2 11h5M9 12h6m-3-3v6");
+			case "unqueue": return icon("M2 3h12M2 7h8M2 11h5M9 12h6");
+			case "delete": return icon("M2 4h12M6 2h4M4 4l1 10h6l1-10M7 7v4m2-4v4");
+			case "flag": return icon("M3 14V2c4-2 6 2 10 0v7c-4 2-6-2-10 0");
+			case "copy": return icon("M5 11H2V2h8v3M6 5h8v9H6z");
+			case "seen": return icon("m2 8 4 4L14 4");
+			case "select": return icon("M8 1a7 7 0 1 0 .01 0M5 8l2 2 4-4");
+			default: return icon("M8 1v3m0 8v3M1 8h3m8 0h3M8 2.5a5.5 5.5 0 1 0 .01 0M8 7a1 1 0 1 0 .01 0");
+		}
+	}
+
 	function commentBylineActionsHTML(comment, discussion, { topic = false, permalink = "" } = {}) {
 		if (comment.local) {
-			return '<span class="comment-attribution-actions"><a class="edit-note-link" href="#">edit</a> | <a class="delete-note-link" href="#">delete</a> <span class="toggle">[–]</span></span>';
+			return '<span class="comment-attribution-actions"><a class="edit-note-link" href="#">edit</a> | <a class="delete-note-link" href="#">delete</a>' +
+				(appState ? "" : ' <span class="toggle">[–]</span>') + '</span>';
 		}
-		const control = (name) => topic
-			? `<button class="item-action-link ${name}-link" type="button">${name}</button>`
-			: `<a class="${name}-link" href="#">${name}</a>`;
-		const reply = !getSource(comment.source)?.capabilities.reply ? "" : appState || topic
-			? "| " + control("reply")
-			: permalink ? `| <a href="${escapeHTML(permalink)}" target="_blank" rel="noopener noreferrer">reply at source</a>` : "";
+		const control = name => {
+			const title = name === "reply" ? "Reply" : "Focus on comment";
+			const label = (appState ? commentActionIcon(name) : "") + name;
+			return topic
+				? `<button class="item-action-link ${name}-link" type="button" title="${title}">${label}</button>`
+				: `<a class="${name}-link" href="#" title="${title}">${label}</a>`;
+		};
+		if (appState) {
+			const reply = getSource(comment.source)?.capabilities.reply ? control("reply") : "";
+			const save = saveButtonHTML({ ...commentSaveInfo(comment, discussion), id:String(comment.id), source:comment.source });
+			const vote = getSource(comment.source)?.capabilities.vote && !comment.deleted
+				? `<span class="comment-vote-controls vote-controls reader-comment-vote hidden" data-hn-vote-source="${escapeHTML(comment.source)}" data-hn-vote-story-id="${escapeHTML(String(discussion.id))}" data-hn-vote-item-id="${escapeHTML(String(comment.id))}"></span>` : "";
+			return `<span class="comment-attribution-actions compact-actions">${reply}${control("focus")}${vote}${save}</span>`;
+		}
+		const reply = permalink && getSource(comment.source)?.capabilities.reply
+			? `| <a href="${escapeHTML(permalink)}" target="_blank" rel="noopener noreferrer">reply at source</a>` : "";
 		const save = itemActionLinksHTML(String(comment.id), comment.source || "hn", commentSaveInfo(comment, discussion));
-		const toggle = topic
-			? '<button class="toggle app-topic-collapse item-action-link" type="button" aria-label="Collapse comment" aria-expanded="true">[–]</button>'
-			: '<span class="toggle">[–]</span>';
-		return `<span class="comment-attribution-actions">${reply} | ${control("focus")} ${save} ${toggle}</span>`;
+		return `<span class="comment-attribution-actions">${reply} | ${control("focus")} ${save} <span class="toggle">[–]</span></span>`;
+	}
+
+	function sidebarThreadMark(comment, discussion) {
+		const source = comment.source || discussion.source;
+		const icon = COMMENT_SOURCE_ICONS[source];
+		if (!icon) return "";
+		const label = escapeHTML(discussion.label || getSource(source)?.label || source);
+		const href = discussionURL(discussion);
+		const attrs = `class="thread-mark" data-source="${escapeHTML(source)}" title="${label}"`;
+		return href ? `<a ${attrs} aria-label="Open ${label} discussion" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">${icon}</a>`
+			: `<span ${attrs}>${icon}</span>`;
+	}
+
+	function sidebarCommentActions(comment, discussion, permalink) {
+		const reply = permalink && getSource(comment.source)?.capabilities.reply
+			? `<a class="reply-at-source" href="${escapeHTML(permalink)}" target="_blank" rel="noopener noreferrer" title="Reply at source" aria-label="reply at source">${commentActionIcon("reply")}</a>` : "";
+		const save = saveButtonHTML({ ...commentSaveInfo(comment, discussion), id:String(comment.id), source:comment.source });
+		return `<span class="comment-attribution-actions compact-actions">${reply}<a class="focus-link" href="#" title="Focus on comment" aria-label="Focus on comment">${commentActionIcon("focus")}</a><button type="button" class="toggle" aria-expanded="true" aria-label="Collapse comment">[–]</button>${save}</span>`;
+	}
+
+	function fitCommentBranch(node, limit) {
+		const depth = Number(node.dataset.branch);
+		node.classList.toggle("branch-terminal", depth >= limit);
+		node.classList.toggle("branch-flat", depth > limit);
+	}
+
+	let discussionSizes;
+	function observeDiscussionSize(list) {
+		discussionSizes ??= new ResizeObserver(resizeDiscussions);
+		discussionSizes.observe(list);
+	}
+
+	function resizeDiscussions(entries) {
+		for (const { target, contentRect } of entries) {
+			const width = contentRect.width;
+			if (!width) continue;
+			const reserve = window.innerWidth <= 700 ? 232 : 206;
+			const limit = Math.max(1, Math.floor(Math.min(width * .34, width - reserve) / 20));
+			if (Number(target.dataset.branchLimit) === limit) continue;
+			requestAnimationFrame(() => {
+				if (!target.isConnected) return;
+				target.dataset.branchLimit = limit;
+				target.style.setProperty("--branch-limit", limit);
+				if (target.classList.contains("app-topic-comments")) layoutTopicBranches(target);
+				else for (const node of target.querySelectorAll("[data-branch]")) fitCommentBranch(node, limit);
+			});
+		}
+	}
+
+	function setCommentBranch(node, depth, parent, main, limit) {
+		node.dataset.branch = depth;
+		node.style.setProperty("--depth", depth);
+		fitCommentBranch(node, limit);
+		if (depth < 2 || !parent) return;
+		const author = parent.querySelector(".comment-author")?.textContent.trim() || "Anonymous";
+		const button = document.createElement("button");
+		button.className = "branch-parent";
+		button.type = "button";
+		button.innerHTML = commentActionIcon("reply");
+		button.append(author);
+		button.setAttribute("aria-label", "Show parent comment by " + author);
+		button.onclick = () => {
+			parent.scrollIntoView({ block:"start" });
+			parent.querySelector(".thread-mark")?.focus({ preventScroll:true });
+		};
+		main.insertBefore(button, main.querySelector(".comment-content, .app-topic-comment-body"));
+	}
+
+	function wireCommentMenu(meta, toggle, original) {
+		const layout = meta.closest(".comment-layout");
+		const focus = meta.querySelector(".focus-link");
+		const reply = meta.querySelector(".reply-link");
+		const vote = meta.querySelector(".reader-comment-vote");
+		const save = meta.querySelector('[data-item-action="save"]');
+		if (!layout || !focus || !save) return;
+		const button = document.createElement("button");
+		button.className = "comment-more";
+		button.type = "button";
+		button.setAttribute("aria-label", "Comment actions");
+		button.setAttribute("aria-haspopup", "menu");
+		button.setAttribute("aria-expanded", "false");
+		button.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>';
+		meta.append(button);
+		focus.hidden = save.hidden = true;
+		if (reply) reply.hidden = true;
+		const external = meta.querySelector(".reply-at-source");
+		if (external) external.hidden = true;
+		if (toggle.classList.contains("toggle")) toggle.hidden = true;
+
+		function open(point = null) {
+			const wasOpen = button.getAttribute("aria-expanded") === "true";
+			closeAppRowMenu();
+			layout.getRootNode().querySelector(".sidebar-comment-menu")?.hidePopover();
+			if (!point && wasOpen) return;
+			const menu = appState ? appState.ui.shadow.getElementById("app-row-menu") : document.createElement("div");
+			let close = closeAppRowMenu;
+			button.setAttribute("aria-expanded", "true");
+			menu.setAttribute("aria-label", "Comment actions");
+			if (appState) menu.dataset.comment = "1";
+			else {
+				menu.className = "dropdown sidebar-comment-menu";
+				menu.addEventListener("click", event => {
+					if (!event.isTrusted) event.stopImmediatePropagation();
+				}, true);
+				menu.setAttribute("role", "menu");
+				menu.popover = "manual";
+				const root = layout.getRootNode();
+				const dismiss = new AbortController();
+				close = () => {
+					dismiss.abort();
+					button.setAttribute("aria-expanded", "false");
+					menu.remove();
+				};
+				const outside = event => {
+					const path = event.composedPath();
+					if (!path.includes(menu) && !path.includes(button)) close();
+				};
+				const pageClick = event => {
+					if (!event.composedPath().includes(root.host)) close();
+				};
+				const options = { capture:true, signal:dismiss.signal };
+				root.addEventListener("pointerdown", outside, options);
+				document.addEventListener("pointerdown", pageClick, options);
+				const anchor = button.getBoundingClientRect();
+				root.addEventListener("scroll", event => {
+					const current = button.getBoundingClientRect();
+					if (current.x !== anchor.x || current.y !== anchor.y) outside(event);
+				}, options);
+				menu.addEventListener("beforetoggle", event => {
+					if (event.newState === "closed") close();
+				});
+				layout.append(menu);
+				menu.showPopover();
+			}
+			const url = original || layout.querySelector("a.thread-mark")?.href;
+			const votes = readerVoteOptions.get(vote) || [];
+			const collapsed = toggle.getAttribute("aria-expanded") === "false";
+			const saved = save.classList.contains("item-action-on");
+			showAppMenu(menu, button, [
+				{ label: collapsed ? "Expand" : "Collapse", symbol: collapsed ? "expand" : "collapse", run: () => toggle.click() },
+				{ label: "Focus comment", symbol: "focus", run: () => focus.click() },
+				{ label: saved ? "Unsave comment" : "Save comment", symbol: saved ? "unsave" : "save", disabled:save.disabled, run: () => submitItemAction(save).catch(console.error) },
+				...(external ? [{ label: "Reply at source", symbol: "reply", href: external.href }] : []),
+				...(reply ? [{ label: reply.classList.contains("is-open") ? "Close reply" : "Reply", symbol: "reply", run: () => reply.click() }] : []),
+				...(votes.length ? [{ rule: true }, ...votes.map(option => ({ ...option, disabled: vote.dataset.votePending === "1" }))] : []),
+				{ rule: true },
+				{ label: "Open in original source", symbol: "open", href:url, disabled:!url },
+			], { point, close });
+		}
+		button.onclick = event => {
+			event.stopPropagation();
+			open();
+		};
+		layout.addEventListener("contextmenu", event => {
+			if (event.target.closest("a, input, textarea, [contenteditable=true], button:not(.comment-more)") ||
+				(layout.getRootNode().getSelection?.() || document.getSelection())?.toString().trim()) return;
+			event.preventDefault();
+			event.stopPropagation();
+			open(event.clientX || event.clientY ? { x:event.clientX, y:event.clientY } : null);
+		});
+	}
+
+	const COMMENT_GUTTER = '<button class="comment-gutter" type="button" aria-label="Collapse comment" aria-expanded="true"></button>';
+
+	function paintCommentToggle(toggle, collapsed) {
+		if (!toggle.classList.contains("comment-gutter")) toggle.textContent = collapsed ? "[+]" : "[–]";
+		if (toggle.localName === "button") {
+			toggle.setAttribute("aria-expanded", String(!collapsed));
+			toggle.setAttribute("aria-label", collapsed ? "Expand comment" : "Collapse comment");
+			toggle.closest("[data-branch],li.comment-layout")?.classList.toggle("branch-folded", collapsed);
+		}
+	}
+
+	function wireCommentCollapse(meta, column, toggle) {
+		let pressedAt = null;
+
+		column.addEventListener("click", (event) => {
+			if (!event.target.closest(".vote-controls, a, button")) {
+				toggle.click();
+			}
+		});
+
+		meta.addEventListener("pointerdown", (event) => {
+			pressedAt = { x: event.clientX, y: event.clientY };
+		});
+
+		meta.addEventListener("click", (event) => {
+			const moved = pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > 4;
+			const selected = (meta.getRootNode().getSelection?.() || document.getSelection())?.toString().trim();
+
+			pressedAt = null;
+
+			if (
+				moved ||
+				selected ||
+				event.detail > 1 ||
+				event.metaKey ||
+				event.ctrlKey ||
+				event.shiftKey ||
+				event.altKey ||
+				event.target.closest("a, button, input, label, .toggle, .vote-controls")
+			) {
+				return;
+			}
+
+			toggle.click();
+		});
 	}
 
 	async function renderComment(
@@ -30668,6 +32972,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		collapsedKeys = new Set(),
 		generation = sidebarGeneration,
 		parentKey = null,
+		branchContainer = container,
 	) {
 		const comment = await thread.getComment(key);
 
@@ -30702,17 +33007,19 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			!isLocalSource && Boolean(getSource(voteSourceID)?.capabilities.vote);
 		const permalink = commentPermalink(comment, discussion);
 		const age = timeAgo(comment.createdAt);
+		const compact = !isLocalSource && !appState && !pageModeActive;
 
 		div.innerHTML = commentLayoutHTML(`
       <span class="comment-vote-slot${threadCanVote && !isLocalSource ? "" : " comment-vote-slot-empty"}">
-      <span class="comment-vote-controls vote-controls hidden${commentCanVote ? " vote-controls-expected" : ""}"
+      ${appState ? (isLocalSource ? "" : sidebarThreadMark(comment, discussion)) : `<span class="comment-vote-controls vote-controls hidden${commentCanVote ? " vote-controls-expected" : ""}"
       data-hn-vote-source="${escapeHTML(voteSourceID)}"
       data-hn-vote-story-id="${escapeHTML(String(storyID))}"
-      data-hn-vote-item-id="${escapeHTML(commentID)}"></span>
+      data-hn-vote-item-id="${escapeHTML(commentID)}"></span>`}
+      ${compact ? sidebarThreadMark(comment, discussion) : ""}
+      ${appState ? COMMENT_GUTTER : ""}
       </span>`, `
       <div class="meta comment-attribution">
-
-		${isLocalSource ? "" : `<span class="comment-author" title="${escapeHTML(comment.authorName || comment.author || "")}">${authorLinkHTML(comment.source, comment.author, comment.authorName)}</span>`}
+		${isLocalSource ? "" : `<span class="comment-author" title="${escapeHTML(comment.authorName || comment.author || "")}">${authorLinkHTML(comment.source, comment.author, comment.authorName) || (appState ? "Anonymous" : "")}</span>`}
 
 		${comment.isOP ? `<span class="op-pill">OP</span>` : ""}
 
@@ -30735,21 +33042,21 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				: `<span class="item-age" title="${escapeHTML(age)}" data-age-id="${escapeHTML(commentID)}">${escapeHTML(commentAgeLabel(age))}</span>`
 		}${isSaved ? ' <span class="saved-mark">saved</span>' : ""}<span class="comment-vote-status" data-vote-status-id="${escapeHTML(commentID)}"></span>
 
-		${commentBylineActionsHTML(comment, discussion, { permalink })}
+		${compact ? sidebarCommentActions(comment, discussion, permalink) : commentBylineActionsHTML(comment, discussion, { permalink })}
 
       </div>${parentKey === null && discussion.related ? `<div class="meta comment-related">Related: ${escapeHTML(discussion.relatedTitle || discussion.title || "")}</div>` : ""}`, `
       <div class="comment-content">
-       	<div class="text">
-        		${sanitizeHTML(comment.bodyHTML, { images: commentImagesPreference }) || ""}
-       	</div>
-       	${
+        <div class="text">
+          ${sanitizeHTML(comment.bodyHTML, { images: commentImagesPreference }) || ""}
+        </div>
+        ${
 					appState && capabilities.reply
 						? `<div class="reply-composer collapsed">
-       	${composerHTML({ label: "reply", placeholder: "Reply…" })}
-       	</div>`
+        ${composerHTML({ label: "reply", placeholder: "Reply…" })}
+        </div>`
 						: ""
 				}
-       	<div class="children"></div>
+        <div class="children"></div>
       </div>
     `);
 
@@ -30762,7 +33069,14 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const content = div.querySelector(".comment-content");
 		const textElement = div.querySelector(".text");
 		const children = div.querySelector(".children");
-		const toggle = div.querySelector(".toggle");
+		const toggle = div.querySelector(appState ? ".comment-gutter" : ".toggle");
+		if ((appState || compact) && !isLocalSource) {
+			const parent = branchContainer.closest(".comment[data-branch]");
+			const list = branchContainer.closest(".top-level-comments");
+			setCommentBranch(div, parent ? Number(parent.dataset.branch) + 1 : 0, parent, div.querySelector(".comment-main"),
+				Number(list?.dataset.branchLimit) || 1);
+			div.append(children);
+		}
 
 		foldQuoteBlocks(textElement);
 		wrapLooseCommentText(textElement);
@@ -30787,7 +33101,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		if (collapsedKeys.has(comment.key)) {
 			content.classList.add("hidden");
-			toggle.textContent = "[+]";
+			paintCommentToggle(toggle, true);
 		}
 
 		if (div.classList.contains("new-comment")) {
@@ -30812,7 +33126,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		toggle.onclick = async () => {
 			const hidden = content.classList.toggle("hidden");
 
-			toggle.textContent = hidden ? "[+]" : "[–]";
+			paintCommentToggle(toggle, hidden);
 			settleNotepad(div);
 
 			await toggleCollapsed(comment.key, hidden);
@@ -30820,39 +33134,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		const column = div.querySelector(":scope > .comment-layout > .comment-vote-slot");
 		const meta = div.querySelector(":scope > .comment-layout > .comment-main > .meta");
-		let pressedAt = null;
-
-		column.addEventListener("click", (event) => {
-			if (!event.target.closest(".vote-controls")) {
-				toggle.click();
-			}
-		});
-
-		meta.addEventListener("pointerdown", (event) => {
-			pressedAt = { x: event.clientX, y: event.clientY };
-		});
-
-		meta.addEventListener("click", (event) => {
-			const moved = pressedAt && Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > 4;
-			const selected = (div.getRootNode().getSelection?.() || document.getSelection())?.toString().trim();
-
-			pressedAt = null;
-
-			if (
-				moved ||
-				selected ||
-				event.detail > 1 ||
-				event.metaKey ||
-				event.ctrlKey ||
-				event.shiftKey ||
-				event.altKey ||
-				event.target.closest("a, button, input, label, .toggle, .vote-controls")
-			) {
-				return;
-			}
-
-			toggle.click();
-		});
+		wireCommentCollapse(meta, column, toggle);
+		if ((appState || compact) && !isLocalSource) wireCommentMenu(meta, toggle, meta.querySelector("a.item-age")?.href);
 
 		const replyButton = div.querySelector(".reply-link");
 		const editNoteButton = div.querySelector(".edit-note-link");
@@ -30869,7 +33152,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		if (deleteNoteButton) {
 			deleteNoteButton.onclick = (event) => {
 				event.preventDefault();
-				deleteNote(comment.id).catch(console.error);
+				deleteNote(comment.id, comment.note).catch(console.error);
 			};
 		}
 
@@ -30893,7 +33176,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 				if (content.classList.contains("hidden")) {
 					content.classList.remove("hidden");
-					toggle.textContent = "[–]";
+					paintCommentToggle(toggle, false);
 					toggleCollapsed(comment.key, false).catch(console.error);
 				}
 
@@ -31084,7 +33367,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 			if (button.getRootNode().activeElement === button) {
 				const previous = button.previousElementSibling;
-				const adjacent = previous?.matches("button") ? previous : previous?.querySelector(".comment-attribution .focus-link");
+				const adjacent = previous?.matches("button") ? previous : previous?.querySelector(".comment-attribution .comment-more");
 				adjacent?.focus({ preventScroll: true });
 			}
 			button.remove();
@@ -31173,6 +33456,18 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 	let discussionStreamRun = 0;
 	const discussionViewCache = new Map();
 	const DISCUSSION_BATCH_WAIT_MS = 180;
+	const DISCUSSION_DISCOVERY_WAIT_MS = 600;
+	const DISCUSSION_SOURCE_WAIT_MS = 1600;
+
+	function waitForDiscussionBatch(batch, delay, resume) {
+		clearTimeout(batch.timer);
+		if (batch.shown || !delay) return false;
+		batch.start ??= performance.now();
+		const remaining = batch.start + delay - performance.now();
+		if (remaining <= 0) return false;
+		batch.timer = setTimeout(resume, Math.ceil(remaining));
+		return true;
+	}
 
 	function commentReplyCount(comment) {
 		return Math.max(comment.replyKeys?.length || 0, comment.replyCount || 0);
@@ -31305,8 +33600,27 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				sidebarGeneration++;
 			}
 		};
+		const opening = {};
 		const paint = (immediate = false) => {
-			const waitForCandidates = best && !immediate && !candidatesReady();
+			if (!painted && !immediate && !candidatesReady()) {
+				const ready = new Set();
+				const pending = new Set();
+				let hasComments = false;
+				for (const [key, story] of stories) {
+					const reader = readers.get(key);
+					if (reader?.rootKeys?.length) {
+						hasComments = true;
+						if (!reader.checking || reader.sampleReady) ready.add(story.source);
+					}
+					if ((!reader || reader.checking && !reader.sampleReady) && story.commentCount !== 0) pending.add(story.source);
+				}
+				if (!hasComments) return painting;
+				const missing = [...pending].some(source => !ready.has(source));
+				const delay = missing ? DISCUSSION_SOURCE_WAIT_MS : discovering ? DISCUSSION_DISCOVERY_WAIT_MS : 0;
+				if (waitForDiscussionBatch(opening, delay, () => { if (current()) paint(); })) return painting;
+			}
+			clearTimeout(opening.timer);
+			const waitForCandidates = painted && best && !immediate && !candidatesReady();
 			if (releaseBatch) {
 				if (!waitForCandidates) releaseBatch();
 				return painting;
@@ -31399,6 +33713,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			async finish(rows) {
 				discovering = false;
 				offer(rows);
+				if (!painted && readers.size) paint();
 				if (candidatesReady()) releaseBatch?.();
 				await Promise.all(jobs.values());
 				releaseBatch?.();
@@ -31598,6 +33913,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const comments = document.createElement("div");
 
 		comments.className = "top-level-comments discussion-entering";
+		observeDiscussionSize(comments);
 		const stageTop = waiting.firstElementChild.offsetTop - waiting.offsetTop;
 		waiting.style.setProperty("--bird-stage-top", `${stageTop}px`);
 		waiting.style.height = `${waiting.offsetHeight}px`;
@@ -31702,7 +34018,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 			revealComments();
 
-			if (entries.length > batchSize && !appState && settings.annotations && shouldShowArticleAnnotations(settings) && (i === 0 || performance.now() - annotatedAt >= 1000)) {
+			if (entries.length > batchSize && !appState && shouldShowArticleAnnotations(settings) && (i === 0 || performance.now() - annotatedAt >= 1000)) {
 				await refreshArticleAnnotations();
 				annotatedAt = performance.now();
 			}
@@ -31747,11 +34063,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		applyPendingFocus().catch(console.error);
 		await paintCollectionTag(ui, stories, seenTimes);
 
-		if (arrival) {
-			for (const story of checkedStories) {
-				await markSeen(story.key);
-			}
-		}
+		if (arrival) await markDiscussionsSeen(checkedStories);
 
 		if (appState) {
 			refreshAppSeen().catch(console.error);
@@ -32041,9 +34353,18 @@ aria-checked="false" aria-label="${unreadLabel}">${unreadLabel}</button>`;
 ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		const unread = sortRow.querySelector('[role="menuitemcheckbox"]');
 		const select = wireSettingsSelect(sortRow.querySelector(".settings-select"));
+		const toggle = sortRow.querySelector(".settings-select-toggle");
+		if (appState) {
+			toggle.classList.add("app-head-icon");
+			toggle.insertAdjacentHTML("beforeend", LIST_FILTER_ICON);
+		}
 		const paint = (sort, unreadFirst) => {
 			select(sort);
 			unread.setAttribute("aria-checked", String(Boolean(unreadFirst)));
+			if (appState) {
+				toggle.title = "Sort comments by " + toggle.querySelector("span").textContent + (unreadFirst ? ", unread first" : "");
+				toggle.classList.toggle("is-filtered", Boolean(unreadFirst) || sort !== "best");
+			}
 		};
 		const change = async (patch) => {
 			const settings = await saveSettings(patch);
@@ -32076,6 +34397,11 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		control.paint(sort, newCommentsFirst);
 		ui.shadow.querySelector("#app-discussion-sort, #sidebar-discussion-sort")?.replaceChildren(control.element);
 
+		const missing = new Set();
+		for (const [key, status] of loadStatus) {
+			if (["unavailable", "refresh-failed"].includes(status.kind || status) &&
+				!(renderedFor === openPageKey() && renderedCommentCount(renderedComments, key))) missing.add(key);
+		}
 		stories = discussionChoices(stories);
 		const total = stories.filter((story) => !story.related).reduce((sum, story) => sum + story.commentCount, 0);
 		const view = appState?.open || ui.body;
@@ -32087,7 +34413,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 
 		const generatedAnchor = document.createElement("span");
 		generatedAnchor.className = "source-menu-anchor";
-		generatedAnchor.innerHTML = `<button type="button" class="page-header-disclosure app-head-icon" aria-label="Sources" aria-expanded="false" aria-controls="source-menu">${APP_DISCUSSIONS_ICON}</button>${sourceMenuHTML(stories, sourceState, { showTitles: true })}`;
+		generatedAnchor.innerHTML = `<button type="button" class="page-header-disclosure app-head-icon" aria-label="Sources" aria-expanded="false" aria-controls="source-menu">${appState || ui.shadow.getElementById("sheet-grabber") ? SIDEBAR_SOURCES_ICON : APP_DISCUSSIONS_ICON}</button>${sourceMenuHTML(stories, sourceState, { missing })}`;
 		const menu = generatedAnchor.querySelector(".source-menu");
 		const menuAnchor = sourceState.anchor?.isConnected ? sourceState.anchor : generatedAnchor;
 		if (menuAnchor !== generatedAnchor) {
@@ -32147,15 +34473,13 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		return stories.length > 1 ? `${comments} across ${pluralize(stories.length, "discussion")}` : comments;
 	}
 
-	function appDiscussionSourcesHead(menu, onSync) {
-		const title = document.createElement("div");
-		title.className = "app-sources-head";
-		title.innerHTML = '<span class="app-sources-title">Sources</span>';
-		if (onSync) {
-			title.insertAdjacentHTML("beforeend", `<button type="button" id="${menu.id}-sync" class="app-head-icon app-sources-sync" aria-label="Sync" title="Sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>`);
-			title.querySelector("button").onclick = onSync;
-		}
-		return title;
+	function appendSourceActions(menu, refresh) {
+		const actions = document.createElement("div");
+		actions.className = "source-menu-actions";
+		actions.innerHTML = `<button type="button" class="show-all-discussions" hidden>${APP_SELECT_LINKS_ICON}Show all discussions</button>
+<button type="button" id="${menu.id}-sync" class="app-sources-sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span>Refresh discussions</button>`;
+		actions.querySelector(".app-sources-sync").onclick = refresh;
+		menu.append(actions);
 	}
 
 	function paintDiscussionMeta(ui, anchor, stories, total) {
@@ -32181,37 +34505,15 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 
 		const disclosure = anchor.querySelector(".page-header-disclosure");
 		const menu = anchor.querySelector(".source-menu");
-		const everything = menu.querySelector("[data-select-all]");
-		const hint = document.createElement("div");
-
 		disclosure.setAttribute("aria-label", appState ? summary : "Sources");
 		disclosure.title = summary;
 		disclosure.classList.toggle("is-filtered", activeCommentFilter?.type === "discussion");
-		menu.prepend(appDiscussionSourcesHead(menu, () => shadow.querySelector(appState ? "#app-list-sync" : "#browse-home-sync")?.click()));
-		hint.className = "settings-option-hint app-discussion-summary";
-		hint.textContent = summary;
-
-		if (everything) {
-			everything.after(hint);
-		} else {
-			menu.prepend(hint);
-		}
-
-		const options = [...menu.querySelectorAll(".source-menu-option[data-discussion-key]")];
-
-		if (options.length > 1 && !menu.querySelector(".choice-head") && options.every((option) => option.querySelector(".live-pill"))) {
-			const head = document.createElement("div");
-
-			for (const option of options) {
-				option.querySelector(".live-pill").remove();
-			}
-
-			head.className = "choice-head";
-			head.innerHTML = '<span class="live-pill">LIVE</span>';
-			options[0].closest(".choice-group")?.prepend(head);
-		}
-
-		menu.querySelector(".choice-head .live-pill")?.closest(".choice-group")?.classList.add("app-live-group");
+		appendSourceActions(menu, () => {
+			menu.classList.add("hidden");
+			disclosure.setAttribute("aria-expanded", "false");
+			disclosure.focus({ preventScroll:true });
+			runSync((releaseRead, redditReady) => syncDiscussions(ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit:true }).catch(console.error);
+		});
 
 		if (!menu.nextElementSibling?.classList.contains("app-drop-arrow")) {
 			const arrow = document.createElement("span");
@@ -32358,52 +34660,38 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		}).join("");
 	}
 
-	function sourceMenuHTML(stories, state, { id = "source-menu", liveKeys = liveDiscussions.keys(), showTitles = false } = {}) {
-		const option = (control, attributes, about) => `<label class="settings-option source-menu-option" ${attributes}>${discussionChoiceHTML(
-			`<input type="checkbox" id="${control}" checked>`,
-			{ ...about, count: null },
-		)}</label>`;
-		const row = (story, about) => {
+	function sourceMenuHTML(stories, state, { id = "source-menu", missing = new Set() } = {}) {
+		const checkbox = (key, title, source, group = false) => {
+			const mark = APP_SOURCE_ICONS[source] || "";
+			return `<label class="settings-option source-menu-option" ${group ? "data-source-group" : "data-discussion-key"}="${escapeHTML(key)}">
+<input type="checkbox" id="${id}-${escapeHTML(key)}" checked>${mark}<span class="choice-label" title="${escapeHTML(title)}">${escapeHTML(title)}</span></label>`;
+		};
+		const row = (story, source) => {
 			const key = escapeHTML(story.key);
-			const control = `${id}-discussion-${key}`;
-			const source = getSource(story.source);
-			const label = showTitles && source && about.label === source.shortLabel ? source.label : about.label;
-			const title = showTitles && !story.collective ? linkTitleHTML((story.title || "").trim()) : "";
-			const count = escapeHTML(String(about.count));
-			const comments = escapeHTML(pluralize(about.count, "comment"));
+			const title = story.title || discussionChoiceLabel(story);
 			const href = discussionURL(story);
-			const linkClass = title ? "source-menu-title" : "source-menu-count";
-			const linkTitle = title || escapeHTML(`Open this discussion on ${sourceShortLabel(story)}`);
-			const linkLabel = title ? "" : ` aria-label="${comments}"`;
-			const link = href ? `<a id="${id}-link-${key}" class="discussion-thread-link ${linkClass}"
-href="${escapeHTML(href)}" target="_blank" rel="noopener" title="${linkTitle}"${linkLabel}>${title || count}</a>` : "";
-			const pill = !title && link ? link : `<span class="source-menu-count" title="${comments}">${count}</span>`;
-			const hint = title ? `<div class="settings-option-hint source-menu-hint">${link ||
-				`<span class="source-menu-title" title="${title}">${title}</span>`}</div>` : "";
-			const rowClass = showTitles ? "source-menu-row" : "source-menu-row source-menu-row-title";
-			const checkbox = option(control, `data-discussion-key="${key}"`, { ...about, label });
-			return `<div class="source-menu-entry"><div class="${rowClass}">${checkbox}${pill}</div>${hint}</div>`;
+			const label = source?.label || (story.label && story.label !== getSource(story.source)?.label ? story.label : title);
+			const count = pluralize(story.commentCount, "comment");
+			const original = href ? `<a class="discussion-thread-link" id="${id}-link-${key}" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(title)}" aria-label="Open original discussion: ${escapeHTML(title)}">${APP_OPEN_ICON}</a>` : "";
+			return `<div class="source-menu-entry"><div class="source-menu-row">${checkbox(story.key, label, source?.id)}
+<span class="source-menu-count" title="${escapeHTML(count)}">${escapeHTML(String(story.commentCount))}</span>${original}</div></div>`;
 		};
-		const section = (source, live, rows) => {
-			const accordion = getSource(source.id)?.hasSubsources;
-			if (!accordion && source.stories.length === 1 && source.id !== "related") return rows;
-
-			const key = (live ? "live:" : "other:") + source.id;
+		const section = source => {
+			const n = source.stories.length;
+			if (n === 1) return `<div class="choice-sub">${row(source.stories[0], source)}</div>`;
+			const key = "source:" + source.id;
+			const expanded = state.expanded.get(key) ?? n <= 3;
 			const list = id + "-" + escapeHTML(key);
-			const checkbox = option(list + "-select", `data-source-group="${escapeHTML(key)}"`, { label: source.label });
-			if (!accordion) return `<div class="source-menu-entry source-group-head">${checkbox}</div>${rows}`;
-
-			const expanded = state.expanded.get(key) ?? stories.length <= 4;
-			const count = source.stories.length;
-			const name = escapeHTML(`${source.label} discussions, ${count}${live ? ", live" : ""}`);
-			return `<div class="source-menu-entry source-group-head">${checkbox}
-<button type="button" class="source-group-disclosure" id="${list}-toggle" aria-controls="${list}" aria-expanded="${expanded}" aria-label="${name}">${count}</button></div>
-<div id="${list}" class="source-group-choices"${expanded ? "" : " hidden"}>${rows}</div>`;
+			return `<div class="choice-sub"><div class="source-menu-entry source-group-head">${checkbox(key, source.label, source.id, true)}
+<button type="button" class="source-group-disclosure" id="${list}-toggle" aria-controls="${list}" aria-expanded="${expanded}" aria-label="${escapeHTML(source.label)} discussions, ${n}">${n}</button></div>
+<div id="${list}" class="source-group-choices"${expanded ? "" : " hidden"}>${source.stories.map(story => row(story)).join("")}</div></div>`;
 		};
-
+		const groups = sourceMenuGroups(stories, [], source => getSource(source)?.label).flatMap(group => group.sources);
+		const unavailable = group => group.stories.every(story => missing.has(story.key));
+		const failed = groups.filter(unavailable);
 		return `<div class="source-menu hidden" id="${id}" role="group" aria-label="Filter discussions by source">
-<div class="choice-group"><div class="source-menu-entry">${option(id + "-all", "data-select-all", { label: "All sources" })}</div></div>
-${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
+${groups.filter(group => !unavailable(group)).map(section).join("")}
+${failed.length ? '<div class="source-failures"><div class="choice-head">Failed Sources</div>' + failed.map(section).join("") + '</div>' : ""}
 </div>`;
 	}
 
@@ -32456,6 +34744,12 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			if (group) rememberSourceGroups(group, state);
 		});
 		menu.addEventListener("click", (event) => {
+			if (event.target.closest(".show-all-discussions")) {
+				change(null);
+				menu.querySelector("input:enabled")?.focus({ preventScroll:true });
+				fit();
+				return;
+			}
 			const button = event.target.closest(".source-group-disclosure");
 			if (!button) return;
 			const head = button.closest(".source-group-head");
@@ -32473,7 +34767,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			event.target.focus({ preventScroll: true });
 			const leaves = ".source-menu-option[data-discussion-key]";
 			if (!option.dataset.discussionKey) {
-				const scope = option.hasAttribute("data-select-all") ? menu : option.closest(".choice-sub");
+				const scope = option.closest(".choice-sub");
 				for (const leaf of scope.querySelectorAll(leaves)) leaf.querySelector("input").checked = event.target.checked;
 			}
 			const choices = [...menu.querySelectorAll(leaves)];
@@ -32487,8 +34781,10 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		for (const leaf of menu.querySelectorAll(leaves)) {
 			leaf.querySelector("input").checked = !keys || keys.has(leaf.dataset.discussionKey);
 		}
-		for (const option of menu.querySelectorAll("[data-select-all], [data-source-group]")) {
-			const scope = option.hasAttribute("data-select-all") ? menu : option.closest(".choice-sub");
+		const showAll = menu.querySelector(".show-all-discussions");
+		if (showAll) showAll.hidden = !menu.querySelector(".source-menu-option[data-discussion-key] input:not(:checked)");
+		for (const option of menu.querySelectorAll("[data-source-group]")) {
+			const scope = option.closest(".choice-sub");
 			const inputs = [...scope.querySelectorAll(`${leaves} input`)];
 			const count = inputs.filter((input) => input.checked).length;
 			const input = option.querySelector("input");
@@ -32582,11 +34878,8 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		const ui = sidebarUI;
 		const toast = ui?.shadow?.getElementById("toast");
 		const owner = toast && toastOwners.get(toast);
-		if (toast?.classList.contains("is-showing") && (owner && owner === redditReadDisplayedNotice || owner === readHelperCleanupToastOwner && !Number.isSafeInteger(actionId))) return;
-		if (!appState && ui && isBrowsing(ui)) {
-			ui.browseSynced = partial ? "Partial sync" : "Synced";
-			refreshSidebarSubtitle(ui);
-		} else showToast(partial ? "Partial sync" : "Synced", { kind: "system", duration: TOAST_BRIEF_MS });
+		if ((toast?.classList.contains("is-showing") || toast?.hasAttribute("data-announcement")) && (owner && owner === redditReadDisplayedNotice || owner === readHelperCleanupToastOwner && !Number.isSafeInteger(actionId))) return;
+		showToast(partial ? "Partial sync" : "Synced", { sync: partial ? "partial" : "success", kind: "system", duration: TOAST_BRIEF_MS });
 	}
 
 	function refreshSidebarSubtitle(ui) {
@@ -32599,33 +34892,10 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		const browsing = Boolean(
 			ui.shadow?.querySelector("#panel")?.classList.contains("browsing"),
 		);
-		const loading = browsing ? Boolean(ui.browseSyncing) : Boolean(ui.activeStage);
+		const loading = Boolean(ui.activeStage);
 		const shimmer = !prefersReducedMotion();
-		const where = ui.shadow?.querySelector(".wordmark-where");
 
-		if (where) {
-			const crumbLoading = browsing && loading && shimmer;
-
-			if (where.classList.contains("wordmark-where-loading") && !crumbLoading) {
-				settleWordmarkCrumb(where);
-			}
-
-			where.classList.toggle("wordmark-where-loading", crumbLoading);
-		}
-
-		if (browsing && !ui.browseSyncing && ui.browseSynced) {
-			element.classList.remove("header-subtitle-stage", "header-subtitle-loading");
-			element.classList.add("header-subtitle-quiet");
-			writeSidebarSubtitle(element, ui.browseSynced);
-			if (!ui.browseSyncedTimer) ui.browseSyncedTimer = window.setTimeout(() => {
-				ui.browseSyncedTimer = null;
-				ui.browseSynced = false;
-				refreshSidebarSubtitle(ui);
-			}, TOAST_BRIEF_MS);
-			return;
-		}
-
-		if (browsing && !ui.browseSyncing) {
+		if (browsing) {
 			element.classList.remove(
 				"header-subtitle-stage",
 				"header-subtitle-loading",
@@ -32639,7 +34909,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			element.classList.remove("header-subtitle-quiet");
 			element.classList.add("header-subtitle-stage");
 			element.classList.toggle("header-subtitle-loading", shimmer);
-			writeSidebarSubtitle(element, browsing ? sidebarStageLabel("sync") : ui.stageText || "");
+			writeSidebarSubtitle(element, ui.stageText || "");
 			return;
 		}
 
@@ -32657,16 +34927,6 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		}
 
 		writeSidebarSubtitle(element, ui.restingSubtitle || "");
-	}
-
-	function settleWordmarkCrumb(where) {
-		window.clearTimeout(where._hnewhereSettleTimer);
-		where.classList.remove("wordmark-where-done");
-		void where.offsetWidth;
-		where.classList.add("wordmark-where-done");
-		where._hnewhereSettleTimer = window.setTimeout(() => {
-			where.classList.remove("wordmark-where-done");
-		}, 1000);
 	}
 
 	function setSidebarStage(ui, stage) {
@@ -32724,10 +34984,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			return;
 		}
 
-		const state = ui.browseHome;
-		const browsing = isBrowsing(ui);
-
-		button.hidden = Boolean(state?.searchOpen) || (browsing ? !appViewIsFrontPage(state?.view) : typeof ui.syncStatus?.onSync !== "function");
+		button.hidden = isBrowsing(ui) || typeof ui.syncStatus?.onSync !== "function";
 	}
 
 	async function settleSyncSpin(button) {
@@ -32833,28 +35090,14 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 				return;
 			}
 
+			if (!options.pageMode && !options.startHidden) slidePanelIn(ui);
 			if (options.browseOnly) {
 				sidebarHasDiscussion = false;
 				renderNoDiscussion(ui);
 
 				if (options.queueOnly) {
-					const toggle = ui.shadow.querySelector("#browse-toggle");
-
 					ui.shadow.querySelector("#panel")?.classList.add("queue-only");
-
-					if (toggle) {
-						toggle.disabled = true;
-						toggle.title = "Your queue";
-					}
-				}
-
-				setBrowseMode(ui, true, {
-					animate: false,
-					tab: options.queueOnly ? "queue" : undefined,
-				});
-
-				if (!options.pageMode) {
-					slidePanelIn(ui);
+					setBrowseMode(ui, true, { animate: false, tab: "queue" });
 				}
 
 				return;
@@ -33572,7 +35815,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 	function shouldPreloadHiddenSidebar(settings, siteState = null, fromHN = false) {
 		return (
-			Boolean(settings.annotations) &&
+			Boolean(settings.safariAnnotations ?? settings.annotations) &&
 			!shouldAutoOpenSidebar(settings, siteState, fromHN) &&
 			Boolean(settings.annotationsWhenSidebarClosed)
 		);
@@ -33583,8 +35826,12 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 	}
 
 	// #region hnewhere-test-export
+	function articleAnnotationsEnabled(settings) {
+		return typeof appState !== "undefined" && appState ? settings.annotations : settings.safariAnnotations ?? settings.annotations;
+	}
+
 	function shouldShowArticleAnnotations(settings, sidebarVisible = isSidebarVisible()) {
-		if (!settings.annotations) {
+		if (!articleAnnotationsEnabled(settings)) {
 			return false;
 		}
 
@@ -33808,7 +36055,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 				if (rendered.element.dataset.filterExpanded === "1") {
 					rendered.contentElement.classList.add("hidden");
-					rendered.toggleElement.textContent = "[+]";
+					paintCommentToggle(rendered.toggleElement, true);
 					delete rendered.element.dataset.filterExpanded;
 					settleNotepad(rendered.element);
 				}
@@ -34910,7 +37157,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 	async function ensurePdfReader(settings) {
 		if (
 			ownPdfReader ||
-			!settings?.annotations ||
+			!settings || !articleAnnotationsEnabled(settings) ||
 			!settings.pdfReader ||
 			!looksLikePdfDocument() ||
 			document.querySelector(".pdfViewer .textLayer")
@@ -36819,7 +39066,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 					rendered.contentElement.classList.contains("hidden")
 				) {
 					rendered.contentElement.classList.remove("hidden");
-					rendered.toggleElement.textContent = "[–]";
+					paintCommentToggle(rendered.toggleElement, false);
 					rendered.element.dataset.filterExpanded = "1";
 					settleNotepad(rendered.element);
 				}
@@ -36911,7 +39158,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			const keys = focusedDiscussionKeys(filter);
 			selected = discussionChoices(renderedDiscussions).filter((story) => keys.has(story.key));
 		}
-		const focus = filter.type === "comment" ? "Focused comment" : filter.type === "quote" ? "Article quote" : "";
+		const focus = filter.type === "quote" ? "Article quote" : "";
 		const sources = selected.map((story) => {
 			const source = getSource(story.source);
 			const label = discussionChoiceLabel(story);
@@ -36927,11 +39174,22 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		if (byline.innerHTML !== html) byline.innerHTML = html;
 	}
 
+	function placeFocusButton(button, banner, tools, focused) {
+		const head = banner.querySelector(".filter-banner-head");
+		const target = focused ? tools : head;
+		if (button.parentElement === target) return;
+		button.className = focused ? "focus-mode-badge" : "app-head-icon app-byline-icon";
+		button.innerHTML = focused ? commentActionIcon("focus") + "Focus mode" + APP_CLOSE_ICON : APP_CLOSE_ICON;
+		target.prepend(button);
+	}
+
 	function syncFocusControls() {
 		const banner = sidebarUI?.filterBanner;
 		if (!banner) return;
-		const close = banner.querySelector("#clear-filter");
+		const close = sidebarUI.clearFilterButton;
 		const filter = activeCommentFilter;
+		const tools = sidebarUI.shadow.querySelector("#panel .reader-discussion-tools, #sidebar-discussion-tools");
+		placeFocusButton(close, banner, tools, filter?.type === "comment" && !banner.classList.contains("hidden"));
 		close.hidden = !filter;
 		const byline = banner.querySelector(".app-discussion-byline");
 		const label = filter?.type === "discussion" ? "Show all discussions" : "Show all comments";
@@ -37548,17 +39806,11 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			}
 
 			(async () => {
-				await refreshBrowseAffordances(ui.shadow);
-
 				if (!enabledSourceIds(settings, registeredSourceIds()).length) {
 					sidebarHasDiscussion = false;
 					renderSourcePicker(ui);
 					leaveBrowsing();
 					return;
-				}
-
-				if (isBrowsing(ui) && browseTab === "front") {
-					renderBrowseView(ui).catch(console.error);
 				}
 
 				setSidebarStage(ui, "discussion");
@@ -37572,13 +39824,9 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 				if (!discussions.length) {
 					sidebarHasDiscussion = false;
 
-					if (frontPageAvailable || queueHasItems || notedHasItems) {
-						setBrowseMode(ui, true);
-						return;
-					}
-
-					teardownSurfaces();
-					await runPagePass();
+					renderNoDiscussion(ui);
+					leaveBrowsing();
+					clearSidebarStage(ui);
 					return;
 				}
 
@@ -37640,7 +39888,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			const meta = rendered.element.querySelector(":scope > .comment-layout > .comment-main > .meta");
 			const author = authorChanged && meta?.querySelector(":scope > .comment-author");
 			if (author) {
-				author.innerHTML = authorLinkHTML(comment.source, comment.author, comment.authorName);
+				author.innerHTML = authorLinkHTML(comment.source, comment.author, comment.authorName) || (appState ? "Anonymous" : "");
 				author.title = comment.authorName || comment.author || "";
 			}
 			const age = timeChanged && meta?.querySelector(":scope > .item-age");
@@ -37722,7 +39970,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 		if (!rendered) {
 			const start = renderedComments.length;
 			const holder = document.createElement("div");
-			await renderComment(key, thread, holder, story, context.seenTime, context.collapsedKeys, context.generation, context.parentKey);
+			await renderComment(key, thread, holder, story, context.seenTime, context.collapsedKeys, context.generation, context.parentKey, container);
 			if (context.generation !== sidebarGeneration || context.run !== discussionRenderRun) {
 				discardDetachedComments(holder);
 				return;
@@ -37733,13 +39981,17 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 				context.lookup.set(entry.discussionKey + "\0" + entry.id, entry);
 			}
 			const added = context.lookup.get(indexKey)?.element;
-			if (added?.parentElement === holder) container.insertBefore(added, anchor?.parentElement === container ? anchor : null);
+			if (added?.parentElement === holder) {
+				container.insertBefore(added, anchor?.parentElement === container ? anchor : null);
+				const limit = Number(container.closest(".top-level-comments")?.dataset.branchLimit);
+				if (limit) for (const node of added.querySelectorAll("[data-branch]")) fitCommentBranch(node, limit);
+			}
 			return;
 		}
 		if (!context.changes || context.changes.changed.has(key)) {
 			if (updateSyncedComment(rendered, comment, story, !context.incremental)) context.annotationChanges.changed = true;
 		}
-		const children = rendered.element.querySelector(":scope > .comment-layout > .comment-main > .comment-content > .children");
+		const children = rendered.element.querySelector(":scope > .children, :scope > .comment-layout > .comment-main > .comment-content > .children");
 		if (!children) return;
 		const keys = comment.replyKeys || [];
 		const next = { ...context, parentKey: comment.key };
@@ -37875,7 +40127,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 	function discussionAnnotationState(settings) {
 		const article = appState?.article;
-		return { article, mode: article?.mode, visible: shouldShowArticleAnnotations(settings), enabled: Boolean(settings.annotations), controller: annotationController };
+		return { article, mode: article?.mode, visible: shouldShowArticleAnnotations(settings), enabled: Boolean(articleAnnotationsEnabled(settings)), controller: annotationController };
 	}
 
 	function discussionPaintState(stories, threads, readers, rankedRoots, generation, run) {
@@ -37988,6 +40240,8 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 				if (node?.parentElement === comments) nextRoot = node;
 			}
 			let visited = 0;
+			let checkedComments = renderedComments.length;
+			let checkedAt = performance.now();
 			for (let index = 0; index < entries.length; index++) {
 				if (!current()) return;
 				const entry = entries[index];
@@ -38000,7 +40254,17 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 					generation, run, lookup, collapsedKeys, seenTime: seenTimes.get(entry.discussionKey) || 0, parentKey: null,
 					changes: branchChanges, incremental: Boolean(previousPaint), annotationChanges,
 				}, anchor);
-				if (++visited % 10 === 0) await new Promise(requestAnimationFrame);
+				if (++visited % 10 === 0) {
+					if (!appState && shouldShowArticleAnnotations(settings) && performance.now() - checkedAt >= 1000) {
+						const added = renderedComments.slice(checkedComments);
+						checkedComments = renderedComments.length;
+						if (added.some(row => extractQuotedTextCandidates(row.textHTML).length)) {
+							await refreshArticleAnnotations();
+						}
+						checkedAt = performance.now();
+					}
+					await new Promise(requestAnimationFrame);
+				}
 			}
 			if (!current()) return;
 			for (let index = 0; index < nextStories.length; index++) {
@@ -38021,7 +40285,8 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 			applyPendingFocus().catch(console.error);
 			await paintCollectionTag(ui, nextStories, seenTimes);
 			if (!current()) return;
-			for (const story of checkedStories) { await markSeen(story.key); if (!current()) return; }
+			await markDiscussionsSeen(checkedStories);
+			if (!current()) return;
 			if (appState) refreshAppSeen().catch(console.error);
 			for (const story of nextStories) if (isSidebarVisible() && getSource(story.source)?.capabilities.vote) {
 				const votes = await loadVoteState(story.source, story.id);
@@ -38103,7 +40368,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 
 		const settings = await loadSettings();
 
-		if (!settings.annotations) {
+		if (!articleAnnotationsEnabled(settings)) {
 			clearArticleAnnotations();
 			if (!activeCommentFilter || activeCommentFilter.type === "quote") clearCommentFilter({ animate: false });
 			return;
@@ -38191,6 +40456,7 @@ ${discussionChoiceGroupsHTML(stories, row, section, liveKeys)}
 `;
 
 	const APP_CONTROL_PATHS = {
+		saveOutline: '<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" d="M3.75 14.25V2.75q0-1 1-1h6.5q1 0 1 1v11.5L8 10.8Z"/>',
 		save: '<path fill="currentColor" d="M3 2.75C3 1.784 3.784 1 4.75 1h6.5c.966 0 1.75.784 1.75 1.75v11.5a.75.75 0 0 1-1.227.579L8 11.722l-3.773 3.107A.75.75 0 0 1 3 14.25V2.75Z"/>',
 		discussion: '<path fill="currentColor" fill-rule="evenodd" d="M3.7 2.5h8.6A1.5 1.5 0 0 1 13.8 4v5.5A1.5 1.5 0 0 1 12.3 11H7.6l-2.5 2.4V11H3.7A1.5 1.5 0 0 1 2.2 9.5V4A1.5 1.5 0 0 1 3.7 2.5ZM5.3 5.8a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm2.7 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Zm2.7 0a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9Z"/>',
 		style: '<path fill="currentColor" d="M6.71 10H2.332l-.874 2.498a.75.75 0 0 1-1.415-.496l3.39-9.688a1.217 1.217 0 0 1 2.302.018l3.227 9.681a.75.75 0 0 1-1.423.474Zm3.13-4.358C10.53 4.374 11.87 4 13 4c1.5 0 3 .939 3 2.601v5.649a.75.75 0 0 1-1.448.275C13.995 12.82 13.3 13 12.5 13c-.77 0-1.514-.231-2.078-.709-.577-.488-.922-1.199-.922-2.041 0-.694.265-1.411.887-1.944C11 7.78 11.88 7.5 13 7.5h1.5v-.899c0-.54-.5-1.101-1.5-1.101-.869 0-1.528.282-1.84.858a.75.75 0 1 1-1.32-.716ZM6.21 8.5 4.574 3.594 2.857 8.5Zm8.29.5H13c-.881 0-1.375.22-1.637.444-.253.217-.363.5-.363.806 0 .408.155.697.39.896.249.21.63.354 1.11.354.732 0 1.26-.209 1.588-.449.35-.257.412-.495.412-.551Z"/>',
@@ -38415,8 +40681,8 @@ ${APP_ICON_THEME_CSS}
 }
 
 .app-settings-viewport > .app-settings-dialog {
-	width:min(678px, calc(100% - 64px));
-	height:min(520px, calc(100% - 64px));
+	width:min(850px, calc(100% - 64px));
+	height:min(555px, calc(100% - 64px));
 }
 
 .app-settings-dialog {
@@ -38536,10 +40802,6 @@ ${APP_ICON_THEME_CSS}
 	flex:1 1 auto;
 }
 
-.app-settings-top .settings-credits-label {
-	display:none;
-}
-
 .app-settings-body {
 	display:flex;
 	flex:1 1 auto;
@@ -38599,49 +40861,6 @@ ${APP_ICON_THEME_CSS}
 
 .app-settings-tab:not([aria-current="page"]):active {
 	background:var(--active-tint);
-}
-
-.settings-credits-mark {
-	display:none;
-}
-
-.app-settings-nav .settings-credits {
-	display:flex;
-	align-items:center;
-	justify-content:space-between;
-	gap:6px;
-	margin-top:auto;
-	padding:6px 0 0;
-}
-
-.app-settings-nav .settings-credits-label {
-	display:none;
-}
-
-.app-settings-nav .settings-credits-mark {
-	display:block;
-}
-
-.app-settings-nav .settings-credits a[href$="/issues"] {
-	display:inline-flex;
-	align-items:center;
-	justify-content:center;
-	padding:5px 8px;
-	border-radius:5px;
-	color:var(--meta);
-	text-decoration:none;
-}
-
-@media (hover: hover) {
-	.app-settings-nav .settings-credits a[href$="/issues"]:hover {
-		background:var(--hover-tint);
-		color:var(--text);
-	}
-}
-
-.app-settings-nav .settings-credits a[href$="/issues"]:active {
-	background:var(--active-tint);
-	color:var(--icon-on);
 }
 
 .app-settings-content {
@@ -39356,6 +41575,156 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	display:none;
 }
 
+
+@container app-settings (min-width:701px) {
+	.app-settings-body { flex-direction:column; }
+	.app-settings-nav {
+		flex:0 0 auto;
+		flex-direction:row;
+		justify-content:safe center;
+		align-items:stretch;
+		gap:3px;
+		padding:5px 10px 9px;
+		border:0;
+		border-bottom:1px solid var(--surface-divider);
+		overflow-x:auto;
+		background:var(--surface);
+	}
+	.app-settings-top { border-bottom:0; padding-bottom:0; }
+	.app-settings-nav .app-settings-tab {
+		flex:none;
+		display:flex;
+		flex-direction:column;
+		justify-content:center;
+		align-items:center;
+		gap:4px;
+		padding:6px 7px;
+		margin:0;
+		min-width:56px;
+		font-size:11px;
+		font-weight:500;
+		line-height:14px;
+		color:var(--meta);
+		border-radius:8px;
+	}
+	.app-settings-tab svg { width:19px; height:19px; }
+	.app-settings-nav .app-account-avatar { --avatar-size:19px; }
+	.app-settings-nav .app-account-tab-title, .app-settings-nav .app-account-tab-subtitle { display:none; }
+	.app-settings-nav .app-account-tab-short { display:block; }
+	.app-settings-nav .app-settings-tab[aria-current="page"],
+	.app-settings-nav .app-settings-tab[aria-current="page"] svg { color:var(--accent); }
+	.app-settings-nav .app-settings-tab[aria-current="page"] { background:var(--active-tint); }
+	#app-settings-content { padding:16px 26px 24px; }
+	#app-settings-content > :is(.settings-panel, #settings-account-sync) {
+		max-width:610px;
+		margin-inline:auto;
+	}
+	#app-settings-content .settings-panel {
+		--label-width:134px;
+		--control-start:calc(var(--label-width) + 12px);
+	}
+	#app-settings-content .settings-panel > :is([data-form-label], .settings-updates, [data-app-section="sidebar"]),
+	#app-settings-content [data-app-section="collection"] > .settings-group,
+	#app-settings-content [data-app-section="content"]:has(.sources-grid),
+	#app-settings-content #settings-topic-filters > [role="group"] {
+		position:relative;
+		padding-inline-start:var(--control-start);
+	}
+	#app-settings-content [data-form-label]::before,
+	#app-settings-content :is(.settings-updates, #settings-blocked-section, [data-app-section="content"]) > .sources-subhead,
+	#app-settings-content :is([data-app-section="collection"], #settings-topic-filters) .settings-subheading {
+		position:absolute;
+		inset-inline-start:0;
+		width:var(--label-width);
+		text-align:end;
+		line-height:1.35;
+		font-size:12px;
+		font-weight:500;
+		margin:0;
+		padding:0;
+		border:none;
+	}
+	#app-settings-content [data-form-label]::before { content:attr(data-form-label) ":" / ""; }
+	#app-settings-content [data-form-label="Support"]::before { margin-top:5px; }
+	#app-settings-content .settings-panel :is(.sources-subhead, .settings-subheading, .appearance-row-label)::after { content:":" / ""; }
+	#app-settings-content .settings-panel .settings-installed .appearance-row-label::after { content:none; }
+	#app-settings-content .settings-panel > [data-app-section="general"]:not([hidden]) ~ [data-app-section="general"]:not([hidden]) {
+		padding-top:12px;
+		border-top:1px solid var(--surface-divider);
+		margin-top:0;
+	}
+	#app-settings-content [data-app-section="notifications"] :is(.settings-section-hint, #web-watch-permission) {
+		margin:4px 0 0 23px;
+	}
+	#app-settings-content [data-app-section="appearance"] > .settings-section-hint {
+		margin-inline-start:var(--control-start);
+	}
+	#app-settings-content :is([data-app-section="appearance"], [data-app-section="collection"]) .appearance-row,
+	#app-settings-content :is(.settings-sync-schedule, .settings-cache) {
+		grid-template-columns:var(--label-width) minmax(0,1fr);
+		gap:5px 12px;
+		align-items:start;
+	}
+	#app-settings-content :is([data-app-section="appearance"], [data-app-section="collection"], .settings-sync-schedule, .settings-cache) .appearance-row-text {
+		display:contents;
+	}
+	#app-settings-content :is([data-app-section="appearance"], [data-app-section="collection"], .settings-sync-schedule, .settings-cache) .appearance-row-label {
+		text-align:end;
+		align-self:center;
+		grid-area:1/1;
+	}
+	#app-settings-content :is([data-app-section="appearance"], [data-app-section="collection"], .settings-sync-schedule, .settings-cache) .appearance-row-hint {
+		grid-area:2/2;
+		margin:0;
+	}
+	#app-settings-content :is([data-app-section="appearance"], [data-app-section="collection"]) .appearance-row > :last-child,
+	#app-settings-content :is(.settings-sync-schedule, .settings-cache) > :last-child {
+		grid-area:1/2;
+		justify-self:start;
+	}
+	#app-settings-content [data-app-section="collection"] .appearance-row,
+	#app-settings-content .settings-sync-schedule { margin-inline-start:calc(-1 * var(--control-start)); }
+	#app-settings-content [data-app-section="collection"] .settings-subheading { margin-top:5px; }
+	#app-settings-content #collection-export-heading { display:none; }
+	#app-settings-content .settings-sync-schedule { margin-bottom:10px; }
+	#app-settings-content .sources-grid {
+		grid-template-columns:minmax(0, 1fr);
+		gap:0;
+		border:1px solid var(--help-border);
+		border-radius:6px;
+	}
+	#app-settings-content .source-table-head {
+		display:flex;
+		justify-content:space-between;
+		padding:5px 10px;
+		color:var(--muted);
+		font-size:11px;
+		font-weight:600;
+		border-bottom:1px solid var(--surface-divider);
+	}
+	#app-settings-content .source-cell { padding:0 10px; }
+	#app-settings-content .source-cell:nth-child(odd) { background:var(--help-bg); }
+	#app-settings-content .source-line { min-height:26px; align-items:center; }
+	#app-settings-content .source-account-button { margin-inline-end:12px; }
+	#app-settings-content .source-cell .source-help .op-pill-tip { left:0; right:auto; transform:none; }
+	#app-settings-content #settings-blocked-section { margin-top:18px; }
+	#app-settings-content #settings-blocked-section .sources-subhint { margin-top:0; }
+	#app-settings-content [data-app-section="sidebar"] .settings-sidebar-title {
+		display:block;
+		position:absolute;
+		inset-inline-start:0;
+		width:var(--label-width);
+		text-align:end;
+		font-weight:500;
+		font-size:12px;
+	}
+	#app-settings-content .settings-sidebar-master .settings-sidebar-title::after { content:":"; }
+	#app-settings-content .settings-sidebar-master .settings-sidebar-head { gap:8px; }
+	#app-settings-content .settings-sidebar-master .settings-sidebar-hint { margin-inline-start:23px; }
+	#app-settings-content .settings-cache { padding-top:0; margin-top:0; border-top:0; }
+	#app-settings-content .settings-updates .sources-subhead + .settings-option { margin-top:0; }
+
+}
 `;
 
 	const SETTINGS_MODAL_PHONE_CSS = `
@@ -39413,29 +41782,9 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 		padding-bottom:calc(24px + env(safe-area-inset-bottom, 0px));
 	}
 
-	#app-settings-content > :is(.app-settings-heading, .settings-panel) {
+	#app-settings-content > .settings-panel {
 		max-width:440px;
 		margin-inline:auto;
-	}
-
-	.app-settings-top a[href$="/issues"] {
-		display:inline-flex;
-		align-items:center;
-		justify-content:center;
-		width:32px;
-		height:32px;
-		border-radius:16px;
-		color:var(--meta);
-	}
-
-	.app-settings-top .settings-credits-mark {
-		display:block;
-		width:15px;
-		height:15px;
-	}
-
-	.app-settings-top .settings-credits-mark :is(path, rect) {
-		stroke-width:.9px;
 	}
 `;
 
@@ -39557,6 +41906,37 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	position:relative;
 }
 
+[data-source-warning] {position:relative;}
+[data-source-warning]::after {
+	content:"!";
+	display:grid;
+	place-items:center;
+	width:13px;
+	height:13px;
+	box-sizing:border-box;
+	border-radius:50%;
+	font:700 10px/1 var(--app-ui-font);
+	background:#c82b29;
+	color:white;
+	pointer-events:none;
+}
+#settings-toggle[data-source-warning]::after {
+	position:absolute;
+	top:-3px;
+	right:-3px;
+	box-shadow:0 0 0 1px var(--rail-bg,var(--header-bg));
+}
+#settings-toggle[data-source-warning] .update-dot {display:none;}
+.app-settings-tab[data-source-warning]::after {margin-inline-start:auto;flex:none;}
+@container app-settings (min-width:701px) {
+	.app-settings-tab[data-source-warning]::after {
+		position:absolute;
+		top:2px;
+		left:calc(50% + 5px);
+		box-shadow:0 0 0 1px var(--surface);
+	}
+}
+
 .update-dot {
 	position:absolute;
 	left:17.56px;
@@ -39589,16 +41969,6 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	font:700 13px/1.25 var(--app-ui-font);
 }
 
-.app-discussion-title {
-	min-width:0;
-	padding-inline-start:12px;
-}
-
-.app-discussion-header .header-static-title {
-	margin:0;
-	font:inherit;
-}
-
 .app-discussion-actions {
 	display:flex;
 	flex:none;
@@ -39621,7 +41991,9 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	border-radius:999px;
 }
 
-#panel:has(#comments-content.list-filtered) .app-discussion-sort {
+#panel:has(#comments-content.list-filtered) .app-discussion-sort,
+#panel:not(:has(#comments-content .comment[data-comment-id]:not(.comment-filter-hidden)))
+	.app-discussion-sort {
 	display:none;
 }
 
@@ -39708,11 +42080,12 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 .app-discussion-meta .source-menu {
 	left:auto;
 	right:0;
-	width:300px;
+	width:280px;
 	max-width:calc(100vw - 24px);
 	box-sizing:border-box;
 	overflow-x:hidden;
-	padding:10px 10px 13px;
+	padding:6px;
+	border-radius:12px;
 	color:var(--surface-text);
 	font-size:12px;
 	font-weight:normal;
@@ -39725,15 +42098,6 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	border-radius:0;
 }
 
-.app-discussion-meta .source-menu-option {
-	gap:8px;
-	font-size:12px;
-}
-
-.app-discussion-meta .source-menu-entry + .source-menu-entry {
-	margin-top:8px;
-}
-
 @media (hover: hover) {
 	.app-discussion-meta .source-menu-entry:hover {
 		background:none;
@@ -39743,59 +42107,6 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 .app-discussion-meta .choice-label {
 	flex:1 1 auto;
 	min-width:0;
-}
-
-.app-discussion-meta .source-menu-hint {
-	margin:1.5px 0 0 23px;
-}
-
-.app-discussion-meta .source-menu-hint + .source-menu-option {
-	margin-top:8px;
-}
-
-.app-discussion-meta .choice-group + .choice-group {
-	margin-top:var(--source-group-spacing, 10px);
-	padding-top:var(--source-group-spacing, 10px);
-}
-
-#panel {
-	--live-ink:var(--header-text);
-}
-
-.app-discussion-meta .live-pill {
-	color:var(--live-ink);
-}
-
-.app-discussion-meta .choice-group.app-live-group {
-	padding-top:0;
-	border-top:0;
-}
-
-.app-discussion-meta .app-live-group .choice-head {
-	display:flex;
-	align-items:center;
-	gap:6px;
-}
-
-.app-discussion-meta .app-live-group .choice-head::after,
-.app-discussion-meta .app-live-group::after {
-	content:"";
-	height:1px;
-	background:rgba(var(--accent-rgb),.5);
-}
-
-.app-discussion-meta .app-live-group .choice-head::after {
-	flex:1 0 24px;
-}
-
-.app-discussion-meta .app-live-group::after {
-	display:block;
-	margin-top:8px;
-}
-
-.app-discussion-meta .app-live-group + .choice-group {
-	padding-top:0;
-	border-top:0;
 }
 
 .app-discussion-meta .choice-head,
@@ -39818,24 +42129,50 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	font-size:inherit;
 }
 
-:where(#panel > header, #sidebar-discussion-tools) .app-discussion-meta .source-menu .app-sources-sync,
-#app-discussion-sync-empty {
-	display:none;
+#app-discussion-sync-empty {display:none;}
+.app-discussion-meta .source-menu :is(.choice-sub,.source-menu-entry,.source-group-choices) {margin:0;}
+.app-discussion-meta .source-group-choices {padding-inline-start:22px;}
+.app-discussion-meta .source-menu :is(.source-menu-row,.source-group-head,.source-menu-actions button) {
+	display:flex;
+	align-items:center;
+	min-height:30px;
+	border-radius:6px;
+	padding-inline:7px;
 }
-
+.app-discussion-meta .source-menu :is(.source-menu-option,.source-menu-actions button) {
+	gap:8px;
+	font:500 13px/1.3 var(--app-ui-font,system-ui);
+}
+.app-discussion-meta .source-menu .source-menu-option {
+	flex:1;
+	min-width:0;
+	display:flex;
+	align-items:center;
+}
+.app-discussion-meta .source-menu .choice-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;}
+.app-discussion-meta .source-menu :is(svg,input) {flex:none;}
+.app-discussion-meta .source-menu svg {width:15px;height:15px;}
+.app-discussion-meta .source-menu .discussion-thread-link {display:flex;align-items:center;padding:5px;color:var(--muted);}
+.app-discussion-meta .source-menu .discussion-thread-link:hover {color:var(--accent);}
+.app-discussion-meta .source-menu :is(.source-menu-row,.source-group-head):is(:hover,:has(:focus-visible)),
+.app-discussion-meta .source-menu .source-menu-actions button:enabled:is(:hover,:focus-visible) {
+	background:rgba(var(--accent-rgb),.09);
+}
+.app-discussion-meta .source-menu :is(.source-menu-actions,.source-failures) {margin-top:4px;padding-top:4px;border-top:1px solid var(--border-soft);}
+.app-discussion-meta .source-failures .choice-head {font-size:11px;font-weight:600;color:var(--muted);padding:4px 7px;}
+.app-discussion-meta .source-menu .source-menu-actions button {
+	justify-content:flex-start;
+	padding-block:0;
+	box-sizing:border-box;
+	width:100%;
+	border:0;
+	color:inherit;
+	cursor:pointer;
+}
+.app-discussion-meta .source-menu .source-menu-actions button[hidden] {display:none;}
+.app-discussion-meta .source-menu .source-menu-actions button:disabled {color:var(--muted);opacity:.7;cursor:default;}
+.app-discussion-meta .source-menu-actions .app-sync-glyph {display:flex;width:15px;height:15px;}
 @media (max-width: 700px) {
-	.app-discussion-meta .app-sources-head {
-		align-items:center;
-	}
-
-	.app-discussion-meta .source-menu .app-sources-sync {
-		display:inline-flex;
-		width:36px;
-		height:36px;
-		margin-left:auto;
-		padding:0;
-	}
-
 	#app-discussion-sync-empty:not([hidden]) {
 		display:inline-flex;
 	}
@@ -39872,9 +42209,30 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 
 	const READER_LIST_CSS = `
 .reader-list {
-	--thumb:30px;
+	--thumb:60px;
 }
 
+.timeline-art {
+	display:flex;
+	flex:0 0 var(--thumb);
+	width:var(--thumb);
+	align-self:flex-start;
+	align-items:center;
+	flex-direction:column;
+	gap:5px;
+	font-size:11px;
+	color:var(--meta);
+}
+.timeline-art .app-topic-meta { justify-content:center; flex-wrap:nowrap; }
+.timeline-art .app-topic-stat { gap:2px; white-space:nowrap; font-size:10px; font-variant-numeric:tabular-nums; }
+.timeline-art .app-topic-stat svg { width:10px; height:10px; }
+.timeline-art .browse-comments-total { text-decoration:none; }
+.timeline-heading { display:flex; align-items:baseline; justify-content:space-between; gap:5px; }
+.timeline-heading .item-age { flex:none; color:var(--meta); font-size:11px; white-space:nowrap; }
+.timeline-heading .timeline-publisher { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.timeline-publisher { margin-bottom:2px; color:var(--meta); font-size:11px; font-weight:600; overflow-wrap:anywhere; }
+.timeline-description { display:block; margin-top:4px; color:var(--muted); font-size:12px; line-height:1.4; overflow-wrap:anywhere; }
+.timeline-description:empty { display:none; }
 .reader-list .browse-row:has(.browse-thumb-wrap) {
 	align-items:flex-start;
 	gap:8px;
@@ -39891,7 +42249,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	width:var(--thumb);
 	height:var(--thumb);
 	margin-top:2px;
-	border-radius:calc(var(--thumb) * .23);
+	border-radius:8px;
 	background:var(--hover-tint);
 }
 
@@ -39926,17 +42284,27 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	opacity:.42;
 }
 
-.reader-list .browse-row.is-unread .browse-thumb-wrap::after,
-.reader-list .app-topic-row.is-unread .app-topic-media::after {
+.reader-list .browse-thumb-wrap[data-initials]:is(.is-generic, .is-pending)::before {
+	content:attr(data-initials);
+	display:grid;
+	place-items:center;
+	font:600 22px/1 system-ui;
+	color:var(--accent);
+	background:color-mix(in srgb, var(--accent) 10%, transparent);
+	border:0;
+	opacity:1;
+}
+
+#app-list-body :is(.browse-row, .app-topic-row)::before {
 	content:"";
-	position:absolute;
-	top:-4px;
-	right:-2px;
-	width:9px;
-	height:9px;
+	flex:0 0 7px;
+	height:7px;
+	margin-block-start:12px;
+	margin-inline-end:-4px;
 	border-radius:50%;
+}
+#app-list-body :is(.browse-row, .app-topic-row).is-unread::before {
 	background:var(--accent);
-	box-shadow:0 0 0 1.5px var(--bg, #fff);
 }
 
 .reader-list .browse-site .browse-comments-total {
@@ -39947,47 +42315,13 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 #app-list-body .browse-row,
 #app-list-body .browse-row:has(.browse-thumb-wrap) {
 	position:relative;
-	align-items:center;
+	align-items:flex-start;
 	gap:10px;
-	padding:8px 44px 8px 12px;
+	padding:8px 12px;
 }
 
 #app-list-body .browse-thumb-wrap {
 	margin-top:0;
-}
-
-#app-list-body .browse-more {
-	display:flex !important;
-	position:absolute;
-	top:50%;
-	inset-inline-end:4px;
-	transform:translateY(-50%);
-	-webkit-tap-highlight-color:transparent;
-}
-
-#app-list-body .browse-more svg {
-	width:16px;
-	height:16px;
-}
-
-#app-list-body .browse-more circle {
-	fill:currentColor;
-}
-
-#app-list-body .browse-more:focus-visible {
-	color:var(--text);
-}
-
-@media (hover: hover) {
-	#app-list-body .browse-more:hover {
-		color:var(--text);
-	}
-}
-
-#app-list-body .browse-more:active,
-#app-list-body .browse-more[aria-expanded="true"] {
-	background:var(--active-tint);
-	color:var(--text);
 }
 
 #app-list-body .browse-row:not(:last-child) {
@@ -39999,11 +42333,11 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 #app-list-body .app-row:not(.is-unread) .browse-title-link {
 	color:var(--muted);
 }
-#app-list-body .app-row:is(.is-open, .is-selected) :is(.browse-title-link, .browse-more:where(:not(:disabled))) {
+#app-list-body .app-row:is(.is-open, .is-selected) .browse-title-link {
 	color:var(--text);
 }
 
-#app-list-body .app-row:is(.is-open, .is-selected) :is(.browse-site, .browse-sources-total, .reader-collection-new, .browse-rank),
+#app-list-body .app-row:is(.is-open, .is-selected) :is(.timeline-publisher, .item-age, .timeline-art, .browse-site, .browse-sources-total, .reader-collection-new, .browse-rank),
 .app-topic-row[aria-current] .app-topic-meta {
 	color:color-mix(in srgb, var(--text) 82%, var(--meta));
 }
@@ -40140,15 +42474,123 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	display:none;
 }
 
-.app-search-topic-item {
-	display:grid;
-	grid-template-columns:24px minmax(0, 1fr);
-	column-gap:8px;
+#app-search-page {
+	position:fixed;
+	inset:0;
+	width:min(560px,calc(100% - 32px));
+	max-width:none;
+	max-height:min(540px,70dvh);
+	height:fit-content;
+	margin:clamp(18px,16dvh,150px) auto 0;
+	padding:0;
+	box-sizing:border-box;
+	border:1px solid var(--surface-border);
+	border-radius:20px;
+	overflow:hidden;
+	background:var(--surface);
+	color:var(--surface-text);
+	font:14px/1.35 var(--app-ui-font);
+	box-shadow:0 18px 60px #0003,0 3px 12px #0002,inset 0 1px #ffffff26;
 }
-
-.app-search-topic-item > .app-topic-icon {
-	grid-row:1 / span 2;
-	align-self:center;
+#app-search-page:not([open]) {display:none;}
+#app-search-page::backdrop {background:rgba(16,18,22,.24);}
+#app[data-searching] {filter:blur(5px);}
+@media (prefers-reduced-motion:no-preference) {
+	#app-search-page[open] {animation:bc-palette-in .17s cubic-bezier(.2,.8,.3,1);}
+	#app-search-page[open]::backdrop {animation:bc-palette-dim .14s ease-out;}
+}
+@keyframes bc-palette-in {
+	from {opacity:0;transform:translateY(-8px) scale(.975);}
+	to {opacity:1;transform:none;}
+}
+@keyframes bc-palette-dim {from {opacity:0;} to {opacity:1;}}
+#app-search-page .app-search-head {
+	height:60px;
+	padding:0 14px 0 18px;
+	gap:12px;
+	border-color:var(--surface-divider);
+}
+#app-search-page .app-search-head > svg {flex:none;color:var(--accent);width:21px;height:21px;}
+#app-search-input {
+	font:500 19px/1.3 var(--app-ui-font);
+	height:100%;
+	padding:0;
+	border-radius:0;
+	background:none;
+	outline:none;
+	caret-color:var(--accent);
+}
+#app-search-input::selection {background:var(--accent);color:var(--accent-ink);}
+#app-search-input::-webkit-search-cancel-button {display:none;}
+#app-search-close {
+	display:grid;
+	place-items:center;
+	width:28px;
+	height:28px;
+	border-radius:50%;
+	padding:0;
+	background:var(--hover-tint);
+	color:var(--surface-text);
+}
+#app-search-close:hover {background:var(--active-tint);}
+#app-search-page :is(button:focus-visible,.app-search-clear:focus-visible) {outline:2px solid var(--accent);outline-offset:-2px;}
+#app-search-results {padding:0 8px 8px;overscroll-behavior:contain;scroll-padding:8px;}
+#app-search-results .app-search-group-name {padding:12px 10px 5px;}
+#app-search-results .app-search-clear {color:var(--accent);padding:10px 10px 5px;}
+#app-search-results .app-search-item {
+	display:grid;
+	grid-template-columns:34px minmax(0,1fr) 18px;
+	align-items:center;
+	gap:1px 12px;
+	border-radius:11px;
+	padding:8px 10px;
+	font-size:14px;
+}
+#app-search-results .app-search-item + .app-search-item {margin-top:2px;}
+.app-search-results .app-search-item[aria-current=true] {background:rgba(var(--accent-rgb),.13);}
+#app-search-results .app-search-item[aria-current=true]::after {
+	content:"↵";
+	grid-area:1 / 3 / span 2;
+	justify-self:center;
+	font-size:16px;
+	color:var(--accent);
+}
+#app-search-results .app-search-item-title, #app-search-results .app-search-item-note {
+	grid-column:2;
+	overflow:hidden;
+	white-space:nowrap;
+	text-overflow:ellipsis;
+}
+#app-search-results .app-search-item-title {font-weight:550;align-self:end;}
+#app-search-results .app-search-item-title:has(+ .app-search-item-note:empty) {grid-row:1 / span 2;align-self:center;}
+#app-search-results .app-search-item-note {font-size:12px;align-self:start;color:var(--meta);}
+#app-search-results :is(.app-search-icon,.app-topic-icon,.browse-thumb-wrap) {
+	grid-area:1 / 1 / span 2;
+	display:grid;
+	place-items:center;
+	width:34px;
+	height:34px;
+	border-radius:9px;
+	overflow:hidden;
+	color:white;
+	background:var(--control-active,var(--accent));
+	font:600 12px/1 var(--app-ui-font);
+}
+#app-search-results :is(.app-search-icon,.app-topic-icon) svg {width:17px;height:17px;}
+#app-search-results .browse-thumb-wrap.is-generic::before {content:attr(data-initials);}
+#app-search-results .browse-thumb-wrap.is-generic img {display:none;}
+#app-search-results .browse-thumb {width:100%;height:100%;object-fit:cover;}
+#app-search-results .browse-empty {padding:26px 10px;text-align:center;color:var(--meta);}
+@media (max-width:700px) {
+	#app-search-page {
+		width:calc(100% - 20px);
+		margin-top:calc(12px + env(safe-area-inset-top,0px));
+		max-height:min(64dvh,calc(var(--search-height,100dvh) - 32px - env(safe-area-inset-top,0px)));
+	}
+	#app-search-page .app-search-head {height:54px;padding-inline:14px 10px;gap:9px;}
+	#app-search-input {font-size:17px;}
+	#app-search-close {width:34px;height:34px;}
+	#app-search-results .app-search-item {column-gap:9px;padding:9px 8px;font-size:15px;}
 }
 
 `;
@@ -40193,12 +42635,12 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 
 .app-topic-row {
 	display:flex;
-	align-items:center;
+	align-items:flex-start;
 	gap:10px;
 	box-sizing:border-box;
 	width:100%;
 	min-height:52px;
-	padding:8px 44px 8px 12px;
+	padding:8px 12px;
 	border:0;
 	background:none;
 	color:var(--text);
@@ -40223,7 +42665,9 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	overflow:hidden;
 	background:var(--hover-tint);
 }
-.app-topic-row .app-topic-media { overflow:visible; }
+.app-topic-row .app-topic-media { width:var(--thumb); height:var(--thumb); overflow:visible; border-radius:8px; }
+.app-topic-row .app-topic-labels { min-width:0; flex:1; }
+.app-topic-row .timeline-description { margin:4px 0; }
 
 .app-topic-icon {
 	display:grid;
@@ -40243,6 +42687,12 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	width:100%;
 	height:100%;
 	border-radius:inherit;
+}
+#app-list-body .app-topic-row[aria-current] .app-topic-media > .app-topic-icon,
+#app-list-body .app-row:is(.is-open, .is-selected) .browse-thumb-wrap[data-initials]:is(.is-generic, .is-pending)::before {
+	background:var(--accent);
+	color:var(--accent-ink);
+	opacity:1;
 }
 .app-topic-media > .app-topic-icon > svg { width:26px; height:26px; }
 .app-topic-header > .app-topic-media { width:24px; height:24px; }
@@ -40266,9 +42716,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 .app-topic-name { display:block; font-weight:600; overflow-wrap:anywhere; }
 .app-topic-meta { display:flex; align-items:center; flex-wrap:wrap; }
 .app-topic-stat { display:inline-flex; align-items:center; gap:4px; }
-.app-topic-stat :is(svg, .app-people) { flex:none; width:13px; height:13px; }
-.app-topic-stat .app-people::after { -webkit-mask-size:13px 13px; mask-size:13px 13px; }
-.app-topic-stat-sep { padding:0 6px; }
+.app-topic-stat svg { flex:none; width:13px; height:13px; }
 .app-topic-stat-unit { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 
 @media (pointer:coarse) {
@@ -40435,20 +42883,8 @@ ${SEARCH_CSS}
 	color:var(--text);
 }
 
-#browse-home-mark-read[hidden],
-#browse-home-unread-filter[hidden],
-#browse-home-sync[hidden],
-#panel:not(.browsing) #browse-home-unread-filter,
-#panel:not(.browsing) #browse-home-mark-read {
-	display:none;
-}
-
-#browse-home-mark-read svg, #browse-home-unread-filter svg {
-	width:16px;
-	height:16px;
-}
-
-#browse-home-unread-filter[aria-pressed="true"] path { fill:currentColor; }
+#browse-home-sync[hidden], #sidebar-library[hidden] { display:none; }
+#sidebar-library svg { width:18px; height:18px; }
 
 #browse-home-sync .app-sync-glyph {
 	width:22px;
@@ -40496,8 +42932,6 @@ ${SEARCH_CSS}
 }
 
 @media (pointer:coarse), (max-width:700px) {
-	#sidebar-discussion-meta { --source-group-spacing:6px; }
-	#sidebar-discussion-meta .app-sources-head { margin-bottom:4px; }
 	#sidebar-discussion-meta .source-group-disclosure { min-height:28px; }
 }
 
@@ -40529,37 +42963,6 @@ ${SEARCH_CSS}
 	color:inherit;
 }
 
-#browse-home-filters {
-	display:grid;
-	grid-template-rows:1fr;
-	min-width:0;
-	opacity:1;
-	visibility:visible;
-	transform:none;
-	transition:grid-template-rows .18s ease, opacity .18s ease, transform .18s ease, visibility .18s;
-}
-
-#browse-home-filters.is-collapsed {
-	grid-template-rows:0fr;
-	opacity:0;
-	visibility:hidden;
-	transform:translateY(-6px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	#browse-home-filters {
-		transition:none;
-	}
-}
-
-.browse-home-filter-section {
-	display:flex;
-	align-items:center;
-	min-width:0;
-	min-height:0;
-	overflow:hidden;
-}
-
 .browse-home #browse-blend-note {
 	display:none;
 }
@@ -40587,7 +42990,7 @@ ${SEARCH_CSS}
 }
 
 .browse-home .browse-row:has(.browse-thumb-wrap) {
-	align-items:center;
+	align-items:flex-start;
 	gap:10px;
 }
 
@@ -40775,8 +43178,7 @@ ${SEARCH_CSS}
 	display:none !important;
 }
 
-.browse-home .browse-home-tab.is-current,
-.browse-home .browse-home-filter[aria-pressed="true"] {
+.browse-home .browse-home-tab.is-current {
 	border-bottom-color:var(--accent);
 	color:var(--text);
 	font-weight:600;
@@ -40873,9 +43275,6 @@ ${SEARCH_CSS}
 	padding:12px;
 }
 
-${TOPIC_TABS_CSS}
-${TOPIC_CARD_CSS}
-.browse-home #app-list-view { border-bottom:0; }
 .sidebar-topic { display:grid; gap:4px; padding:12px 13px 6px; }
 .sidebar-topic h3 { margin:0; color:var(--text); font-size:18px; line-height:1.25; text-wrap:balance; }
 .sidebar-topic > .sidebar-topic-alert { margin:-6px 0 6px; }
@@ -40891,7 +43290,7 @@ ${TOPIC_CARD_CSS}
 .comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
 `;
 
-	const APP_CSS = `
+	const APP_SHELL_CSS = `
 ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (_, state = "") => "#panel.app-docked" + state)}
 :host {
 	display:block;
@@ -40913,6 +43312,9 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	position:relative;
 	overscroll-behavior:none;
 	--rail-column:50px;
+	--header-height:48px;
+	--header-control:28px;
+	--header-inset:calc((var(--header-height) - var(--header-control)) / 2);
 	--app-split:.6;
 	display:grid;
 	grid-template-columns:var(--rail-column) min(var(--app-list-width, 300px), calc(100% - var(--rail-column) - 201px)) minmax(0, 1fr);
@@ -40934,156 +43336,66 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	display:none !important;
 }
 
-#app-chin {
-	display:none;
+#app-rail-footer {
+	display:flex;
+	flex:none;
+	align-self:stretch;
+	align-items:center;
+	justify-content:space-between;
+	color:var(--rail-fg);
 }
-
-@media (min-width: 701px) {
-	#app-chin {
-		position:fixed;
-		right:calc(6px + env(safe-area-inset-right, 0px));
-		bottom:0;
-		left:env(safe-area-inset-left, 0px);
-		z-index:20;
-		display:flex;
-		align-items:center;
-		justify-content:space-between;
-		box-sizing:border-box;
-		height:calc(30px + env(safe-area-inset-bottom, 0px));
-		padding-bottom:env(safe-area-inset-bottom, 0px);
-		background:var(--rail-bg);
-		color:var(--rail-fg);
-	}
-
-	#app-chin-brand {
-		flex:0 0 var(--rail-column);
-		display:flex;
-		align-items:center;
-		justify-content:center;
-		gap:3px;
-		box-sizing:border-box;
-		width:var(--rail-column);
-		height:30px;
-		color:inherit;
-		font:8px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-		text-decoration:none;
-		white-space:nowrap;
-	}
-
-	#app-chin-brand svg {
-		flex:0 0 12px;
-		width:12px;
-		height:12px;
-		color:rgba(0,0,0,.26);
-		filter:drop-shadow(0 1px 0 rgba(255,255,255,.12));
-	}
-
-	#app-chin-brand:focus-visible {
-		outline:1px solid currentColor;
-		outline-offset:-2px;
-	}
-
-	#app-chin-actions {
-		--chin-gap:6px;
-		display:flex;
-		align-items:center;
-		gap:var(--chin-gap);
-		height:30px;
-		padding-right:6px;
-	}
-
-	#app #app-chin .app-pane-middle {
-		position:static;
-		display:flex;
-		flex-direction:row;
-		align-items:center;
-		gap:var(--chin-gap);
-		height:30px;
-		pointer-events:auto;
-	}
-
-	#app-chin .app-head-group {
-		gap:var(--chin-gap);
-	}
-
-	#app #app-chin #app-toggle-discussion {
-		position:relative;
-		display:inline-flex;
-		top:auto;
-		right:auto;
-		left:auto;
-		gap:5px;
-		width:auto;
-		min-width:24px;
-		padding:0 5px;
-	}
-
-	#app-chin #app-toggle-discussion .rail-badge {
-		position:static;
-		display:block;
-		min-width:0;
-		padding:0;
-		border-radius:0;
-		background:none;
-		box-shadow:none;
-		color:inherit;
-		font-size:11px;
-		font-weight:600;
-		line-height:1;
-		font-variant-numeric:tabular-nums;
-	}
-
-	#app-chin #app-toggle-discussion .rail-badge:empty {
-		display:none;
-	}
-
-	#app #app-chin #app-toggle-discussion:disabled {
-		display:none;
-	}
-
-	#app #app-chin .app-head-icon {
-		display:inline-flex;
-		align-items:center;
-		justify-content:center;
-		border:0;
-		background:color-mix(in srgb, var(--rail-fg) 6%, transparent);
-		box-shadow:none;
-		color:var(--rail-fg);
-		--icon-on:var(--rail-fg);
-		--icon-fill:var(--rail-fg);
-		--icon-knock:var(--rail-bg);
-	}
-
-	#app #app-chin .app-head-icon:enabled:is(:hover, :active) {
-		background:color-mix(in srgb, var(--rail-fg) 18%, transparent);
-	}
-
-	#app #app-chin .app-head-icon:enabled:is(.item-action-on, [aria-pressed="true"], [aria-expanded="true"]) {
-		background:#fff;
-		color:var(--rail-bg);
-	}
-
-	#app-chin .app-head-icon > svg {
-		flex:none;
-		width:13px;
-		height:13px;
-	}
-
-	#app-chin #app-toggle-discussion > svg {
-		width:15px;
-		height:15px;
-		transform:translateY(1px);
-	}
-
-	#app-chin #app-view-toggle > svg {
-		transform:translateY(-.15px);
-	}
-
-	#app-chin #app-article-actions [data-item-action="save"]::after {
-		width:11px;
-		height:11px;
-		margin-top:.4px;
-	}
+#app-rail-footer #settings-toggle { width:28px; height:28px; margin:0; padding:0; border-radius:50%; }
+#app-rail-footer #settings-toggle .rail-icon { display:contents; }
+#app-rail-footer #settings-toggle svg { width:17px; height:17px; }
+@media (min-width:701px) {
+	#app:not([data-sidebar-expanded]) #app-rail-footer { flex-direction:column-reverse; }
+}
+#app-rail-brand {
+	display:grid;
+	place-items:center;
+	flex:none;
+	width:28px;
+	height:28px;
+	color:inherit;
+	opacity:.6;
+}
+#app-rail-brand:hover, #app-rail-brand:focus-visible {opacity:1;}
+#app-rail-brand svg {width:12px;height:12px;}
+#app[data-sidebar-expanded] #app-rail-brand {
+	margin-inline-start:2px;
+	border-radius:50%;
+	opacity:1;
+	background:color-mix(in srgb, var(--rail-bg) 70%, transparent);
+	-webkit-backdrop-filter:blur(12px);
+	backdrop-filter:blur(12px);
+}
+#app[data-sidebar-expanded] #app-rail-brand:not(:hover,:focus-visible) svg {opacity:.82;}
+#app[data-sidebar-expanded] #app-rail-brand svg {width:13px;height:13px;}
+#app-list-sync .app-sync-glyph {width:17px;height:17px;}
+#app:not([data-sidebar-expanded]) #app-rail-status { display:none; }
+#app-rail-status {
+	flex:none;
+	align-self:stretch;
+	color:var(--rail-fg);
+	--toast-ink:var(--rail-fg);
+	padding:2px 8px 8px;
+	overflow:hidden;
+	white-space:nowrap;
+	font:500 12px/1.5 var(--app-ui-font);
+}
+#app-rail-status::after {
+	content:"";
+	display:block;
+	height:2px;
+	border-radius:1px;
+	margin-top:3px;
+	background:linear-gradient(90deg, transparent, currentColor, transparent) no-repeat;
+	background-size:60% 100%;
+	animation:bc-rail-progress 1.25s ease-in-out infinite;
+}
+@keyframes bc-rail-progress {from {background-position:-150% 0;} to {background-position:250% 0;}}
+@media (prefers-reduced-motion:reduce) {
+	#app-rail-status::after {animation:none;background:currentColor;}
 }
 
 .app-onboarding {
@@ -41232,12 +43544,6 @@ ${INTEREST_CARD_CSS}
 	--rail-knock:var(--rail-fg);
 }
 
-#app-rail-search {
-	border-radius:50%;
-	--rail-glyph:var(--rail-bg);
-	--rail-knock:var(--rail-fg);
-}
-
 .rail-button:disabled {
 	opacity:.33;
 	cursor:default;
@@ -41355,10 +43661,6 @@ ${TIP_CSS}
 	flex:1 1 auto;
 }
 
-#app-rail-foot-rule {
-	display:none;
-}
-
 @media (min-width: 701px) and (hover: hover) {
 	#app-rail-sources .rail-button:hover:not(:disabled):not(.is-current) {
 		background-color:color-mix(in srgb, var(--rail-bg) 84%, #fff);
@@ -41374,12 +43676,8 @@ ${TIP_CSS}
 		background-color:color-mix(in srgb, var(--rail-bg) 74%, #fff);
 	}
 
-	#app-rail.rail-overflowing #app-rail-foot-rule {
-		display:block;
-	}
-
 	#app-rail.rail-overflowing #app-rail-sources {
-		margin:-5px -6px -11px;
+		margin:-5px -6px 6px;
 		padding:18px 6px 12px;
 		scroll-padding:18px 0 12px;
 		border-radius:22px;
@@ -41459,8 +43757,8 @@ ${DISCUSSION_TOOLS_CSS}
 
 #app-list .app-pane-actions {
 	flex:none;
-	gap:2px;
-	margin-right:-6px;
+	gap:5px;
+	margin-right:-2px;
 }
 
 .app-pane-middle {
@@ -41497,15 +43795,15 @@ ${DISCUSSION_TOOLS_CSS}
 }
 
 .app-view-big {
-	font-size:13px;
+	font-size:12px;
 }
 
 .app-view-small {
-	font-size:10px;
+	font-size:9px;
 }
 
 .app-view-menu,
-.app-row-menu[data-collection] {
+.app-row-menu[data-filter] {
 	position:fixed;
 	z-index:30;
 	overflow-y:auto;
@@ -41642,75 +43940,73 @@ ${DISCUSSION_TOOLS_CSS}
 	cursor:pointer;
 }
 
-@media (min-width: 701px) {
-	#app-list > .app-pane-head {
-		padding-right:24px;
-	}
-
-	#app-article > .app-pane-head {
+@media (min-width:701px) {
+	#app-article-controls {
 		position:absolute;
-		top:0;
-		right:0;
-		left:0;
-		z-index:3;
-		display:block;
-		bottom:0;
+		top:var(--header-inset);
+		right:var(--controls-end, 12px);
+		z-index:4;
+		display:flex;
+		align-items:center;
+		gap:5px;
 		height:auto;
 		padding:0;
 		border:0;
 		overflow:visible;
-		pointer-events:none;
 	}
 
-	#app-article:has(#app-article-body[data-mode="reader"]) > .app-pane-head::before {
-		content:"";
-		position:absolute;
-		top:0;
-		right:0;
-		left:0;
-		height:52px;
-		background:linear-gradient(var(--reader-page) 55%, transparent);
-		pointer-events:none;
-	}
+	#app:not(.has-story):not([data-topic-article]) #app-article-controls { display:none; }
 
-	.app-pane-middle {
-		position:absolute;
-		bottom:12px;
-		right:12px;
+	#app-article-controls.is-narrow {
+		top:auto;
+		bottom:var(--controls-bottom, 12px);
 		flex-direction:column;
-		gap:8px;
-		pointer-events:none;
 	}
 
-	.app-pane-middle .app-article-actions,
-	.app-pane-middle .app-head-reading {
+	#app-article-controls :is(.app-pane-middle, .app-article-actions, .app-head-reading) {
 		display:contents;
 	}
 
-	.app-pane-middle :is(button, a) {
-		pointer-events:auto;
+	#app #app-article-controls .app-head-icon {
+		display:inline-flex;
+		align-items:center;
+		justify-content:center;
+		box-sizing:border-box;
+		width:var(--header-control);
+		height:var(--header-control);
+		padding:0;
+		border:0;
+		border-radius:16px;
+		background:none;
+		color:var(--surface-text);
+		--icon-on:currentColor;
 	}
 
-	#app-toggle-list {
-		position:absolute;
-		top:5.5px;
-		left:-12px;
-		pointer-events:auto;
+	#app #app-article-controls .app-head-icon:is(.item-action-on, [aria-expanded="true"], [aria-pressed="true"]) {
+		color:var(--accent);
+		--icon-fill:currentColor;
 	}
 
-	#app-toggle-discussion {
-		position:absolute;
-		top:5.5px;
-		right:-12px;
-		pointer-events:auto;
+	#app #app-article-controls #app-toggle-discussion:has(.rail-badge:not(:empty)) {
+		width:max-content;
+		gap:4px;
+		padding:0 7px;
 	}
-
-	#app.list-hidden #app-toggle-list {
-		left:12px;
+	#app #app-article-controls.is-narrow { align-items:flex-end; }
+	#app-article-controls .rail-badge:empty {display:none;}
+	#app-article-controls .rail-badge {
+		position:static;
+		padding:0;
+		background:none;
+		color:inherit;
+		box-shadow:none;
+		font:500 11px/13px var(--app-ui-font);
 	}
-
-	#app.discussion-hidden #app-toggle-discussion {
-		right:12px;
+	#app #app-article-controls .app-head-icon svg,
+	#app #app-article-actions .app-head-icon::after { width:17px; height:17px; }
+	#app #app-article-controls #app-view-toggle svg { width:13px; height:13px; }
+	#app-article-actions [data-item-action="save"]:not(.item-action-on) {
+		--head-icon:${APP_CONTROL_MASK("saveOutline")};
 	}
 }
 
@@ -41890,6 +44186,9 @@ ${BOOKMARK_DIALOG_CSS}
 	cursor:pointer;
 }
 
+`;
+
+	const TOPIC_ARTICLE_CSS = `
 .app-topic-article-scroll { container:topic-article / inline-size; font-size:calc(16px * var(--app-text-zoom, 1)); }
 .app-topic-article.bc-reader {
 	--topic-sans:-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -41928,6 +44227,12 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-illustration figcaption a { color:inherit; text-decoration:underline; text-underline-offset:2px; }
 .app-topic-article :is(button, a, summary):focus-visible { outline:2px solid var(--reader-link); outline-offset:2px; }
 .app-topic-request-status { margin:.6em 0 0; }
+.app-topic-request-status .browse-skeleton {
+	--meta:var(--topic-secondary);
+	--hover-tint:color-mix(in srgb, var(--reader-ink) 10%, transparent);
+	--active-tint:color-mix(in srgb, var(--reader-ink) 18%, transparent);
+}
+.app-topic-request-status .browse-skeleton-label { margin:0 0 12px; font:inherit; }
 .app-topic-request-status button { border:0; background:none; padding:.25em 0; font:inherit; color:var(--reader-link); text-decoration:underline; cursor:pointer; }
 .app-topic-brief-section + .app-topic-brief-section { margin-top:1.5em; }
 .app-topic-article :is(.app-topic-brief-section, .app-topic-timeline) h2 {
@@ -41998,9 +44303,8 @@ span.app-topic-crumb { cursor:default; }
 	--text:var(--reader-ink);
 	--meta:var(--topic-secondary);
 	--muted:var(--topic-secondary);
-	--link:var(--reader-link);
-	--accent:var(--reader-link);
-	--accent-ink:var(--reader-page);
+	--reader-link:var(--accent);
+	--link:var(--accent);
 	--surface:var(--reader-page);
 	--surface-text:var(--reader-ink);
 	--surface-border:var(--reader-rule);
@@ -42020,8 +44324,8 @@ span.app-topic-crumb { cursor:default; }
 	--status-text:var(--topic-secondary);
 	--code-bg:var(--reader-code);
 	--hover-tint:color-mix(in srgb, var(--reader-ink) 10%, transparent);
-	--active-tint:color-mix(in srgb, var(--reader-link) 18%, transparent);
-	--icon-on:var(--reader-link);
+	--active-tint:color-mix(in srgb, var(--accent) 18%, transparent);
+	--icon-on:var(--accent);
 	--icon-fill:var(--reader-page);
 	--icon-knock:var(--reader-page);
 	color-scheme:var(--reader-scheme);
@@ -42030,9 +44334,6 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-discussion-head { z-index:2; }
 .app-topic-discussion-head:has(.source-menu:not(.hidden), .settings-select-toggle[aria-expanded="true"]) { z-index:4; }
 .app-topic-controls { margin-inline-start:auto; font:12px/1.4 var(--app-ui-font); }
-.app-topic-controls .discussion-thread-link { color:var(--reader-link); }
-.app-topic-controls .app-sources-head { align-items:center; justify-content:space-between; }
-.app-topic-controls .choice-label { white-space:normal; }
 .app-topic-controls .source-menu:popover-open { position:fixed; inset:auto; margin:0; }
 .app-topic-discussions a { color:var(--reader-ink); text-underline-offset:2px; }
 .app-topic-thread-detail { min-width:0; padding-bottom:.8em; overflow-wrap:anywhere; }
@@ -42063,7 +44364,6 @@ span.app-topic-crumb { cursor:default; }
 @media (min-width:701px) {
 	.app-topic-discussions .compose-area { position:sticky; z-index:3; bottom:8px; margin:auto 0 0; }
 	.app-topic-discussions .compose-area > .app-compose-bar { position:static; margin:0; }
-	.app-topic-discussions .compose-area > .compose-toggle { right:10px; bottom:-2px; }
 	.app-topic-thread-detail:has(> .compose-area) { padding-bottom:0; }
 }
 .app-topic-discussions .app-compose-bar .compose-field { box-shadow:0 3px 12px #0002; }
@@ -42075,20 +44375,16 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-discussions .choice-count { flex:none; white-space:nowrap; }
 .app-topic-comments { margin:0; padding:0; list-style:none; }
 .app-topic-comments > li { padding:.68em 0; }
-.app-topic-feed-comment + .app-topic-feed-comment { border-top:1px solid var(--reader-rule); }
-.app-topic-comments > li[data-depth]:not([data-depth="0"]) { padding-inline-start:.65em; border-inline-start:1px solid var(--reader-rule); }
 .app-topic-comment-meta { flex-wrap:wrap; overflow:visible; }
 .app-topic-discussions :is(.app-topic-comment-meta, .app-discussion-byline) { font:10px/1.45 var(--app-ui-font); }
 .app-topic-discussions :is(.app-topic-comment-meta, .app-discussion-byline) a { color:var(--meta); }
 .app-topic-comment-meta .comment-attribution-actions { white-space:nowrap; }
 .app-topic-comment-meta .toggle { text-decoration:none; }
-.app-topic-comment-votes { padding:3px 5px 0 0; }
 .app-topic-comment-body { margin:.2em 0 0; color:var(--reader-ink); font:.91em/1.48 var(--reader-face); overflow-wrap:anywhere; }
 .app-topic-thread-detail .app-topic-comment-body { margin-top:4px; font:13px/1.32 var(--app-ui-font); }
 .app-topic-comment-body :is(p, blockquote, pre) { margin:.35em 0; }
 .app-topic-comment-body pre { white-space:pre-wrap; }
 .app-topic-comment-body :is(img, video, table) { max-width:100%; height:auto; }
-.app-topic-comments .app-topic-unread .app-topic-comment-meta::before { content:""; align-self:center; width:6px; height:6px; border-radius:50%; background:var(--reader-link); }
 .app-topic-reply :is(.comment-composer, .composer-text) { box-sizing:border-box; width:100%; max-width:100%; min-width:0; }
 .app-topic-reply .comment-composer { margin:.6em 0; padding:.45em; background:var(--topic-tint); border-radius:5px; font:.8em/1.4 var(--topic-sans); }
 .app-topic-reply .composer-text { border:1px solid var(--reader-rule); border-radius:4px; padding:6px; background:var(--reader-page); color:var(--reader-ink); font:inherit; }
@@ -42107,32 +44403,32 @@ span.app-topic-crumb { cursor:default; }
 		display:grid;
 		grid-template-rows:minmax(0, 3fr) minmax(0, 2fr);
 		height:100%;
-		max-width:76em;
-		padding-block:0;
+		max-width:none;
+		padding:0;
+		--topic-side:0;
 	}
 	.app-topic-reading, .app-topic-discussion-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; }
-	.app-topic-reading { padding:56px 8px 64px; }
+	.app-topic-reading { padding:56px clamp(18px, 4%, 40px) 64px; }
+	.app-topic-reading > * { max-width:42em; margin-inline:auto; }
 	.app-topic-discussions { display:flex; flex-direction:column; min-height:0; margin:0; padding:0; }
 	.app-topic-discussion-scroll { box-sizing:border-box; display:flex; flex:1; flex-direction:column; padding:8px var(--topic-discussion-gutter); }
 }
 @container topic-article (min-width:720px) and (min-width:45em) {
 	.app-topic-article.bc-reader {
-		--topic-brief-min:20em;
-		--topic-discussion-min:16em;
+		--topic-side:1;
+		--topic-brief-min:calc(20em + 30px);
+		--topic-discussion-min:max(16em, 264px);
 		--topic-gutter:24px;
 		grid-template-columns:minmax(0, 1fr) calc(var(--topic-discussion-min) + (100% - var(--topic-brief-min) - var(--topic-discussion-min) - var(--topic-gutter)) * var(--topic-discussion-share));
 		grid-template-rows:minmax(0, 1fr);
 		column-gap:var(--topic-gutter);
 	}
-	.app-topic-reading { min-width:var(--topic-brief-min); }
+	.app-topic-reading { box-sizing:border-box; min-width:var(--topic-brief-min); padding-inline-end:12px; }
 	.app-topic-narrative > *, .app-topic-sources { max-width:42em; }
-	.app-topic-discussions { position:relative; min-width:var(--topic-discussion-min); border:0; }
-	.app-topic-discussion-scroll { padding-top:56px; }
-	.app-topic-divider { display:block; position:absolute; inset-block:0; inset-inline-end:100%; width:var(--topic-gutter); cursor:col-resize; touch-action:none; user-select:none; }
-	.app-topic-divider::before, .app-topic-divider::after { content:""; position:absolute; inset-inline-start:50%; transform:translateX(-50%); background:var(--reader-rule); }
-	.app-topic-divider::before { inset-block:0; width:1px; }
-	.app-topic-divider::after { top:calc(56px + .45em); width:3px; height:24px; border-radius:2px; background:var(--topic-secondary); }
-	.app-topic-divider:is(:hover, :focus-visible, :active)::after { background:var(--reader-link); }
+	.app-topic-discussions { --topic-discussion-gutter:12px; position:relative; min-width:var(--topic-discussion-min); border:0; }
+	.app-topic-discussion-scroll { padding-top:0; margin-inline-start:calc(var(--topic-gutter) / -2); }
+	.app-topic-divider { display:block; z-index:6; position:absolute; inset-block:0; inset-inline-end:100%; width:var(--topic-gutter); cursor:col-resize; touch-action:none; user-select:none; }
+	.app-topic-divider::before { content:""; position:absolute; inset-block:0; inset-inline-start:50%; width:1px; transform:translateX(-50%); background:var(--reader-rule); }
 	.app-topic-divider:focus-visible { outline:2px solid var(--reader-link); outline-offset:-3px; }
 }
 .app-topic-source-dialog {
@@ -42177,6 +44473,169 @@ span.app-topic-crumb { cursor:default; }
 	.app-topic-article .bc-reader-title { font-size:2em; }
 }
 
+`;
+
+	const READER_DISCUSSION_CSS = `
+#app .reader-discussion-head {
+	container:discussion-header / inline-size;
+	--discussion-paper:var(--bg);
+	--discussion-ink:var(--text);
+	display:grid;
+	grid-template-columns:minmax(0,1fr) auto;
+	align-items:center;
+	gap:9px 4px;
+	height:auto;
+	padding:var(--header-inset) 12px;
+	background:var(--discussion-paper);
+	color:var(--discussion-ink);
+	font:500 13px/1.25 var(--app-ui-font);
+	border-bottom:1px solid var(--border-soft);
+	z-index:5;
+}
+#app .app-topic-discussion-head {
+	--discussion-paper:var(--reader-page);
+	--discussion-ink:var(--reader-ink);
+	border-color:var(--reader-rule);
+	position:sticky;
+	top:0;
+	margin-inline:calc(-1 * var(--topic-discussion-gutter));
+}
+#app .reader-discussion-head .app-discussion-actions {grid-column:2;display:flex;justify-self:end;gap:5px;margin:0;}
+#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle) {
+	display:inline-flex;
+	width:28px;
+	height:28px;
+	align-items:center;
+	justify-content:center;
+	padding:0;
+	border-radius:50%;
+	border:1px solid var(--border-soft);
+	color:var(--discussion-ink);
+	background:var(--hover-tint);
+	cursor:pointer;
+}
+#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle):hover {background:var(--active-tint);}
+#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle) svg {width:17px;height:17px;}
+#app .reader-discussion-head .discussion-switch {
+	justify-self:start;
+	display:flex;
+	margin:0;
+	padding:2px;
+	border-radius:9px;
+	background:var(--hover-tint);
+	font:inherit;
+}
+#app .discussion-switch button {
+	flex:1 0 auto;
+	box-sizing:border-box;
+	min-width:68px;
+	padding:5px 10px;
+	border:0;
+	border-radius:7px;
+	background:none;
+	color:inherit;
+	font:600 12px/1.25 var(--app-ui-font);
+	cursor:pointer;
+}
+#app .discussion-switch [aria-pressed=true] {
+	background:var(--control-active,var(--accent));
+	color:var(--control-ink,var(--accent-ink));
+}
+#app .discussion-switch:has(:disabled), #app .discussion-switch button:disabled {background:none;color:inherit;cursor:default;opacity:1;}
+#app .reader-discussion-tools {
+	grid-column:1/-1;
+	display:flex;
+	align-items:center;
+	justify-content:space-between;
+	gap:8px;
+	container-type:inline-size;
+}
+#app .app-topic-discussion-scroll > .article-notepad {margin-inline:calc(-1 * var(--topic-discussion-gutter));}
+#app .app-topic-discussion-scroll:has(.article-notepad:not([hidden])) {display:flex;flex-direction:column;padding-bottom:0;}
+#app .reader-discussion-tools:empty,
+#app .reader-discussion-head:has(.focus-mode-badge) .app-discussion-sort,
+#app .app-topic-discussion-scroll:not(:has(:is(.app-topic-feed,.app-topic-thread-detail):not([hidden]) .app-topic-comments > li)) .app-discussion-sort,
+#app .reader-discussion-head:has([id$="discussion-notes"][aria-pressed=true]) :is(.reader-discussion-tools,.app-discussion-actions),
+#app .app-topic-discussion-scroll:has(.article-notepad:not([hidden])) > :is(.app-topic-feed,.app-topic-thread-detail),
+#app .reader-discussion-head [hidden] {display:none!important;}
+#app .reader-discussion-head :is(.page-sort-label, .settings-select-toggle > span), #app .comment-layout:has(> .comment-vote-slot > .thread-mark) > .comment-main > .comment-attribution .comment-source {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;}
+#app .reader-discussion-head .app-discussion-sort {margin:0;}
+#app .reader-discussion-head .settings-select {min-width:0;}
+#app .reader-discussion-head .settings-select-toggle {box-sizing:border-box;gap:0;}
+#app .reader-discussion-head .settings-select-menu {width:max-content;max-width:calc(100vw - 72px);border-radius:12px;}
+#app #panel #comments .comment[data-branch] {margin-block-start:0;}
+#app #panel #comments:not(:has(#filter-banner:not(.hidden),.submission-details)) {padding-block-start:0;}
+#app .app-topic-comment-body > :last-child {margin-block-end:0;}
+@container discussion-header (max-width:270px) {
+	#app .reader-discussion-head .discussion-switch button {min-width:0;padding-inline:6px;}
+	#app .reader-discussion-head .app-discussion-actions {gap:3px;}
+}
+#app :is(#panel,.app-topic-discussions) .comment-attribution {display:flex;align-items:center;gap:5px;font:400 12px/1.4 var(--app-ui-font);}
+#app .app-discussion-byline {font:400 12px/1.4 var(--app-ui-font);}
+#app .comment-attribution .comment-author {font-weight:600;}
+#app .comment-attribution :is(.comment-author a,.item-age) {text-decoration:none;}
+#app .comment-attribution .comment-author a {color:var(--text);}
+#app .app-topic-discussions .comment-attribution .comment-author a {color:var(--reader-ink);}
+#app .comment-attribution :is(.comment-author a,.item-age):hover {color:var(--accent);}
+#app .comment-attribution .compact-actions :is(.focus-link,.reply-link) {font-size:0;}
+#app .comment-attribution .compact-actions svg {pointer-events:none;}
+#app #panel .discussion-progress-strip, #app #panel #filter-banner {padding-inline-start:12px;}
+#app #panel:has(.article-notepad:not([hidden])) .discussion-progress-strip {display:none;}
+#app .comment-vote-slot {
+	--comment-header-height:24px;
+	flex:0 0 20px;
+	width:20px;
+	padding:0;
+	margin-inline-end:6px;
+}
+#app .comment-vote-slot::after {display:none;}
+#app .compact-actions .reader-comment-vote {display:none;}
+#app .thread-mark {
+	display:grid;
+	place-items:center;
+	width:100%;
+	height:var(--comment-header-height);
+	flex:none;
+	color:var(--muted);
+}
+#app .app-topic-discussions .thread-mark {color:var(--topic-secondary);}
+#app .thread-mark svg {width:15px;height:15px;}
+#app .comment-gutter {
+	display:flex;
+	flex:1;
+	align-self:stretch;
+	justify-content:center;
+	border:0;
+	background:none;
+	padding:2px 0 0;
+	min-height:7px;
+	cursor:pointer;
+}
+#app .comment-gutter::before {
+	width:1px;
+	transition:background-color .18s;
+}
+#app .comment-gutter[aria-expanded=false]::before {visibility:hidden;}
+#app .comment-gutter:focus-visible {outline:2px solid var(--accent);border-radius:4px;}
+#app .comment-attribution {cursor:pointer;}
+#app .comment-vote-slot > a.thread-mark:hover {color:var(--accent);}
+#app .comment-attribution .comment-attribution-actions {margin-inline-start:auto;white-space:nowrap;}
+#app .app-topic-discussions .app-topic-comment-body, #app #panel .comment-content > .text {font:400 13px/1.45 var(--app-ui-font);}
+@media (min-width:701px) {
+	#app.topic-discussion-hidden .app-topic-discussions {display:none;}
+	#app.topic-discussion-hidden .app-topic-article.bc-reader {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);}
+}
+@media (max-width:700px) {
+	#app .reader-discussion-head {padding:10px 14px;}
+	#app .comment-vote-slot {--comment-header-height:30px;}
+	#app .comment-attribution .compact-actions :is(a,button) {width:28px;height:30px;}
+	#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle) {width:34px;height:34px;}
+	#app .discussion-switch button {font-size:14px;min-width:60px;padding:7px 8px;}
+	#app .app-topic-discussions .app-topic-comment-body, #app #panel .comment-content > .text {font-size:15px;}
+}
+`;
+
+	const APP_CSS = APP_SHELL_CSS + TOPIC_ARTICLE_CSS + `
 .app-topic-header {
 	display:flex;
 	flex:none;
@@ -42301,7 +44760,7 @@ ${TOPIC_CARD_CSS}
 
 #app-list-body .app-row-select { flex:0 0 auto; width:16px; height:16px; margin:0; accent-color:var(--accent); }
 #app-list-body .app-row:has(> .app-row-select) > .browse-rank { display:none; }
-#app-list-body .app-row:has(> .app-row-select) > .browse-more { visibility:hidden; }
+
 #app-list-body .app-row.is-selected { background:var(--active-tint); }
 
 @media (hover: hover) {
@@ -42334,7 +44793,7 @@ ${TOPIC_CARD_CSS}
 
 .reader-saved-quotes { padding-right:12px; }
 .reader-saved-quotes summary { cursor:pointer; font-weight:600; }
-#app .app-collection-filter[data-filtered] { color:var(--accent); }
+#app :is(.app-collection-filter, .front-page-unread-filter)[data-filtered] { color:var(--accent); }
 .app-menu-label { padding:3px 9px; color:var(--muted); font-size:10px; }
 
 #app-list-body .browse-skeleton-label {
@@ -42676,26 +45135,6 @@ ${READER_LIST_CSS}
 	cursor:default;
 }
 
-@media (min-width:701px) {
-	.app-discussion-header.app-topic-discussion-head {
-		min-height:36px;
-		height:auto;
-		margin-bottom:.45em;
-		padding:0;
-		flex-wrap:wrap;
-		gap:2px 8px;
-		font:inherit;
-	}
-
-	.app-topic-discussion-head .app-discussion-title {
-		padding-inline-start:0;
-	}
-
-	.app-topic-discussion-head .header-static-title {
-		font:650 .95em/1.45 var(--topic-sans);
-	}
-}
-
 #panel.app-docked .toast-layer {
 	position:fixed;
 	left:0;
@@ -42714,11 +45153,6 @@ ${READER_LIST_CSS}
 
 .app-discussion-sort:empty {
 	display:none;
-}
-
-#panel.app-docked .header-actions #app-bar-compose {
-	width:24px;
-	height:24px;
 }
 
 #app #app-bar-compose[hidden] {
@@ -42749,12 +45183,12 @@ ${COMPACT_COMPOSER_CSS}
 	.app-compose-bar { ${PHONE_COMPOSER_FIELD_CSS} }
 }
 
-#panel.app-docked .header-actions button:not(.app-head-icon):where(:not(.settings-select button)) {
+#panel.app-docked .header-actions button:not(.app-head-icon):where(:not(.settings-select button, .source-menu button)) {
 	color:var(--meta);
 }
 
 @media (hover: hover) {
-	#panel.app-docked .header-actions button:not(.app-head-icon):where(:not(.settings-select button)):hover {
+	#panel.app-docked .header-actions button:not(.app-head-icon):where(:not(.settings-select button, .source-menu button)):hover {
 		color:var(--text);
 	}
 }
@@ -42795,7 +45229,7 @@ ${COMPACT_COMPOSER_CSS}
 
 #panel.app-docked .app-discussion-empty {
 	position:absolute;
-	inset:36px 0 0;
+	inset:84px 0 0;
 	display:flex;
 	align-items:center;
 	justify-content:center;
@@ -42849,52 +45283,23 @@ ${COMPACT_COMPOSER_CSS}
 	}
 }
 
-.app-stack-button,
-#app #app-article .app-article-disc {
+.app-stack-button {
 	background:var(--surface);
 	box-shadow:0 0 0 1px var(--surface-border), 0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
 	color:var(--surface-text);
 	--icon-on:var(--surface-text);
 }
 
-#app #app-article .app-article-disc {
-	box-shadow:0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
+#app-bar .app-stack-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+	color:var(--accent);
+	--icon-on:currentColor;
+	--icon-fill:currentColor;
 }
 
-#app-bar-save[aria-pressed="true"],
-#app-bar-like[aria-pressed="true"],
-#app-bar-discussion[aria-pressed="true"],
-#app-bar-view[aria-expanded="true"],
-#app #app-article .app-article-disc:is(.item-action-on, [aria-expanded="true"]) {
-	background:var(--rail-bg);
-	box-shadow:0 1px 2px rgba(0,0,0,.16), 0 6px 14px rgba(0,0,0,.16);
-	color:var(--rail-fg);
-	--icon-on:var(--rail-fg);
-	--icon-fill:var(--rail-fg);
-}
+#app-bar-save[aria-pressed="true"] path { fill:currentColor; }
 
-@media (hover: hover) {
-	#app #app-article .app-article-disc:hover:where(:not(:disabled)),
-	#app #app-article .app-stack-button:hover {
-		background:linear-gradient(var(--hover-tint), var(--hover-tint)) var(--surface);
-	}
-
-	#app #app-article .app-article-disc:is(.item-action-on, [aria-expanded="true"]):hover,
-	#app #app-article .app-stack-button:is([aria-pressed="true"], [aria-expanded="true"]):hover {
-		background:linear-gradient(var(--hover-tint), var(--hover-tint)) var(--rail-bg);
-	}
-}
-
-#app #app-article .app-article-disc:active:where(:not(:disabled)),
-#app #app-article .app-stack-button:active {
+.app-stack-button:active:enabled {
 	background:linear-gradient(var(--active-tint), var(--active-tint)) var(--surface);
-	--pressed-layer:none;
-}
-
-#app #app-article .app-article-disc:is(.item-action-on, [aria-expanded="true"]):active,
-#app #app-article .app-stack-button:is([aria-pressed="true"], [aria-expanded="true"]):active {
-	background:linear-gradient(var(--active-tint), var(--active-tint)) var(--rail-bg);
-	--pressed-layer:block;
 }
 
 #app-mark-read circle {
@@ -42955,7 +45360,7 @@ header .item-action-link {
 @media (min-width: 701px) and (max-width: 1335px) {
 	#app-reading {
 		flex-direction:column;
-		--app-article-height:min(max(calc(var(--app-split) * 100%), var(--app-stack-room, 0px)), calc(100% - 160px));
+		--app-article-height:min(calc(var(--app-split) * 100%), calc(100% - 160px));
 	}
 
 	#app-article {
@@ -42966,36 +45371,6 @@ header .item-action-link {
 	#app.discussion-moving #app-article,
 	#app:not(.has-story) #app-article {
 		flex:1 1 0;
-	}
-
-	#app-article > .app-pane-head {
-		bottom:0;
-		height:auto;
-		pointer-events:none;
-	}
-
-	#app-toggle-list {
-		pointer-events:auto;
-	}
-
-	#app-article .app-pane-middle,
-	#app-toggle-discussion {
-		display:none;
-	}
-
-	#app-article > #app-bar {
-		display:flex !important;
-		position:absolute;
-		right:12px;
-		bottom:12px;
-		z-index:3;
-		flex-direction:column;
-		align-items:center;
-		gap:8px;
-	}
-
-	#app-article > #app-bar[hidden] {
-		display:none !important;
 	}
 
 	#panel.app-docked {
@@ -43030,11 +45405,6 @@ header .item-action-link {
 		height:20px;
 	}
 
-	#panel.app-docked #resize-handle::before {
-		width:40px;
-		height:4px;
-	}
-
 	#panel.app-docked > header .header-actions {
 		position:relative;
 		z-index:3;
@@ -43059,7 +45429,7 @@ header .item-action-link {
 	}
 }
 
-@media (max-width: 1335px) {
+@media (max-width: 700px) {
 	.app-stack-button {
 		display:flex;
 		position:relative;
@@ -43095,8 +45465,11 @@ header .item-action-link {
 		display:none;
 	}
 
-	#app-bar-discussion:has(.rail-badge:not(:empty)) {
-		height:50px;
+	#app-bar #app-bar-discussion {
+		width:auto;
+		min-width:44px;
+		padding:0 10px;
+		gap:3px;
 	}
 
 	#app-bar-discussion .rail-badge {
@@ -43114,23 +45487,6 @@ header .item-action-link {
 	#app-bar-view .app-view-glyph {
 		font-weight:600;
 		line-height:1;
-	}
-}
-
-@media (min-width: 701px) and (max-width: 1335px) and (pointer: fine) {
-	.app-stack-button {
-		width:24px;
-		height:24px;
-		border-radius:12px;
-	}
-
-	.app-stack-button svg {
-		width:15px;
-		height:15px;
-	}
-
-	#app-bar-discussion:has(.rail-badge:not(:empty)) {
-		height:34px;
 	}
 }
 
@@ -43160,23 +45516,8 @@ header .item-action-link {
 		grid-template-rows:minmax(0, 1fr) auto;
 	}
 
-	#app-list-body .browse-more {
-		inset-inline-end:16px;
-	}
-
-	#app-list-body .browse-more::before {
-		content:"";
-		position:absolute;
-		inset:-8px;
-	}
-
-	#app-list-body .browse-more svg {
-		width:14px;
-		height:14px;
-	}
-
 	#app-list-body :is(.browse-row, .browse-row:has(.browse-thumb-wrap), .app-topic-row) {
-		padding-inline-end:48px;
+		padding-inline-end:16px;
 	}
 
 	.app-onboarding {
@@ -43396,9 +45737,30 @@ header .item-action-link {
 		right:12px;
 		bottom:calc(16px + env(safe-area-inset-bottom, 0px));
 		z-index:25;
-		flex-direction:column;
 		align-items:center;
-		gap:8px;
+		max-width:calc(100vw - 76px);
+		border-radius:26px;
+		border:1px solid var(--surface-border);
+		background:color-mix(in srgb, var(--surface) 86%, transparent);
+		-webkit-backdrop-filter:blur(18px) saturate(140%);
+		backdrop-filter:blur(18px) saturate(140%);
+		box-shadow:0 2px 12px #0002;
+	}
+
+	#app-bar .app-stack-button {
+		width:44px;
+		height:44px;
+		flex-direction:row;
+		background:none;
+		box-shadow:none;
+		border-radius:50%;
+	}
+	#app-bar .app-stack-button::before { content:none; }
+	#app-bar .app-stack-button:active { background:var(--active-tint); }
+	#app-bar-expand[aria-expanded="false"] ~ :is(#app-bar-view, #app-bar-save, #app-bar-like) { display:none; }
+	#app-bar-expand[aria-expanded="true"] svg { transform:rotate(180deg); }
+	@media (prefers-reduced-motion:no-preference) {
+		#app-bar-expand svg { transition:transform .2s ease; }
 	}
 
 	#app-bar-back {
@@ -43477,9 +45839,15 @@ header .item-action-link {
 		padding-top:calc(12px + env(safe-area-inset-top, 0px));
 	}
 
-	#app[data-stage="discussion"] :is(#panel.app-docked #comments, .app-topic-discussion-scroll) {
+	#app[data-stage="discussion"] :is(#panel.app-docked #comments, .app-topic-discussion-scroll):not(:has(.article-notepad:not([hidden]))) {
 		padding-bottom:calc(112px + var(--app-safe-bottom) + var(--app-compose-height, 0px));
 	}
+
+	#app[data-stage="discussion"] .article-notepad :is(.article-note-formatted,.article-note-source) {
+		padding-bottom:calc(64px + var(--app-safe-bottom));
+		scroll-padding-bottom:calc(64px + var(--app-safe-bottom));
+	}
+	#app[data-stage="discussion"] .article-note-feedback {justify-content:center;}
 
 	#app[data-stage="discussion"] :is(#app-bar, #app-bar-back) {
 		bottom:calc(var(--app-keyboard, 0px) + max(16px, var(--app-safe-bottom) + 8px) + var(--app-compose-height, 0px));
@@ -43546,63 +45914,6 @@ header .item-action-link {
 		color:var(--rail-bg);
 	}
 
-	#app-search-page {
-		display:flex !important;
-		position:fixed;
-		inset:0;
-		z-index:40;
-		flex-direction:column;
-		background:var(--surface);
-		color:var(--surface-text);
-	}
-
-	#app-search-page[hidden] {
-		display:none !important;
-	}
-
-	.app-search-head {
-		height:auto;
-		padding:calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
-		border-bottom:1px solid var(--surface-divider);
-	}
-
-	.app-search-input,
-	.app-search-input:focus-visible {
-		height:38px;
-		padding:0 12px;
-		border-radius:10px;
-		font-size:16px;
-		outline:none;
-	}
-
-	.app-search-close {
-		display:block;
-		padding:8px 4px;
-		color:var(--rail-bg);
-		font-size:15px;
-	}
-
-	.app-search-results {
-		padding:4px 8px calc(24px + env(safe-area-inset-bottom, 0px));
-		-webkit-overflow-scrolling:touch;
-	}
-
-	.app-search-group-name {
-		padding:14px 8px 4px;
-	}
-
-	.app-search-item {
-		gap:2px;
-		padding:9px 8px;
-		border-radius:8px;
-		font-size:14px;
-		-webkit-tap-highlight-color:transparent;
-	}
-
-	.app-search-item:active {
-		background:var(--hover-tint);
-	}
-
 	#app-rail #app-rail-interests:not([hidden]) {
 		display:flex;
 	}
@@ -43659,7 +45970,10 @@ header .item-action-link {
 		letter-spacing:-.01em;
 	}
 	#app-list-heading .app-pane-actions { margin:0 0 0 auto; }
-	#app-list-heading .app-head-icon { width:36px; height:36px; }
+	#app-list-heading .app-head-icon { flex:none; width:36px; height:36px; }
+	@media (max-width: 359px) {
+		#app-list-heading { gap:6px; padding-inline:12px; font-size:21px; }
+	}
 	#app-list-view { margin:0 16px; padding:0; }
 	#app-list-view button { min-height:36px; font-size:13px; }
 	.app-topic-more { min-height:44px; }
@@ -43710,11 +46024,6 @@ header .item-action-link {
 		min-height:50vh;
 	}
 
-	#app[data-searching] #app-rail,
-	#app[data-searching] #app-search {
-		display:none !important;
-	}
-
 	#app-rail {
 		box-sizing:border-box;
 		position:fixed;
@@ -43741,6 +46050,427 @@ header .item-action-link {
 
 }
 
+#app.sidebar-moving :is(#app-rail,#app-list,#app-list > .app-pane-head) { overflow:visible; }
+#app.sidebar-moving #app-list { z-index:5; }
+#app.sidebar-moving #app-rail-tools { position:relative; z-index:7; }
+#app.sidebar-moving #app-reading { box-shadow:180px 0 var(--bg); }
+#app.sidebar-moving :is(#app-toggle-sidebar,#app-list-sync,#app-rail-search) { z-index:8; }
+#app-list-sync[data-issue]:not([aria-busy=true])::after {
+	content:"!";
+	position:absolute;
+	inset:-3px -4px auto auto;
+	z-index:2;
+	display:grid;
+	place-items:center;
+	width:13px;
+	height:13px;
+	font:700 10px/1 system-ui;
+	color:white;
+	border-radius:50%;
+	background:#c32c2c;
+	box-shadow:0 0 0 1.5px var(--bg);
+	pointer-events:none;
+}
+#app-rail #app-list-sync[data-issue]:not([aria-busy=true])::after {box-shadow:0 0 0 1.5px var(--rail-bg);}
+#app #app-list-sync[aria-busy=true]::after {
+	content:"";
+	position:absolute;
+	inset:-2px;
+	border:2px solid transparent;
+	border-top-color:var(--accent);
+	border-right-color:var(--accent);
+	border-radius:50%;
+	animation:reader-sync 1s linear infinite;
+}
+#app #app-rail #app-list-sync[aria-busy=true]::after {border-top-color:currentColor;border-right-color:currentColor;}
+@keyframes reader-sync {to {transform:rotate(1turn);}}
+@media (prefers-reduced-motion: reduce) {
+	#app #app-list-sync[aria-busy=true]::after {animation:none;}
+}
+#app .toast-viewport:has(.toast[data-announcement]) {display:contents;}
+#app .toast-viewport #toast[data-announcement] {
+	position:absolute;
+	inset:0 auto auto 0;
+	width:1px;
+	height:1px;
+	clip-path:inset(50%);
+	visibility:visible;
+	opacity:1;
+	transform:none;
+	filter:none;
+	transition:none;
+}
+#app-list > .toast-viewport {
+	position:static;
+	display:block;
+	flex:none;
+	z-index:auto;
+}
+#app-list > .toast-viewport:not(:has(.is-showing)) {height:0;}
+#app > .toast-viewport #toast:not([data-announcement]) {
+	inset:auto 0 0;
+	padding-bottom:max(8px, env(safe-area-inset-bottom));
+}
+#app-list > .toast-viewport #toast:not([data-announcement]) {position:static;}
+#app .toast-viewport #toast:not([data-announcement]) {
+	transform:none;
+	filter:none;
+	width:100%;
+	max-width:none;
+	background:var(--surface);
+	color:var(--surface-text);
+	border:0;
+	border-radius:0;
+	box-shadow:inset 0 -1px var(--border-soft);
+	padding:8px 12px;
+	text-align:start;
+	font:12px/1.4 var(--app-ui-font);
+}
+#app .toast-viewport .toast-action {color:var(--accent);font-weight:600;}
+#app .toast-viewport .toast-glimmer {--toast-ink:var(--surface-text);}
+#app-rail { min-width:0; }
+#app-rail-navigation, .rail-section { display:contents; }
+.rail-disclosure, .rail-children { display:none; }
+#app[data-sidebar-expanded] .rail-spacer { display:none; }
+#app[data-sidebar-expanded] :is(#app-rail-tools, #app-rail-footer, #app-rail-status) {
+	position:relative;
+	z-index:2;
+	pointer-events:none;
+}
+#app[data-sidebar-expanded] :is(#app-rail-tools, #app-rail-footer) > * { pointer-events:auto; }
+#app[data-sidebar-expanded] #app-rail-status {
+	background:color-mix(in srgb, var(--rail-bg) 84%, transparent);
+	backdrop-filter:blur(12px);
+	border-radius:10px;
+}
+#app[data-sidebar-expanded] #app-rail-navigation {
+	isolation:isolate;
+	--tools-overlap:calc(var(--header-inset) + var(--header-control) + 6px);
+	--footer-overlap:36px;
+	flex:1 1 auto;
+	margin-block:calc(-1 * var(--tools-overlap)) calc(-1 * var(--footer-overlap));
+	padding-block:var(--tools-overlap) var(--footer-overlap);
+	scroll-padding-block:var(--tools-overlap) var(--footer-overlap);
+	display:flex;
+	flex-direction:column;
+	gap:2px;
+	overflow:auto;
+	overscroll-behavior:contain;
+	scrollbar-width:none;
+	align-self:stretch;
+	min-height:0;
+}
+#app[data-sidebar-expanded] #app-rail-sources {
+	flex:none;
+	margin:0;
+	padding:0;
+}
+#app[data-sidebar-expanded] .rail-section {
+	display:grid;
+	grid-template-columns:22px minmax(0,1fr);
+	align-items:center;
+	row-gap:2px;
+}
+#app[data-sidebar-expanded] .rail-disclosure {
+	display:grid;
+	place-items:center;
+	height:100%;
+	border:0;
+	padding:0;
+	background:none;
+	color:var(--rail-fg);
+	cursor:pointer;
+	border-radius:6px;
+}
+#app[data-sidebar-expanded] .rail-disclosure:hover { background:color-mix(in srgb, currentColor 14%, transparent); }
+.rail-disclosure svg { width:13px; height:13px; transform:rotate(180deg); }
+.rail-disclosure[aria-expanded="true"] svg { transform:rotate(-90deg); }
+#app[data-sidebar-expanded] .rail-children {
+	display:grid;
+	grid-column:1 / -1;
+	gap:2px;
+	padding-left:28px;
+}
+#app-rail-tools {
+	display:flex;
+	align-items:center;
+	flex-direction:column;
+	gap:6px;
+}
+
+#app-rail-tools .rail-button svg { width:17px; height:17px; }
+#app-rail-tools .rail-button {
+	width:28px;
+	height:28px;
+	border-radius:50%;
+	border:1px solid color-mix(in srgb, var(--rail-fg) 24%, transparent);
+	box-sizing:border-box;
+}
+
+#app-rail-tools .rail-label, #app-dismiss-sidebar {
+	display:none;
+}
+
+#app[data-sidebar-expanded] {
+	--rail-column:204px;
+}
+
+#app[data-sidebar-expanded] #app-rail,
+#app[data-sidebar-expanded] #app-rail-sources {
+	gap:2px;
+}
+
+#app[data-sidebar-expanded] #app-rail-tools {
+	display:flex;
+	flex-direction:row;
+	align-self:stretch;
+	margin-bottom:4px;
+}
+
+#app-rail-tools #app-toggle-sidebar {
+	margin-inline-end:auto;
+}
+
+#app-list-navigation {
+	display:flex;
+	flex:none;
+	align-items:center;
+	gap:5px;
+}
+
+#app-list-navigation:empty { display:none; }
+
+#app[data-sidebar-expanded] .rail-rule {
+	display:block;
+	width:calc(100% - 16px);
+	background:color-mix(in srgb, var(--rail-fg) 24%, transparent);
+	margin-block:6px;
+}
+
+#app[data-sidebar-expanded] :is(#app-rail, #app-rail-navigation, .rail-section, .rail-children, #app-rail-sources) > .rail-button {
+	box-sizing:border-box;
+	flex:0 0 auto;
+	flex-direction:row;
+	justify-content:start;
+	width:100%;
+	border-radius:7px;
+	padding:0 10px;
+	gap:9px;
+}
+
+#app[data-sidebar-expanded] #app-rail .rail-icon {
+	display:contents;
+}
+
+#app[data-sidebar-expanded] #app-rail .rail-icon > svg {
+	flex:none;
+	width:17px;
+	height:17px;
+}
+
+#app[data-sidebar-expanded] :is(#app-rail, #app-rail-navigation, .rail-section, .rail-children, #app-rail-sources) > .rail-button .rail-label {
+	display:block;
+	overflow:hidden;
+	text-overflow:ellipsis;
+	white-space:nowrap;
+	font:500 13px/1.35 var(--app-ui-font);
+}
+
+#app[data-sidebar-expanded] #app-rail .rail-badge {
+	position:static;
+	order:1;
+	margin-left:auto;
+	padding:0;
+	background:none;
+	color:inherit;
+	box-shadow:none;
+	font:500 11px/13px var(--app-ui-font);
+	font-variant-numeric:tabular-nums;
+	opacity:.85;
+}
+
+#app[data-sidebar-expanded] #app-rail .rail-button.is-current {
+	background:var(--rail-fg);
+	color:var(--rail-bg);
+}
+
+#app[data-sidebar-expanded] #app-rail-navigation .rail-button:enabled:not(.is-current):is(:hover, :active) {
+	background:color-mix(in srgb, var(--rail-fg) 14%, var(--rail-bg));
+}
+
+@media (min-width:701px) {
+	#app-rail { padding-top:var(--header-inset); }
+	#app-list > .app-pane-head {
+		height:var(--header-height);
+		border:0;
+		box-shadow:inset 0 -1px var(--border-soft);
+	}
+	#app .reader-discussion-head {
+		grid-template-rows:var(--header-control);
+	}
+	#app #app-list .app-pane-head .app-head-icon,
+	#app #app-rail-tools .rail-button,
+	#app .reader-discussion-head :is(#app-bar-compose, .page-header-disclosure, .settings-select-toggle) {
+		width:var(--header-control);
+		height:var(--header-control);
+		min-width:var(--header-control);
+		box-sizing:border-box;
+	}
+	#app #app-list .app-pane-head .app-head-icon svg { width:17px; height:17px; }
+}
+
+#app-rail-tools, #app-rail-footer {
+	--glass-base:color-mix(in srgb, var(--rail-fg) 10%, transparent);
+	--glass-edge:color-mix(in srgb, var(--rail-fg) 28%, transparent);
+}
+#app[data-sidebar-expanded] :is(#app-rail-tools,#app-rail-footer) {
+	--glass-base:color-mix(in srgb, var(--rail-bg) 70%, transparent);
+}
+#app #app-rail-tools .rail-button,
+#app #app-rail-footer #settings-toggle,
+#app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon,
+#app .reader-discussion-head :is(#app-bar-compose, .page-header-disclosure, .settings-select-toggle),
+#app #app-article-controls .app-head-icon, #app #app-bar {
+	border:1px solid var(--glass-edge, var(--surface-border));
+	background:linear-gradient(to bottom, #ffffff16, transparent 60%), var(--glass-base, color-mix(in srgb, var(--surface) 82%, transparent));
+	-webkit-backdrop-filter:blur(18px) saturate(140%);
+	backdrop-filter:blur(18px) saturate(140%);
+	box-shadow:inset 0 1px #ffffff30, 0 1px 3px #0001, 0 3px 9px #0001;
+}
+#app #app-list :is(.app-pane-actions, #app-list-navigation) .app-head-icon:enabled {color:var(--surface-text);}
+#app :is(#app-toggle-discussion,#app-bar-discussion) :is(svg,.rail-badge) { flex:none; }
+#app #app-bar #app-bar-discussion { flex:none; border-radius:999px; }
+#app #app-bar .app-stack-button svg {width:17px;height:17px;}
+#app #app-article-controls #app-toggle-discussion[aria-pressed=true],
+#app #app-bar #app-bar-discussion[aria-pressed=true] {
+	background:var(--control-active,var(--accent));
+	color:white;
+	--icon-on:white;
+	--icon-fill:white;
+}
+#app #app-list .app-head-icon[data-filtered] svg circle {fill:currentColor;}
+#app #app-list .app-head-icon[data-filtered] svg path {stroke:var(--control-active,var(--accent));}
+#app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled:is([aria-expanded=true], [aria-pressed=true], [data-filtered]),
+#app .reader-discussion-head .app-discussion-actions :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle):is([aria-expanded=true],.is-filtered) {
+	background:var(--control-active,var(--accent));
+	color:var(--control-ink,var(--accent-ink));
+}
+#app #app-rail-tools .rail-button:enabled:is(:hover, :focus-visible, [aria-pressed=true]),
+#app #app-rail-footer #settings-toggle:is(:hover, :focus-visible, [aria-expanded=true]) {
+	background:var(--rail-fg);
+	color:var(--rail-bg);
+}
+#app :is(#app-list, #app-article-controls, .reader-discussion-head) .app-head-icon:enabled:focus-visible {
+	outline:2px solid var(--accent);
+	outline-offset:1px;
+}
+@media (hover:hover) {
+	#app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled:hover,
+	#app #app-article-controls .app-head-icon:enabled:hover,
+	#app .reader-discussion-head :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle):enabled:hover {
+		background-image:linear-gradient(rgba(var(--accent-rgb),.14), rgba(var(--accent-rgb),.14));
+	}
+}
+:host(.${DARK_CLASS}) #app {
+	--control-active:color-mix(in srgb, var(--accent) 55%, black);
+	--control-ink:white;
+}
+:host(.${DARK_CLASS}) #app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled,
+:host(.${DARK_CLASS}) #app #panel .reader-discussion-head :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle),
+:host(.${DARK_CLASS}) #app #app-article-controls .app-head-icon,
+:host(.${DARK_CLASS}) #app #app-bar .app-stack-button {color:white;}
+:host(.${DARK_CLASS}) #app #app-article-controls .app-head-icon:is(.item-action-on,[aria-pressed=true],[aria-expanded=true]),
+:host(.${DARK_CLASS}) #app #app-bar .app-stack-button:is([aria-pressed=true],[aria-expanded=true]) {
+	background-color:var(--control-active);
+	color:white;
+}
+:host(.${DARK_CLASS}) #app #app-rail-tools .rail-button:enabled:is(:hover,:focus-visible,[aria-pressed=true]),
+:host(.${DARK_CLASS}) #app #app-rail-footer #settings-toggle:is(:hover,:focus-visible,[aria-expanded=true]) {
+	background:#ffffff26;
+	color:white;
+}
+#app .reader-discussion-head .settings-select-menu [aria-checked=true]::before,
+#app #app-row-menu .app-row-item[aria-checked=true]::before { color:var(--accent); }
+#app .reader-discussion-head .settings-select-menu .dropdown-item:enabled:is(:hover,:focus-visible,:active),
+#app #app-row-menu .app-row-item:enabled:is(:hover,:focus-visible,:active),
+#app #app-row-menu a.app-row-item:is(:hover,:focus-visible,:active) {
+	background:var(--accent);
+	color:var(--accent-ink);
+}
+#app .reader-discussion-head .settings-select-menu [aria-checked=true]:is(:hover,:focus-visible,:active)::before,
+#app #app-row-menu .app-row-item[aria-checked=true]:is(:hover,:focus-visible,:active)::before {color:inherit;}
+
+@media (max-width:700px) {
+	#app-rail-tools, #app:not([data-sidebar-expanded]) #app-rail-brand { display:none; }
+	#app:not([data-sidebar-expanded]) #app-rail-footer { display:contents; }
+	#app #app-rail-footer #settings-toggle { width:38px; height:38px; }
+	#app[data-sidebar-expanded] #app-rail-footer #settings-toggle { width:44px; height:44px; }
+	#app[data-sidebar-expanded] #app-rail-tools .rail-button { width:44px; }
+
+	#app[data-sidebar-expanded] #app-rail #app-rail-interests,
+	#app[data-sidebar-expanded] #app-search {
+		display:none !important;
+	}
+
+	#app[data-sidebar-expanded] #app-rail-tools,
+	#app[data-sidebar-expanded] #app-rail #app-rail-search,
+	#app[data-sidebar-expanded] #app-rail-sources {
+		display:flex;
+	}
+
+	#app[data-sidebar-expanded] #app-dismiss-sidebar {
+		display:block;
+		position:fixed;
+		inset:0;
+		z-index:24;
+		border:0;
+		background:rgba(0,0,0,.2);
+	}
+
+	#app[data-sidebar-expanded] #app-rail {
+		z-index:25;
+		inset:0 auto 0 0;
+		flex-direction:column;
+		justify-content:flex-start;
+		width:min(80%, 340px);
+		max-width:none;
+		padding:calc(10px + env(safe-area-inset-top, 0px)) 12px calc(10px + env(safe-area-inset-bottom, 0px));
+		border-radius:0 18px 18px 0;
+		transform:none;
+		overflow-y:auto;
+		overscroll-behavior:contain;
+	}
+
+	#app[data-sidebar-expanded] #app-rail .rail-button {
+		height:44px;
+		min-width:44px;
+	}
+
+	#app[data-sidebar-expanded] #app-rail-tools .rail-button svg,
+	#app-show-sidebar svg {
+		width:19px;
+		height:19px;
+	}
+
+	#app[data-sidebar-expanded] #app-rail .rail-button .rail-label {
+		font-size:16px;
+	}
+
+	#app[data-sidebar-expanded] #app-rail-navigation {
+		--tools-overlap:calc(60px + env(safe-area-inset-top, 0px));
+		--footer-overlap:calc(56px + env(safe-area-inset-bottom, 0px));
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		#app[data-sidebar-expanded] #app-rail {
+			animation:bc-sidebar-open .22s ease-out;
+		}
+	}
+}
+
+@keyframes bc-sidebar-open {
+	from { transform:translateX(-100%); }
+}
 `;
 
 	const READER_CSS = `
@@ -44154,14 +46884,16 @@ header .item-action-link {
 	);
 
 	const APP_SYNC_ICON =
-		'<svg viewBox="-2 -2 20 20" width="20" height="20" aria-hidden="true" focusable="false"><g class="app-sync-spin"><path d="M12.15 5.2A5 5 0 0 0 3.95 5.06M3.85 10.8A5 5 0 0 0 12.05 10.94" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M3.04 8.66L1.69 3.42L6.22 6.71ZM12.96 7.34L14.31 12.58L9.78 9.29Z" fill="currentColor"/></g></svg>';
+		'<svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true" focusable="false"><g class="app-sync-spin"><path d="M12.15 5.2A5 5 0 0 0 3.95 5.06M3.85 10.8A5 5 0 0 0 12.05 10.94" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M3.04 8.66L1.69 3.42L6.22 6.71ZM12.96 7.34L14.31 12.58L9.78 9.29Z" fill="currentColor"/></g></svg>';
 
 	const APP_MARK_READ_ICON =
 		'<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><circle cx="4.55" cy="9.3" r="2.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11.45" cy="9.3" r="2.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.01 7.76Q8 6.76 8.99 7.76" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M1.92 8.07L4.15 3.8l0.85 0.6M14.08 8.07L11.85 3.8l-0.85 0.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 	const APP_SELECT_LINKS_ICON = APP_ICON(
-		'<g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="m5.2 8 1.9 1.9 3.7-4"/></g>',
+		'<g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m1.5 4 1.2 1.3 2.2-2.6M7.5 4h7M7.5 8h7m-7 4h7"/><circle cx="3" cy="8" r="1"/><circle cx="3" cy="12" r="1"/></g>',
 	);
+
+	const APP_DONE_ICON = APP_ICON('<path d="m2.5 8 3.7 4L13.5 4" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>');
 
 	const APP_DISCUSSIONS_ICON = '<span class="app-people" aria-hidden="true"></span>';
 
@@ -44181,11 +46913,11 @@ header .item-action-link {
 	const APP_PANE_ICON = (divider) =>
 		`<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><rect x="2" y="3.3" width="12" height="9.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="${divider}" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
 
-	const APP_LIST_TOGGLE_ICON = APP_PANE_ICON("M6.3 3.3v9.4");
+	const APP_SIDEBAR_ICON = APP_PANE_ICON("M6.3 3.3v9.4");
 	const APP_DISCUSSION_TOGGLE_ICON = APP_ICON(APP_CONTROL_PATHS.discussion);
 
-	const APP_BRAND_ICON = (d, rule = "nonzero", size = 18) =>
-		`<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="${rule}" d="${d}"/></svg>`;
+	const APP_BRAND_ICON = (d, rule = "nonzero", size = 18, viewBox = "0 0 24 24") =>
+		`<svg viewBox="${viewBox}" width="${size}" height="${size}" aria-hidden="true" focusable="false"><path fill="currentColor" fill-rule="${rule}" d="${d}"/></svg>`;
 
 	const TOPIC_ICON = (d, rule = "evenodd") => APP_ICON(`<path fill="currentColor" fill-rule="${rule}" d="${d}"/>`);
 
@@ -44218,29 +46950,48 @@ header .item-action-link {
 		),
 	};
 
+	const COMMENT_SOURCE_ICONS = {
+		...APP_SOURCE_ICONS,
+		hn: APP_BRAND_ICON("m4 4h188v188h-188z M73.2521756 45.01l22.7478244 47.39130083 22.7478244-47.39130083h19.56569631l-34.32352071 64.48661468v41.49338532h-15.98v-41.49338532l-34.32352071-64.48661468z", "evenodd", 18, "4 4 188 188"),
+		x: APP_BRAND_ICON("M714.163 519.284L1160.89 0H1055.03L667.137 450.887L357.328 0H0L468.492 681.821L0 1226.37H105.866L515.491 750.218L842.672 1226.37H1200L714.137 519.284H714.163ZM569.165 687.828L521.697 619.934L144.011 79.6944H306.615L611.412 515.685L658.88 583.579L1055.08 1150.3H892.476L569.165 687.854V687.828Z", "nonzero", 18, "0 0 1200 1227"),
+		bsky: APP_BRAND_ICON("M123.121 33.6637C188.241 82.5526 258.281 181.681 284 234.873C309.719 181.681 379.759 82.5526 444.879 33.6637C491.866 -1.61183 568 -28.9064 568 57.9464C568 75.2916 558.055 203.659 552.222 224.501C531.947 296.954 458.067 315.434 392.347 304.249C507.222 323.8 536.444 388.56 473.333 453.32C353.473 576.312 301.061 422.461 287.631 383.039C285.169 375.812 284.017 372.431 284 375.306C283.983 372.431 282.831 375.812 280.369 383.039C266.939 422.461 214.527 576.312 94.6667 453.32C31.5556 388.56 60.7778 323.8 175.653 304.249C109.933 315.434 36.0535 296.954 15.7778 224.501C9.94525 203.659 0 75.2916 0 57.9464C0 -28.9064 76.1345 -1.61183 123.121 33.6637Z", "nonzero", 18, "0 0 568 501"),
+		wikipedia: APP_BRAND_ICON("M 120.85,29.21 C 120.85,29.62 120.72,29.99 120.47,30.33 C 120.21,30.66 119.94,30.83 119.63,30.83 C 117.14,31.07 115.09,31.87 113.51,33.24 C 111.92,34.6 110.29,37.21 108.6,41.05 L 82.8,99.19 C 82.63,99.73 82.16,100 81.38,100 C 80.77,100 80.3,99.73 79.96,99.19 L 65.49,68.93 L 48.85,99.19 C 48.51,99.73 48.04,100 47.43,100 C 46.69,100 46.2,99.73 45.96,99.19 L 20.61,41.05 C 19.03,37.44 17.36,34.92 15.6,33.49 C 13.85,32.06 11.4,31.17 8.27,30.83 C 8,30.83 7.74,30.69 7.51,30.4 C 7.27,30.12 7.15,29.79 7.15,29.42 C 7.15,28.47 7.42,28 7.96,28 C 10.22,28 12.58,28.1 15.05,28.3 C 17.34,28.51 19.5,28.61 21.52,28.61 C 23.58,28.61 26.01,28.51 28.81,28.3 C 31.74,28.1 34.34,28 36.6,28 C 37.14,28 37.41,28.47 37.41,29.42 C 37.41,30.36 37.24,30.83 36.91,30.83 C 34.65,31 32.87,31.58 31.57,32.55 C 30.27,33.53 29.62,34.81 29.62,36.4 C 29.62,37.21 29.89,38.22 30.43,39.43 L 51.38,86.74 L 63.27,64.28 L 52.19,41.05 C 50.2,36.91 48.56,34.23 47.28,33.03 C 46,31.84 44.06,31.1 41.46,30.83 C 41.22,30.83 41,30.69 40.78,30.4 C 40.56,30.12 40.45,29.79 40.45,29.42 C 40.45,28.47 40.68,28 41.16,28 C 43.42,28 45.49,28.1 47.38,28.3 C 49.2,28.51 51.14,28.61 53.2,28.61 C 55.22,28.61 57.36,28.51 59.62,28.3 C 61.95,28.1 64.24,28 66.5,28 C 67.04,28 67.31,28.47 67.31,29.42 C 67.31,30.36 67.15,30.83 66.81,30.83 C 62.29,31.14 60.03,32.42 60.03,34.68 C 60.03,35.69 60.55,37.26 61.6,39.38 L 68.93,54.26 L 76.22,40.65 C 77.23,38.73 77.74,37.11 77.74,35.79 C 77.74,32.69 75.48,31.04 70.96,30.83 C 70.55,30.83 70.35,30.36 70.35,29.42 C 70.35,29.08 70.45,28.76 70.65,28.46 C 70.86,28.15 71.06,28 71.26,28 C 72.88,28 74.87,28.1 77.23,28.3 C 79.49,28.51 81.35,28.61 82.8,28.61 C 83.84,28.61 85.38,28.52 87.4,28.35 C 89.96,28.12 92.11,28 93.83,28 C 94.23,28 94.43,28.4 94.43,29.21 C 94.43,30.29 94.06,30.83 93.32,30.83 C 90.69,31.1 88.57,31.83 86.97,33.01 C 85.37,34.19 83.37,36.87 80.98,41.05 L 71.26,59.02 L 84.42,85.83 L 103.85,40.65 C 104.52,39 104.86,37.48 104.86,36.1 C 104.86,32.79 102.6,31.04 98.08,30.83 C 97.67,30.83 97.47,30.36 97.47,29.42 C 97.47,28.47 97.77,28 98.38,28 C 100.03,28 101.99,28.1 104.25,28.3 C 106.34,28.51 108.1,28.61 109.51,28.61 C 111,28.61 112.72,28.51 114.67,28.3 C 116.7,28.1 118.52,28 120.14,28 C 120.61,28 120.85,28.4 120.85,29.21 z", "nonzero", 18, "0 0 128 128"),
+		hypothesis: APP_BRAND_ICON("M13.83 0C14.476 0 15 0.53 15 1.185V12.69C15 13.344 14.476 13.875 13.83 13.875H9.75L8 16L6.25 13.875H2.17C1.524 13.875 1 13.345 1 12.69V1.186C1 0.53 1.524 0 2.17 0H13.83Z M4.78504 2.13298H3.07504V11.733H4.78504V8.73498C4.78504 7.21275 5.25759 6.98071 5.68954 6.9417L5.91804 6.93298L6.08848 6.9364C6.59724 6.95571 7.06704 7.08648 7.06704 8.13498V11.733H8.77704V7.59798C8.77704 5.73298 7.62504 5.13498 6.48704 5.13498L6.09782 5.13764C5.34398 5.1554 5.27548 5.2915 4.78504 6.33498V2.13298Z M11.889 9.60002C11.316 9.60002 10.852 10.077 10.852 10.667C10.852 11.256 11.316 11.733 11.889 11.733C12.462 11.733 12.926 11.256 12.926 10.667C12.926 10.078 12.462 9.60002 11.889 9.60002Z", "evenodd", 18, "0 0 16 16"),
+	};
+
 	const APP_FILLED_VIEWS = ["queue"];
 
-	const COLLECTION_FILTERS = [["all", "All saved"], ["notes", "Notes & quotes"], ["discussion", "New discussions"]];
+	const COLLECTION_FILTERS = [["all", "All saved"], ["favorites", "Favorites"], ["notes", "Notes & quotes"], ["discussion", "New discussions"]];
 	const COLLECTION_SORTS = [["activity", "Recent activity"], ["saved", "Newest saved"], ["title", "Title A–Z"]];
-	const LIST_FILTER_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M2.3 3.6h11.4L9.4 8.5v3.2l-2.8 1.4V8.5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+	const LIST_FILTER_ICON = APP_ICON('<circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4 5.5h8M5.5 8h5m-3.5 2.5h2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>');
 
-	function collectionFilterHTML() {
-		return `<button class="app-head-icon app-collection-filter" type="button" aria-label="Filter and sort Collection" title="Filter and sort Collection" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu" hidden>${LIST_FILTER_ICON}</button>`;
+	function collectionControlsHTML() {
+		const add = APP_ICON('<path d="M8 2.5v11M2.5 8h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>');
+		return `<button class="app-head-icon app-collection-filter" type="button" aria-label="Filter and sort Collection" title="Filter and sort Collection" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu" hidden>${LIST_FILTER_ICON}</button>
+<button class="app-head-icon app-collection-import" type="button" aria-label="Import bookmarks" hidden>${add}</button>`;
 	}
 
-	function frontPageUnreadFilterHTML(id, list) {
-		return `<button id="${id}" class="app-head-icon front-page-unread-filter" type="button" aria-label="Unread only" title="Unread only" aria-pressed="false" aria-controls="${list}" hidden>${LIST_FILTER_ICON}</button>`;
+	function timelineFilterHTML(id) {
+		return `<button id="${id}" class="app-head-icon front-page-unread-filter" type="button" aria-label="Filter and sort" title="Filter and sort" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu" hidden>${LIST_FILTER_ICON}</button>`;
 	}
 
-	function paintFrontPageUnreadFilter(button, state, visible) {
-		button.hidden = !visible;
-		button.setAttribute("aria-pressed", String(state.unreadViews.has(state.view)));
-	}
+	const RAIL_CHILDREN = {
+		collection: [
+			["collection:favorites", "Favorites", APP_ICON('<path fill="currentColor" d="M8 1l2.2 4.5 5 .7-3.6 3.5.9 5L8 12.3l-4.5 2.4.9-5L.8 6.2l5-.7Z"/>')],
+			["collection:notes", "Notes & quotes", APP_ICON('<path stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none" d="M2 2h12v12H2zM5 5h6M5 8h6M5 11h3"/>')],
+			["collection:discussion", "New discussions", APP_DISCUSSION_TOGGLE_ICON],
+		],
+	};
 
-	function toggleFrontPageUnread(state) {
-		if (!appViewIsFrontPage(state.view)) return false;
-		if (!state.unreadViews.delete(state.view)) state.unreadViews.add(state.view);
-		return true;
+	function appRailSectionHTML({ id, label, icon }) {
+		const button = appRailButtonHTML(id, label, icon, { disabled: true });
+		const children = RAIL_CHILDREN[id];
+		if (!children) return button;
+		return `<div class="rail-section">
+<button class="rail-disclosure" type="button" aria-controls="rail-${id}" aria-expanded="false" aria-label="Toggle ${escapeHTML(label)}">${APP_BACK_ICON}</button>
+${button}
+<div class="rail-children" id="rail-${id}" hidden>${children.map(([key, title, glyph]) => appRailButtonHTML(key, title, glyph, { disabled: true })).join("")}</div>
+</div>`;
 	}
 
 	function appRailButtonHTML(id, label, inner, { reorderable = false, disabled = false } = {}) {
@@ -44330,10 +47081,10 @@ header .item-action-link {
 		}
 
 		function mergeSetting(before, here, there, path) {
-			if (path[1] !== 'sources' || [before, here, there].some((value) => value !== undefined && !accountObject(value))) {
-				return mergeValue(before, here, there, path);
-			}
-			const sources = mergeFields(before, here, there, path);
+			if (path[1] !== 'sources') return mergeValue(before, here, there, path);
+			if (!accountObject(before)) before = undefined;
+			const sources = mergeFields(before, here, there, path, (previous, local, remote, field) =>
+				mergeValue(previous, local ?? previous, remote ?? previous, field));
 			const present = mergeValue(before !== undefined, here !== undefined, there !== undefined, path);
 			return present || Object.keys(sources).length ? sources : undefined;
 		}
@@ -44402,7 +47153,7 @@ header .item-action-link {
 		readerPage: STORAGE.readerPage,
 		shortcuts: STORAGE.shortcuts,
 	};
-	const ACCOUNT_SETTINGS = [...Object.keys(DEFAULT_SETTINGS), "readerCompact"];
+	const ACCOUNT_SETTINGS = [...Object.keys(DEFAULT_SETTINGS).filter((key) => key !== "articleLanguage"), "readerCompact"];
 	const ACCOUNT_SETTING_STORE_KEYS = new Set([STORAGE.settings, ...Object.values(ACCOUNT_PREFERENCES)]);
 	const ACCOUNT_COLLECTION_STORE_KEYS = new Set([STORAGE.saved, STORAGE.collected, STORAGE.queue, NOTES_INDEX_KEY]);
 	const ACCOUNT_FOLDER_FIELDS = ["key", "url", "title", "site", "addedAt", "previewOnOpen"];
@@ -44497,8 +47248,10 @@ header .item-action-link {
 	function accountSettingsShape(settings) {
 		const portable = accountFields(settings, ACCOUNT_SETTINGS);
 		for (const [key, value] of Object.entries(portable)) {
-			if (key === "sources" && accountObject(value)) {
-				portable.sources = Object.fromEntries(Object.entries(value).filter(([id, enabled]) => /^[a-z][a-z0-9]+$/.test(id) && typeof enabled === "boolean"));
+			if (key === "sources") {
+				if (accountObject(value)) {
+					portable.sources = Object.fromEntries(Object.entries(value).filter(([id, enabled]) => /^[a-z][a-z0-9]*$/.test(id) && typeof enabled === "boolean"));
+				} else delete portable.sources;
 			} else if (key === "hiddenTopics") {
 				const topics = normalizeTopicLabels(value);
 				if (topics.length) portable.hiddenTopics = topics;
@@ -44574,6 +47327,9 @@ header .item-action-link {
 			const settings = { ...(await GM.getValue(STORAGE.settings, {}) || {}) };
 			for (const field of ACCOUNT_SETTINGS) delete settings[field];
 			await write(STORAGE.settings, { ...settings, ...next.settings });
+			for (const source of ["reddit", "x"]) {
+				if (next.settings.sources?.[source] === false) await write("HNewhere:source_account:" + source, null);
+			}
 		}
 		if (!accountValuesEqual(previous.collection.saved, next.collection.saved)) await write(STORAGE.saved, next.collection.saved);
 		if (!accountQueuesEqual(previous.collection.queue, next.collection.queue)) {
@@ -44819,6 +47575,15 @@ header .item-action-link {
 		}
 	}
 
+	async function accountRecoveryChallenge(signIn, recoveryKey) {
+		if (signIn.keyProofVersion === 2) await requireAccountSigningSupport();
+		const signInCeremony = signIn.ceremony;
+		const keyProof = signIn.keyProofVersion === 2
+			? { syncKeySignature: await accountSignProof(await accountSigningKey(recoveryKey), "backchannel-key-recovery", signInCeremony) }
+			: { syncKeyVerifier: await accountSyncKeyVerifier(recoveryKey) };
+		return accountRequest("/recover/options", { method: "POST", body: { signInCeremony, ...keyProof } });
+	}
+
 	async function accountAuthenticate(mode, details, prepared) {
 		const create = mode === "register" || mode === "recover";
 		const challenge = prepared ?? await accountRequest("/" + mode + "/options", { method: "POST" });
@@ -44983,9 +47748,7 @@ header .item-action-link {
 
 	async function refreshAccountLocal({ changedSettings, changedCollection, changedPreferences, changedQueue }) {
 		if (changedSettings) {
-			frontPageCacheEpoch++;
-			frontPageLoads.clear();
-			frontPageJobs.clear();
+			resetFrontPageLoads();
 			const settings = await loadSettings();
 			appState.ui.shadow.getElementById("settings-panel")?.dispatchEvent(new Event("account-preferences-changed"));
 			watchNoteSelection(settings);
@@ -45476,7 +48239,7 @@ ${accountBackButton("account-manage-back")}
 		return true;
 	}
 
-	function wireAccountSettings(shadow, updateDiagnosticSharing) {
+	function wireAccountSettings(shadow, updateDiagnosticSharing, getBrowserRecovery) {
 		const panel = shadow.getElementById("settings-account-sync");
 		if (!onAccountSettingsPage()) return () => {};
 
@@ -45631,8 +48394,8 @@ ${accountBackButton("account-manage-back")}
 			const token = state.token;
 			let body;
 			if (deviceStepUp) {
-				const { ceremony, options } = await accountRequest("/devices/revoke/options", { method: "POST", token, body: { target } });
-				({ body } = await accountPasskeyProof({ ceremony, options: { ...options, allowCredentials: [] } }, false, { mediation: "required" }));
+				const challenge = await accountRequest("/devices/revoke/options", { method: "POST", token, body: { target } });
+				({ body } = await accountPasskeyProof({ ...challenge, options: { ...challenge.options, allowCredentials: [] } }, false, { mediation: "required" }));
 			}
 			await accountRequest("/devices/" + encodeURIComponent(target), { method: "DELETE", token, body });
 			await refreshProfile(state, true);
@@ -46042,8 +48805,7 @@ ${accountBackButton("account-manage-back")}
 			const controller = new AbortController();
 			emailPrompt = controller;
 			try {
-				const { ceremony, options } = challenge;
-				const { body } = await accountPasskeyProof({ ceremony, options: { ...options, allowCredentials: [] } }, false, {
+				const { body } = await accountPasskeyProof({ ...challenge, options: { ...challenge.options, allowCredentials: [] } }, false, {
 					controller, mediation: "required",
 				});
 				emailPrompt = null;
@@ -46117,7 +48879,7 @@ ${accountBackButton("account-manage-back")}
 			signalPasskeyEmail(profile);
 			openEmail("email");
 			if (validAccountRecoveryKey(state.recoveryKey)) queueAccountEditSync();
-			showToast("Email updated.", { kind: "system" });
+			showToast("Email updated.", { announce: true, kind: "system" });
 			return "";
 		}
 
@@ -46135,14 +48897,7 @@ ${accountBackButton("account-manage-back")}
 			if (passkey?.mode !== "login") return;
 			const recoveryKey = key.value.trim();
 			try {
-				const signInCeremony = passkey.challenge.ceremony;
-				if (passkey.challenge.keyProofVersion === 2) await requireAccountSigningSupport();
-				const keyProof = passkey.challenge.keyProofVersion === 2
-					? { syncKeySignature: await accountSignProof(await accountSigningKey(recoveryKey), "backchannel-key-recovery", signInCeremony) }
-					: { syncKeyVerifier: await accountSyncKeyVerifier(recoveryKey) };
-				const challenge = await accountRequest("/recover/options", {
-					method: "POST", body: { signInCeremony, ...keyProof },
-				});
+				const challenge = await accountRecoveryChallenge(passkey.challenge, recoveryKey);
 				emailFlow.recoveryKey = recoveryKey;
 				emailFlow.recovering = false;
 				key.value = "";
@@ -46188,7 +48943,7 @@ ${accountBackButton("account-manage-back")}
 					const held = await load(ACCOUNT_SYNC_KEY, null);
 					await refreshProfile(held, trigger !== "edit");
 				}
-				if (result?.restored) showToast("Previous version restored.", { kind: "system" });
+				if (result?.restored) showToast("Previous version restored.", { announce: true, kind: "system" });
 				return preference && result?.conflicts ? "The changes were updated. Choose again." : "";
 			} catch (error) {
 				outcome = error.name === "TimeoutError" ? "timeout" : ["session-expired", "sign-in-required"].includes(error.message) ? "sign-in" : "unavailable";
@@ -46328,6 +49083,15 @@ ${accountBackButton("account-manage-back")}
 		}
 		find("recover-passkey").onclick = (event) => {
 			if (!event.isTrusted || busy || emailFlow?.passkey?.mode !== "login") return;
+			const recoverWithBrowser = getBrowserRecovery?.();
+			if (recoverWithBrowser) {
+				const challenge = emailFlow.passkey.challenge;
+				run(async () => {
+					const { signed, recoveryKey } = await recoverWithBrowser(challenge);
+					return acceptAccountSession(signed, recoveryKey);
+				}, "", "recover-passkey");
+				return;
+			}
 			emailFlow.recovering = true;
 			status.textContent = "";
 			paint();
@@ -46502,7 +49266,7 @@ ${accountBackButton("account-manage-back")}
 			profile = null;
 			closeEmail();
 			closeAccountAction();
-			showToast("Signed out.", { kind: "system" });
+			showToast("Signed out.", { announce: true, kind: "system" });
 			return "";
 		}
 		action("logout", signOut, "", "logout");
@@ -46546,8 +49310,8 @@ ${accountBackButton("account-manage-back")}
 				paint();
 				let body;
 				try {
-					const { ceremony, options } = preparation.challenge;
-					({ body } = await accountPasskeyProof({ ceremony, options: { ...options, allowCredentials: [] } }, false, { controller }));
+					const challenge = preparation.challenge;
+					({ body } = await accountPasskeyProof({ ...challenge, options: { ...challenge.options, allowCredentials: [] } }, false, { controller }));
 				} catch (error) {
 					if (accountAction !== "delete" && controller.signal.aborted) return "";
 					throw error;
@@ -46658,15 +49422,15 @@ ${accountBackButton("account-manage-back")}
 <nav class="app-settings-nav" aria-label="Settings sections">
 <button type="button" id="account-nav-tab" class="app-settings-tab app-account-tab" data-settings-section="account" aria-label="Account"><span id="account-nav-avatar" class="app-account-avatar account-default-avatar" aria-hidden="true"></span><span class="app-account-tab-text"><span id="account-nav-title" class="app-account-tab-title">Account</span><span class="app-account-tab-short">Account</span><span id="account-nav-status" class="app-account-tab-subtitle">${privateAccount ? "Sign in to Backchannel" : "Backchannel\u00a0Account"}</span></span></button>
 <button type="button" class="app-settings-tab" data-settings-section="general"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M2.5 5h6.6M12.9 5h.6M2.5 11h.6M6.9 11h6.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="5" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5" cy="11" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>General</span></button>
-<button type="button" class="app-settings-tab" data-settings-section="collection"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 10.8l-4 2.7v-10a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Collection</span></button>
 <button type="button" class="app-settings-tab" data-settings-section="appearance"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6c.9 0 1.4-.6 1.4-1.3 0-.7-.5-1-.5-1.6 0-.7.6-1.2 1.3-1.2h1.4a2.2 2.2 0 0 0 2.2-2.2C13.8 4.5 11.2 2.2 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="5.2" cy="7.6" r=".95" fill="currentColor"/><circle cx="7.4" cy="5.1" r=".95" fill="currentColor"/><circle cx="10.5" cy="5.6" r=".95" fill="currentColor"/></svg><span>Appearance</span></button>
-<button type="button" class="app-settings-tab" data-settings-section="sources"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M8 2.6 13.8 5.6 8 8.6 2.2 5.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.2 8.4 8 11.4l5.8-3M2.2 11.1 8 14.1l5.8-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Sources</span></button>
-<button type="button" class="app-settings-tab" data-settings-section="filters">${LIST_FILTER_ICON}<span>Filters</span></button>
+<button type="button" class="app-settings-tab" data-settings-section="notifications"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.5 7a4.5 4.5 0 0 1 9 0v2l1.5 3H2l1.5-3zM6.5 14q1.5 1.5 3 0M8 1v1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Notifications</span></button>
+<button type="button" class="app-settings-tab" data-settings-section="content"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M8 2.6 13.8 5.6 8 8.6 2.2 5.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.2 8.4 8 11.4l5.8-3M2.2 11.1 8 14.1l5.8-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Content</span></button>
+<button type="button" class="app-settings-tab" data-settings-section="collection"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 10.8l-4 2.7v-10a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Collection</span></button>
 <button type="button" class="app-settings-tab" data-settings-section="sidebar"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><rect x="2" y="3.3" width="12" height="9.4" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M9.8 3.6v8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Sidebar</span></button>
 <button type="button" class="app-settings-tab" data-settings-section="shortcuts"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><rect x="1.8" y="3.6" width="12.4" height="8.8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.7 6.7h.01M8 6.7h.01M11.3 6.7h.01M5.2 9.6h5.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Shortcuts</span></button>
-<div class="settings-credits"><a href="${escapeHTML(REPO_URL)}/issues" target="_blank" rel="noopener noreferrer">Report an issue</a></div>
+<button type="button" class="app-settings-tab" data-settings-section="disclosures"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1l6 2v4q0 5-6 8-6-3-6-8V3zM8 7v4M8 4.5v.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Disclosures</span></button>
 </nav>
-<div id="app-settings-content" class="app-settings-content" tabindex="-1" role="group" aria-labelledby="app-settings-heading"><div id="app-settings-heading" class="app-settings-heading">General</div>
+<div id="app-settings-content" class="app-settings-content" tabindex="-1" role="group" aria-label="General">
 ${privateAccount ? accountSettingsHTML() : `<div id="settings-account-sync">${sidebarPrivateSettingsHTML("account")}</div>`}
 ${settingsPanelHTML(privateContent)}
 </div>
@@ -46677,10 +49441,11 @@ ${settingsPanelHTML(privateContent)}
 `;
 	}
 
-	function appChinHTML() {
-		return `<footer id="app-chin">
-<a id="app-chin-brand" href="https://triglavis.com/" target="_blank" rel="noopener noreferrer" aria-label="Triglavis" title="Triglavis"><svg viewBox="48 48 200 207" width="12" height="12" aria-hidden="true" focusable="false"><path d="M68 163C84.5685 163 98 176.431 98 193V249.643C98 252.601 95.6012 255 92.6426 255C67.9872 255 48.0001 235.013 48 210.357V172C48 167.029 52.0294 163 57 163H68ZM140.209 226.651C144.697 222.82 151.303 222.82 155.791 226.651L170.438 239.155C176.8 244.586 172.96 255 164.596 255H131.404C123.04 255 119.2 244.586 125.562 239.155L140.209 226.651ZM239 163C243.971 163 248 167.029 248 172V210.357C248 235.013 228.013 255 203.357 255C200.399 255 198 252.601 198 249.643V193C198 176.431 211.431 163 228 163H239ZM201.571 48C227.213 48 248 68.7869 248 94.4287C248 97.5056 245.506 99.9999 242.429 100H217C192.147 100 172 120.147 172 145V204.506C172 206.533 169.549 207.549 168.115 206.115C157.006 195.006 138.994 195.006 127.885 206.115C126.451 207.549 124 206.533 124 204.506V145C124 120.147 103.853 100 79 100H53.5713C50.4944 99.9999 48.0001 97.5056 48 94.4287C48 68.7869 68.7869 48 94.4287 48H201.571Z" fill="currentColor"/></svg></a>
-<div id="app-chin-actions" role="group" aria-label="Article controls"></div>
+	function appRailFooterHTML() {
+		return `<span id="app-rail-status" role="status" aria-live="polite" aria-atomic="true" hidden><span class="toast-glimmer">Refreshing feeds…</span></span>
+<footer id="app-rail-footer">
+<a id="app-rail-brand" href="https://triglavis.com/" target="_blank" rel="noopener noreferrer" aria-label="Triglavis" title="Triglavis"><svg viewBox="48 48 200 207" width="12" height="12" aria-hidden="true" focusable="false"><path d="M68 163C84.5685 163 98 176.431 98 193V249.643C98 252.601 95.6012 255 92.6426 255C67.9872 255 48.0001 235.013 48 210.357V172C48 167.029 52.0294 163 57 163H68ZM140.209 226.651C144.697 222.82 151.303 222.82 155.791 226.651L170.438 239.155C176.8 244.586 172.96 255 164.596 255H131.404C123.04 255 119.2 244.586 125.562 239.155L140.209 226.651ZM239 163C243.971 163 248 167.029 248 172V210.357C248 235.013 228.013 255 203.357 255C200.399 255 198 252.601 198 249.643V193C198 176.431 211.431 163 228 163H239ZM201.571 48C227.213 48 248 68.7869 248 94.4287C248 97.5056 245.506 99.9999 242.429 100H217C192.147 100 172 120.147 172 145V204.506C172 206.533 169.549 207.549 168.115 206.115C157.006 195.006 138.994 195.006 127.885 206.115C126.451 207.549 124 206.533 124 204.506V145C124 120.147 103.853 100 79 100H53.5713C50.4944 99.9999 48.0001 97.5056 48 94.4287C48 68.7869 68.7869 48 94.4287 48H201.571Z" fill="currentColor"/></svg></a>
+<button id="settings-toggle" class="rail-button" type="button" data-tip="Settings" aria-label="Open Backchannel\u00a0settings" aria-expanded="false" aria-controls="app-settings-modal" aria-haspopup="dialog"><span class="rail-icon">${APP_SETTINGS_ICON}</span></button>
 </footer>`;
 	}
 
@@ -46701,7 +49466,7 @@ ${settingsPanelHTML(privateContent)}
 	}
 
 	function appShellOpenHTML() {
-		const listViewControls = `${frontPageUnreadFilterHTML("app-unread-filter", "app-list-body")}${collectionFilterHTML()}${appSelectLinksHTML()}`;
+		const listViewControls = (filterID) => `${appSelectLinksHTML()}${timelineFilterHTML(filterID)}${collectionControlsHTML()}`;
 		return `<div id="app" data-stage="list">
 <div id="app-tip" class="app-tip" role="tooltip" hidden></div>
 <section id="app-onboarding" class="app-onboarding" aria-label="Welcome" hidden></section>
@@ -46725,38 +49490,48 @@ ${readerMenuHTML()}
 <div class="appearance-row-hint"><a id="app-article-open" target="_blank" rel="noopener noreferrer" aria-label="Open the original page" title="Open the original page" hidden>Open the original page</a></div>
 </div>
 </div>
-<button id="app-search" class="app-stack-button" type="button" aria-label="Search the list" aria-expanded="false" aria-controls="app-search-page" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
-<div id="app-search-page" class="app-search-page" role="dialog" aria-label="Search Backchannel" hidden><div class="app-search-head"><input id="app-search-input" class="app-search-input" type="search" placeholder="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search Backchannel"><button id="app-search-close" class="app-search-close" type="button">Cancel</button></div><div id="app-search-results" class="app-search-results"></div></div>
-<nav id="app-rail" aria-label="Views">
-<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutName("search"))}" aria-label="Search Backchannel" aria-pressed="false" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
-<div class="rail-rule" aria-hidden="true"></div>
+<button id="app-search" class="app-stack-button" type="button" aria-label="Search Backchannel" aria-haspopup="dialog" aria-expanded="false" aria-controls="app-search-page" hidden>${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</button>
+<dialog id="app-search-page" class="app-search-page" aria-label="Search Backchannel" hidden>
+<div class="app-search-head">${APP_ICON('<circle cx="6.75" cy="6.75" r="4.65" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.1 10.1 3.8 3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>')}
+<input id="app-search-input" autofocus class="app-search-input" type="search" placeholder="Search Backchannel" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search Backchannel">
+<button id="app-search-close" class="app-search-close" type="button" aria-label="Close search">${APP_CLOSE_ICON}</button></div>
+<div id="app-search-results" class="app-search-results"></div>
+</dialog>
+<button id="app-dismiss-sidebar" type="button" aria-label="Dismiss Sidebar" tabindex="-1"></button>
+<nav id="app-rail" aria-label="Sidebar">
+<div id="app-rail-tools">
+<button id="app-toggle-sidebar" class="rail-button" type="button" data-tip="Expand Sidebar" aria-label="Expand Sidebar" aria-expanded="false" aria-controls="app-rail">${APP_SIDEBAR_ICON}</button>
+<button id="app-list-sync" class="rail-button" type="button" aria-label="Sync" title="Sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
+<button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutName("search"))}" aria-label="Search Backchannel" aria-expanded="false" aria-haspopup="dialog" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
+</div>
+<div id="app-rail-navigation">
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
-${APP_VIEWS.map((view) => appRailButtonHTML(view.id, view.label, view.icon, { disabled: true })).join("\n")}
+${APP_VIEWS.map(appRailSectionHTML).join("\n")}
 <button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
 <div id="app-rail-rule" class="rail-rule" aria-hidden="true"></div>
 <div id="app-rail-sources"></div>
+</div>
 <div class="rail-spacer"></div>
-<div id="app-rail-foot-rule" class="rail-rule" aria-hidden="true"></div>
-<button id="settings-toggle" class="rail-button" type="button" data-tip="Settings" aria-label="Open Backchannel\u00a0settings" aria-expanded="false" aria-controls="app-settings-modal" aria-haspopup="dialog"><span class="rail-icon">${APP_SETTINGS_ICON}</span><span class="rail-label" aria-hidden="true">Settings</span></button>
+${appRailFooterHTML()}
 </nav>
 <button id="app-bar-back" class="app-stack-button" type="button" aria-label="Back to the articles" data-glyph="down" hidden>${APP_ICON('<path d="M2.2 5.1a1 1 0 0 1 1.4-.1L8 9l4.4-4a1 1 0 0 1 1.3 1.5l-5 4.6a1 1 0 0 1-1.4 0l-5-4.6a1 1 0 0 1-.1-1.4z"/>')}</button>
 <div id="app-row-menu" class="dropdown app-row-menu" role="menu" aria-label="This link" hidden></div>
 <div id="app-collection-filter-arrow" class="app-drop-arrow" aria-hidden="true" hidden></div>
-<div id="app-bar" class="app-bar" hidden>
+<div id="app-bar" class="app-bar" role="group" aria-label="Article controls" hidden>
 <span id="app-mobile-votes" hidden></span>
+<button id="app-bar-expand" class="app-stack-button" type="button" aria-controls="app-bar-view app-bar-save app-bar-like" aria-expanded="false" aria-label="Show article actions">${APP_BACK_ICON}</button>
 <button id="app-bar-like" class="app-stack-button" type="button" aria-pressed="false" aria-label="Like" hidden>${APP_ICON('<path d="M2 7.2h2.6V14H2.5a.5.5 0 0 1-.5-.5z"/><path d="M5.8 14V6.7l2.5-4.4a1.2 1.2 0 0 1 2.2.9L10 6h3a1.4 1.4 0 0 1 1.37 1.7l-1 4.7A2 2 0 0 1 11.4 14z"/>')}</button>
 <button id="app-bar-view" class="app-stack-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden><span class="app-view-glyph"><span class="app-view-big">A</span><span class="app-view-small">a</span></span></button>
-<button id="app-bar-save" class="app-stack-button" type="button" aria-pressed="false" aria-label="Save" hidden>${APP_ICON('<path d="M3.5 1.5h9a.5.5 0 0 1 .5.5v12.3a.4.4 0 0 1-.64.32L8 11.2l-4.36 3.42A.4.4 0 0 1 3 14.3V2a.5.5 0 0 1 .5-.5z"/>')}</button>
+<button id="app-bar-save" class="app-stack-button" type="button" aria-pressed="false" aria-label="Save" hidden>${APP_ICON(APP_CONTROL_PATHS.saveOutline)}</button>
 <button id="app-bar-discussion" class="app-stack-button" type="button" aria-pressed="false" aria-label="Discussion">${APP_ICON('<path d="M2.5 2h11a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1H6.2L3 14.4a.4.4 0 0 1-.66-.3V11.5h.16a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/>')}<span class="rail-badge"></span></button>
 </div>
 <section id="app-list" aria-label="Articles">
-<div class="app-pane-head"><span id="app-list-title"></span><span class="app-pane-actions app-pane-action">
-<button id="app-list-sync" class="app-head-icon" type="button" aria-label="Sync" title="Sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
+<div class="app-pane-head"><span id="app-list-navigation" role="group" aria-label="Sidebar and sync"></span><span id="app-list-title"></span><span class="app-pane-actions app-pane-action">
 <button id="app-mark-read" class="app-head-icon" type="button" aria-label="Mark all as read" title="Mark all as read">${APP_MARK_READ_ICON}</button>
-${listViewControls}
+${listViewControls("app-unread-filter")}
 </span></div>
 <div id="app-list-pull" class="app-list-pull" aria-hidden="true"></div>
-<div id="app-list-heading" class="app-list-heading"><button id="app-list-heading-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="app-list-heading-text"></span></button><span class="app-pane-actions">${frontPageUnreadFilterHTML("app-heading-unread-filter", "app-list-body")}${collectionFilterHTML()}</span></div>
+<div id="app-list-heading" class="app-list-heading"><button id="app-show-sidebar" class="app-head-icon" type="button" aria-label="Show Sidebar" aria-controls="app-rail" aria-expanded="false">${APP_SIDEBAR_ICON}</button><button id="app-list-heading-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="app-list-heading-text"></span></button><span class="app-pane-actions">${listViewControls("app-heading-unread-filter")}</span></div>
 <div id="app-list-view" role="tablist" aria-label="Link view" hidden>
 <button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="app-list-body" tabindex="-1">By topic</button>
 <button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
@@ -46776,7 +49551,7 @@ ${readingListShareHTML()}
 <div class="toast-viewport">${TOAST_HTML}</div>
 <div id="app-reading">
 <section id="app-article" aria-label="Article">
-<div class="app-pane-head"><button id="app-toggle-list" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Front\u00a0Pages" title="${escapeHTML(appShortcutName("front-pages"))}">${APP_LIST_TOGGLE_ICON}</button><span class="app-pane-middle"><span id="app-article-actions" class="app-article-actions" hidden></span><button id="app-view-toggle" class="app-head-icon app-article-disc app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-article-disc app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutName("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
+<div class="app-pane-head" id="app-article-controls" role="group" aria-label="Article controls"><span class="app-pane-middle"><button id="app-view-toggle" class="app-head-icon app-view-toggle" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button><span id="app-article-actions" class="app-article-actions" hidden></span></span><button id="app-toggle-discussion" class="app-pane-toggle app-head-icon app-wide-only" type="button" aria-pressed="true" aria-label="Discussion" title="${escapeHTML(appShortcutName("discussion"))}" disabled>${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button></div>
 <div id="app-article-scroll">
 <div id="app-article-body" class="app-article-body" data-mode="empty"><div class="app-article-note">Pick an article to read it here, with what people said about it beside it.</div></div>
 <nav id="app-article-coverage" class="app-article-nav" aria-labelledby="app-article-coverage-title" hidden><h2 id="app-article-coverage-title">Related coverage</h2><ul></ul></nav>
@@ -46795,12 +49570,14 @@ ${readingListShareHTML()}
 		return {
 			ui,
 			view: "all",
-			unreadViews: new Set(["all"]),
+			unreadFilters: {},
+			timelineSorts: new Map(),
 			listView: "",
 			bulk: null,
 			rows: [],
 			rowsView: "",
 			frontPageRows: [],
+			railTopics: new Map(),
 			frontPageCandidates: [],
 			rowsByURL: new Map(),
 			feedFilterKey: "[]",
@@ -46829,7 +49606,6 @@ ${readingListShareHTML()}
 			railFilled: null,
 			revealed: "",
 			panesHidden: { list: false, discussion: false },
-			listPreview: false,
 			scrolls: { list: 0, article: 0, discussion: 0 },
 			openTotal: 0,
 			moving: false,
@@ -46848,6 +49624,7 @@ ${readingListShareHTML()}
 		document.documentElement.setAttribute("data-backchannel-installed", "1");
 		for (const node of document.querySelectorAll("[data-backchannel-promo]")) node.hidden = true;
 		await refreshQueueCount(ui.shadow);
+		ui.libraryOnly = true;
 		setBrowseMode(ui, true, { tab: view, animate: false });
 	}
 
@@ -46858,7 +49635,6 @@ ${readingListShareHTML()}
 		const shadow = host.attachShadow({ mode: "open" });
 		shadow.innerHTML = `<style>${THEME_CSS}${CHROME_CSS}${SIDEBAR_SETTINGS_MODAL_CSS}${BOOKMARK_DIALOG_CSS}
 #app-settings-modal { background:var(--bg); }
-#app-settings-content .settings-app-only { display:block; }
 </style>${settingsModalHTML({ privateContent: true })}${bookmarkImportHTML()}`;
 		document.body.append(host);
 		adoptStyles(shadow);
@@ -46871,6 +49647,60 @@ ${readingListShareHTML()}
 		document.documentElement.setAttribute("data-backchannel-installed", "1");
 		for (const node of document.querySelectorAll("[data-backchannel-promo]")) node.hidden = true;
 		openAppSettingsSection(section, section === "sidebar" ? "#settings-blocked-section" : "");
+	}
+
+	async function offerNativeApp(ui) {
+		if (GM.info?.scriptHandler === "Backchannel Safari" || location.origin !== START_PAGE_ORIGIN) return;
+		const mac = navigator.platform.startsWith("Mac");
+		const mobile = /iPhone|iPad|iPod/.test(navigator.platform + " " + navigator.userAgent) || (mac && navigator.maxTouchPoints > 1);
+		if (!mobile && !mac) return;
+
+		const platform = mobile ? "iOS" : "macOS";
+		const key = "backchannel:download:" + platform;
+		const seen = localStorage.getItem(key);
+		if (seen === "dismissed" || Date.now() - Number(seen) < 30 * 86400000) return;
+
+		const response = await fetch("/app-downloads.json?platform=" + platform, { credentials: "omit" });
+		if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
+		const { download } = await response.json();
+		const prefix = mobile ? "https://apps.apple.com/app/id" : "https://github.com/Triglavis/Backchannel/releases/download/macos-v";
+		if (typeof download !== "string" || !download.startsWith(prefix)) return;
+		if (document.hidden || appState?.ui !== ui || ui.shadow.querySelector("#toast.is-showing, #app-settings-modal:not([hidden])")) return;
+
+		localStorage.setItem(key, String(Date.now()));
+		const dismiss = () => localStorage.setItem(key, "dismissed");
+		showToast(mobile ? "Backchannel for iOS" : "Backchannel for Mac", {
+			duration: 12000, onDismiss: dismiss,
+			action: {
+				label: mobile ? "App Store" : "Download",
+				onAct() {
+					window.open(download, "_blank", "noopener,noreferrer");
+					dismiss();
+				},
+			},
+		});
+	}
+
+	function readerResumeKey() {
+		try {
+			let id = sessionStorage.getItem("backchannel:reader-tab");
+			if (!/^[a-f0-9-]{36}$/.test(id)) {
+				id = crypto.randomUUID();
+				sessionStorage.setItem("backchannel:reader-tab", id);
+			}
+			return "HNewhere:reader_tab:" + id;
+		} catch {
+			return null;
+		}
+	}
+
+	function rememberReaderSelection(selection) {
+		const state = appState;
+		if (!state?.resumeKey) return;
+		const value = selection && { ...selection, view: state.view, timestamp: Date.now() };
+		state.resumeWrite = (state.resumeWrite || Promise.resolve())
+			.then(() => value ? save(state.resumeKey, value) : forget(state.resumeKey))
+			.catch(error => console.warn("Could not remember the Reader selection", error));
 	}
 
 	async function runAppPass() {
@@ -46891,8 +49721,14 @@ ${readingListShareHTML()}
 		sidebarUI = ui;
 		sidebarHasDiscussion = false;
 		appState = createAppState(ui);
-		const [topicsMode, queue] = await Promise.all([load(APP_TOPICS_MODE_KEY, false), loadQueue()]);
+		appState.resumeKey = readerResumeKey();
+		const restore = appState.resumeKey && !location.hash && (!location.search || location.search === "?view=front-pages");
+		const [topicsMode, queue, selection, unreadFilters] = await Promise.all([
+			load(APP_TOPICS_MODE_KEY, false), loadQueue(), restore ? load(appState.resumeKey, null) : null,
+			load(APP_UNREAD_FILTERS_KEY, {}),
+		]);
 		appState.topicsMode = topicsMode === true;
+		appState.unreadFilters = { ...unreadFilters };
 		paintAppRailFill({ queue: queue.length > 0 });
 		const linkedTopic = new URLSearchParams(location.search).get("topic");
 		if (isSharedTopicId(linkedTopic)) {
@@ -46907,9 +49743,32 @@ ${readingListShareHTML()}
 		}
 
 		wireApp(ui);
+		setTimeout(() => offerNativeApp(ui).catch(() => {}), 3000);
 		loadAppShortcuts(shortcuts).catch(console.error);
 		renderAppDiscussionEmpty();
-		watchNoteSelection(await loadSettings());
+		const settings = await loadSettings();
+		watchNoteSelection(settings);
+		if (selection && !appState.open && !appState.topicArticle) {
+			const view = selection.view;
+			if (view === "collection" || view === "queue" && queue.length ||
+				typeof view === "string" && appViewIsFrontPage(view) &&
+				frontPageViewAvailable(view, frontPageSourceIds(settings), followedFrontPageInterests(settings), frontPageHasHeadlines(settings))) {
+				appState.view = view;
+			}
+			if (typeof selection.topic === "string" && selection.topic) {
+				appState.topicArticleIntent = selection.topic;
+			} else {
+				const url = readerURL(selection.url);
+				if (url && !url.username && !url.password && !isStoryHidden(selection, await loadHiddenStoryKeys()) && !appState.open && !appState.topicArticle) {
+					const story = { url: url.href, title: selection.title || "" };
+					const enabled = new Set(enabledSources(settings).map(source => source.id));
+					const threads = (Array.isArray(selection.threads) ? selection.threads : [])
+						.filter(item => enabled.has(item?.source)).map(item => ({ ...item, ...story }));
+					const row = { story: threads.shift() || story, also: threads };
+					openAppStory(row.story, { row, restoring: true }).catch(console.error);
+				}
+			}
+		}
 		resumeSidebarArticleInReader().catch(console.error);
 		await refreshAppSources({ startup: true });
 		if (linkedTopic && appState.topicArticleIntent === linkedTopic) {
@@ -46931,46 +49790,27 @@ ${readingListShareHTML()}
 
 	function wireApp(ui) {
 		const shadow = ui.shadow;
-		const composeToggle = appState.phoneComposeToggle = shadow.getElementById("app-bar-compose");
+		const composeToggle = appState.discussionComposeToggle = shadow.getElementById("app-bar-compose");
 
 		ui.headerSubtitle = null;
 		wireBookmarkImport(shadow, collectionImportActions(shadow));
-		for (const button of shadow.querySelectorAll(".app-collection-filter")) {
-			button.onclick = () => openCollectionFilterMenu(button);
+		for (const button of shadow.querySelectorAll(".app-collection-import")) {
+			button.onclick = () => openBookmarkImport(shadow);
 		}
-		for (const button of shadow.querySelectorAll(".front-page-unread-filter")) {
-			button.onclick = () => {
-				const state = appState;
-				if (!toggleFrontPageUnread(state)) return;
-				state.unreadTopic = null;
-				endAppSelection();
-				resetAppListScroll();
-				renderAppList().catch(console.error);
-			};
+		for (const button of shadow.querySelectorAll(".app-collection-filter, .front-page-unread-filter")) {
+			button.onclick = () => openTimelineFilterMenu(button);
 		}
-		const allLinksTab = shadow.getElementById("app-all-links-tab");
-		const topicsTab = shadow.getElementById("app-topics-tab");
-		allLinksTab.onclick = () => setAppTopicsMode(false);
+		wireTimelineTabs(shadow, setAppTopicsMode);
 		shadow.getElementById("app-rail-interests").onclick = () => chooseAppView("interests");
-		topicsTab.onclick = () => setAppTopicsMode(true);
-		shadow.getElementById("app-list-view").addEventListener("keydown", (event) => {
-			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-			const tab = event.key === "Home" ? allLinksTab : event.key === "End" ? topicsTab :
-				["ArrowLeft", "ArrowRight"].includes(event.key) ? (event.target === allLinksTab ? topicsTab : allLinksTab) : null;
-			if (!tab) return;
-			event.preventDefault();
-			event.stopPropagation();
-			tab.focus({ preventScroll: true });
-			tab.click();
-		});
 		shadow.getElementById("app-list-topic-back").onclick = () => openAppListTopic(null).catch(console.error);
 		shadow.getElementById("app-list-topic-article").onclick = () => {
 			if (appState.activeListTopic) openAppTopicArticle(appState.activeListTopic);
 		};
 		const composeBar = shadow.getElementById("app-discussion-compose");
-		new MutationObserver(paintAppPhoneComposer).observe(composeBar, { childList: true });
+		new MutationObserver(paintAppComposer).observe(composeBar, { childList: true });
 
 		const rail = shadow.querySelector("#app-rail");
+		const placeSidebarTools = wireAppSidebar(shadow, rail);
 		rail.addEventListener("click", (event) => {
 			const button = event.target?.closest?.("[data-app-view]");
 
@@ -47047,7 +49887,6 @@ ${readingListShareHTML()}
 		window.addEventListener("blur", finishListPointer);
 
 		const appRoot = shadow.querySelector("#app");
-		const listToggle = shadow.querySelector("#app-toggle-list");
 		const discussionToggle = shadow.querySelector("#app-toggle-discussion");
 		let lastListWidth = appRoot.style.getPropertyValue("--app-list-width") || "300px";
 
@@ -47058,9 +49897,6 @@ ${readingListShareHTML()}
 			delete paneSlides[pane];
 			for (const animation of animations || []) animation.cancel();
 		};
-		let listPreviewTimer = 0;
-		let listPreviewTrigger = null;
-		let listPreviewKeyboard = false;
 		const paneCaret = { list: null, discussion: null };
 		const dropPaneCaret = () => {
 			paneCaret.list = null;
@@ -47068,11 +49904,11 @@ ${readingListShareHTML()}
 		};
 
 		const paintPaneToggles = () => {
-			discussionToggle.setAttribute("aria-pressed", paneHidden.discussion ? "false" : "true");
-			paintAppListToggle();
+			const hidden = appState.topicArticle ? appRoot.classList.contains("topic-discussion-hidden") : paneHidden.discussion;
+			discussionToggle.setAttribute("aria-pressed", String(!hidden));
 
 			if (!appIsPhone()) {
-				shadow.querySelector("#app-bar-discussion").setAttribute("aria-pressed", String(!paneHidden.discussion));
+				shadow.querySelector("#app-bar-discussion").setAttribute("aria-pressed", String(!hidden));
 			}
 		};
 
@@ -47095,13 +49931,13 @@ ${readingListShareHTML()}
 		};
 
 		const settleAppList = () => {
-			const { column } = appListPlacement({ layout: appLayout(), hidden: paneHidden.list && !appState.listPreview });
+			const column = appListVisible(appIsPhone(), paneHidden.list);
 
 			stopPaneSlide("list");
 			appRoot.classList.remove("list-moving", "list-out");
 			openListColumn(column);
 			appRoot.classList.toggle("list-hidden", !column);
-			paintAppListToggle();
+			placeSidebarTools();
 		};
 
 		const settleAppDiscussion = () => {
@@ -47110,12 +49946,9 @@ ${readingListShareHTML()}
 			appRoot.classList.toggle("discussion-hidden", paneHidden.discussion);
 		};
 
-		const setPaneHidden = (pane, hidden, remember = true, keyed = false, preview = false) => {
+		const setPaneHidden = (pane, hidden, remember = true, keyed = false) => {
 			const list = pane === "list";
-			const wasPreview = list && appState.listPreview;
-			const pinningPreview = wasPreview && !preview && !hidden;
-
-			if (!preview && remember && paneHidden[pane] === hidden && !wasPreview) return;
+			if (remember && paneHidden[pane] === hidden) return;
 
 			const element = shadow.querySelector(list ? "#app-list" : "#panel");
 			const hiddenClass = `${pane}-hidden`;
@@ -47129,53 +49962,45 @@ ${readingListShareHTML()}
 			const previous = list ? getComputedStyle(element).transform : getComputedStyle(element)[margin];
 			const caret = paneCaret[pane];
 
-			if (list) {
-				clearTimeout(listPreviewTimer);
-				appState.listPreview = preview && !hidden;
-			}
-
 			if (!hidden) paneCaret[pane] = null;
 			else if (keyed) {
 				paneCaret[pane] = appCaretIn(element);
 				paneCaret[pane]?.field.blur();
 			}
 
-			if (list && hidden) setAppSearchOpen(false);
-			if (!preview) paneHidden[pane] = hidden;
+			paneHidden[pane] = hidden;
 			paintPaneToggles();
 
-			if (!pinningPreview) {
-				stopPaneSlide(pane);
-				appRoot.classList.remove(moving, out);
+			stopPaneSlide(pane);
+			appRoot.classList.remove(moving, out);
 
-				if (!remember || prefersReducedMotion() || appIsPhone()) {
+			if (!remember || prefersReducedMotion() || appIsPhone()) {
+				if (list) settleAppList();
+				else settleAppDiscussion();
+			} else {
+				appRoot.classList.toggle(hiddenClass, hidden);
+				if (list) openListColumn(!hidden);
+				const target = element.getBoundingClientRect();
+				const size = list || !appIsStacked() ? (hidden ? before.width : target.width) : (hidden ? before.height : target.height);
+				const targetColumns = getComputedStyle(appRoot).gridTemplateColumns;
+				element.style.setProperty(list ? "--pane-width" : "--pane-height", `${size}px`);
+				appRoot.classList.add(moving);
+				appRoot.classList.toggle(out, hidden);
+
+				const timing = { duration: 240, easing: "cubic-bezier(.4,0,.2,1)", fill: "both" };
+				const animations = list
+					? [appRoot.animate([{ gridTemplateColumns: columns }, { gridTemplateColumns: targetColumns }], timing),
+						element.animate([{ transform: interrupted ? previous : wasHidden ? `translateX(${-size}px)` : "none" }, { transform: hidden ? `translateX(${-size}px)` : "none" }], timing)]
+					: [element.animate([{ [margin]: interrupted ? previous : wasHidden ? `${-size}px` : "0px" }, { [margin]: hidden ? `${-size}px` : "0px" }], timing)];
+				paneSlides[pane] = animations;
+				Promise.all(animations.map((animation) => animation.finished)).then(() => {
+					if (paneSlides[pane] !== animations) return;
 					if (list) settleAppList();
 					else settleAppDiscussion();
-				} else {
-					appRoot.classList.toggle(hiddenClass, hidden);
-					if (list) openListColumn(!hidden);
-					const target = element.getBoundingClientRect();
-					const size = list || !appIsStacked() ? (hidden ? before.width : target.width) : (hidden ? before.height : target.height);
-					const targetColumns = getComputedStyle(appRoot).gridTemplateColumns;
-					element.style.setProperty(list ? "--pane-width" : "--pane-height", `${size}px`);
-					appRoot.classList.add(moving);
-					appRoot.classList.toggle(out, hidden);
-
-					const timing = { duration: 240, easing: "cubic-bezier(.4,0,.2,1)", fill: "both" };
-					const animations = list
-						? [appRoot.animate([{ gridTemplateColumns: columns }, { gridTemplateColumns: targetColumns }], timing),
-							element.animate([{ transform: interrupted ? previous : wasHidden ? `translateX(${-size}px)` : "none" }, { transform: hidden ? `translateX(${-size}px)` : "none" }], timing)]
-						: [element.animate([{ [margin]: interrupted ? previous : wasHidden ? `${-size}px` : "0px" }, { [margin]: hidden ? `${-size}px` : "0px" }], timing)];
-					paneSlides[pane] = animations;
-					Promise.all(animations.map((animation) => animation.finished)).then(() => {
-						if (paneSlides[pane] !== animations) return;
-						if (list) settleAppList();
-						else settleAppDiscussion();
-					}).catch(() => {});
-				}
+				}).catch(() => {});
 			}
 
-			if (remember && !preview) save(STORAGE.appPanes, { list: !paneHidden.list, discussion: !paneHidden.discussion }).catch(console.error);
+			if (remember) save(STORAGE.appPanes, { list: !paneHidden.list, discussion: !paneHidden.discussion }).catch(console.error);
 			if (keyed && !hidden && caret) appCaretBack(caret);
 		};
 
@@ -47271,51 +50096,46 @@ ${readingListShareHTML()}
 
 		if (typeof ResizeObserver === "function") {
 			new ResizeObserver(() => paintAppFrameFit()).observe(shadow.querySelector("#app-article-body"));
+
+			const pane = shadow.getElementById("app-article");
+			const controls = shadow.getElementById("app-article-controls");
+			const layout = new ResizeObserver(() => {
+				const frame = pane.getBoundingClientRect();
+				const reading = pane.querySelector(".app-topic-reading");
+				const paper = reading?.getBoundingClientRect() || frame;
+				const below = reading ? getComputedStyle(reading).getPropertyValue("--topic-side").trim() === "0"
+					: getComputedStyle(pane.parentElement).flexDirection === "column";
+				controls.classList.toggle("is-narrow", below);
+				controls.style.setProperty("--controls-end", Math.max(0, frame.right - paper.right) + 12 + "px");
+				controls.style.setProperty("--controls-bottom", Math.max(0, frame.bottom - paper.bottom) + 12 + "px");
+				placeAppViewMenu();
+			});
+			appState.observeArticle = () => {
+				layout.disconnect();
+				layout.observe(pane);
+				const paper = pane.querySelector(".app-topic-reading");
+				if (paper) layout.observe(paper);
+			};
+			appState.observeArticle();
 		}
 
 		appState.revealList = () => {
-			if (paneHidden.list) {
-				setPaneHidden("list", false, false);
-			}
+			if (paneHidden.list && !appIsPhone()) setPaneHidden("list", false);
 		};
-		const listHeld = () => {
-			const panel = shadow.querySelector("#app-list");
-			const menu = shadow.querySelector("#app-row-menu");
-
-			return Boolean(appState.bulk) || panel.matches(":hover") || panel.contains(shadow.activeElement) || (!menu.hidden && (menu.dataset.row || menu.dataset.heading || menu.dataset.collection)) || listPreviewTrigger?.matches(":hover") || (listPreviewKeyboard && shadow.activeElement === listPreviewTrigger);
-		};
-		const closeListPreview = (force = false) => {
-			clearTimeout(listPreviewTimer);
-			if (!appState.listPreview || (!force && listHeld())) return;
-			setPaneHidden("list", true, true, false, true);
-		};
-		const scheduleListPreviewClose = () => {
-			clearTimeout(listPreviewTimer);
-			if (!appState.listPreview) return;
-			listPreviewTimer = setTimeout(() => closeListPreview(), appRoot.classList.contains("list-moving") ? 320 : 160);
-		};
-		appState.previewList = (event = null) => {
-			if (appIsPhone() || !paneHidden.list) return false;
-			listPreviewTrigger = event?.target?.closest?.("[data-app-view]") || null;
-			listPreviewKeyboard = event?.detail === 0;
-			if (!appState.listPreview) setPaneHidden("list", false, true, false, true);
-			scheduleListPreviewClose();
-			return true;
-		};
-		shadow.querySelector("#app-list").addEventListener("pointerenter", () => clearTimeout(listPreviewTimer));
-		shadow.querySelector("#app-list").addEventListener("pointerleave", scheduleListPreviewClose);
-		shadow.querySelector("#app-rail").addEventListener("pointerout", scheduleListPreviewClose);
-		shadow.addEventListener("focusin", scheduleListPreviewClose);
-		shadow.addEventListener("focusout", () => queueMicrotask(scheduleListPreviewClose));
-		window.addEventListener("blur", () => closeListPreview(true));
 		window.addEventListener("resize", () => {
-			if (appState.listPreview) closeListPreview(true);
 			if (appRoot.classList.contains("list-moving")) settleAppList();
 			if (appRoot.classList.contains("discussion-moving")) settleAppDiscussion();
 		});
-		appState.togglePane = (pane, keyed = false) => setPaneHidden(pane, !paneHidden[pane], true, keyed);
+		appState.togglePane = (pane, keyed = false) => {
+			if (pane === "discussion" && appState.topicArticle) {
+				appRoot.classList.toggle("topic-discussion-hidden");
+				paintPaneToggles();
+				return;
+			}
+			setPaneHidden(pane, !paneHidden[pane], true, keyed);
+		};
+		appState.paintPaneToggles = paintPaneToggles;
 		appState.showDiscussion = () => setPaneHidden("discussion", false);
-		listToggle.onclick = () => appState.togglePane("list");
 		discussionToggle.onclick = () => appState.togglePane("discussion");
 		document.addEventListener("focusin", dropPaneCaret, true);
 		window.addEventListener("blur", () => {
@@ -47329,11 +50149,9 @@ ${readingListShareHTML()}
 
 		window.matchMedia("(max-width: 700px)").addEventListener("change", (event) => {
 			if (!event.matches && appState?.view === "interests") chooseAppView("all");
-			setAppSearchOpen(false);
 			settleAppList();
 			setAppViewMenuOpen(false);
 			paintAppZoom();
-			setAppSearchOpen(false);
 			reapplyThemes();
 
 			const stage = appRoot.dataset.stage || "list";
@@ -47578,14 +50396,20 @@ ${readingListShareHTML()}
 				appState.togglePane("discussion");
 			}
 		};
+		const expand = shadow.getElementById("app-bar-expand");
+		expand.onclick = () => {
+			const open = expand.getAttribute("aria-expanded") !== "true";
+			if (!open) setAppViewMenuOpen(false);
+			setAppBarExpanded(expand, open);
+		};
 		shadow.querySelector("#app-bar-view").onclick = () => setAppViewMenuOpen(shadow.querySelector("#app-view-menu").hidden);
-		composeToggle.onclick = () => setAppPhoneComposer(!appRoot.hasAttribute("data-compose-open"));
+		composeToggle.onclick = () => setAppComposer(composeToggle.getAttribute("aria-expanded") !== "true");
 		const rowMenu = shadow.getElementById("app-row-menu");
 		rowMenu.oncontextmenu = (event) => event.preventDefault();
 		const closeRowMenuOutside = (event) => {
 			const path = event.composedPath();
 
-			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.(".browse-more, .app-collection-filter, #app-list-heading-button, #app-selection-actions"))) {
+			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.(".browse-more, .app-collection-filter, .front-page-unread-filter, #app-list-heading-button, #app-selection-actions, .reader-comment-vote button"))) {
 				closeAppRowMenu();
 			}
 		};
@@ -47606,29 +50430,7 @@ ${readingListShareHTML()}
 		for (const selector of [".app-pane-middle", "#app-mobile-votes"]) {
 			articleControls.observe(shadow.querySelector(selector), { attributes: true, childList: true, characterData: true, subtree: true });
 		}
-		const searchButton = shadow.querySelector("#app-search");
-		const searchBar = shadow.querySelector("#app-search-page");
-		const searchInput = shadow.querySelector("#app-search-input");
-
-		searchButton.onclick = () => {
-			if (searchBar.hidden) {
-				openAppSearch();
-				return;
-			}
-
-			setAppSearchOpen(false);
-		};
-		shadow.querySelector("#app-rail-search").onclick = searchButton.onclick;
-		shadow.querySelector("#app-search-close").onclick = () => setAppSearchOpen(false);
-		searchInput.addEventListener("input", () => renderAppSearch(searchInput.value));
-		searchInput.addEventListener("keydown", (event) => {
-			if (event.key === "Enter") rememberSearchQuery(searchInput.value).catch(console.error);
-			if (event.key === "Escape") {
-				event.preventDefault();
-				event.stopPropagation();
-				setAppSearchOpen(false);
-			}
-		});
+		wireAppSearch(shadow);
 
 		let scrollTimer = 0;
 		const noteScrolling = () => {
@@ -47675,7 +50477,12 @@ ${readingListShareHTML()}
 			}
 		});
 
-		const railButton = (event) => event.target?.closest?.(".rail-button") || null;
+		const railButton = (event) => {
+			const button = event.target?.closest?.(".rail-button");
+			if (!button || button.id === "app-list-sync") return null;
+			const label = button.querySelector(".rail-label");
+			return label?.clientWidth && label.scrollWidth <= label.clientWidth ? null : button;
+		};
 
 		rail.addEventListener("pointerover", (event) => {
 			const button = railButton(event);
@@ -47746,7 +50553,7 @@ ${readingListShareHTML()}
 		rail.addEventListener("click", hideAppTip);
 
 		const openSettingsHash = () => {
-			if (location.hash === "#privacy") openAppSettingsSection("general", "#settings-privacy");
+			if (location.hash === "#privacy") openAppSettingsSection("disclosures", "#settings-privacy");
 			if (location.hash === "#account-sync") openAppSettingsSection("account");
 			if (location.hash === "#collection-settings") openAppSettingsSection("collection");
 			if (location.hash === "#sidebar-settings") openAppSettingsSection("sidebar");
@@ -47775,11 +50582,9 @@ ${readingListShareHTML()}
 		const groups = [...panel.querySelectorAll("[data-app-section]")];
 		const tabs = [...modal.querySelectorAll("[data-settings-section]")];
 		const dialog = modal.querySelector(".app-settings-dialog");
-		const credits = modal.querySelector(".settings-credits");
-		const report = credits?.querySelector('a[href$="/issues"]');
 		const close = shadow.querySelector("#app-settings-close");
 		const app = shadow.querySelector("#app");
-		const behind = (app ? ["#app-rail", "#app-list", "#app-reading", "#app-chin", "#app-selection-bar"] : ["#panel"])
+		const behind = (app ? ["#app-rail", "#app-list", "#app-reading", "#app-selection-bar"] : ["#panel"])
 			.map((selector) => shadow.querySelector(selector)).filter(Boolean);
 
 		const holdBehind = (held) => {
@@ -47823,12 +50628,6 @@ ${readingListShareHTML()}
 			if (current >= 0) focusTab(stops[(current + (backwards ? -1 : 1) + stops.length) % stops.length], backwards);
 		};
 
-		if (report) {
-			report.innerHTML = '<span class="settings-credits-label">Report an issue</span><svg class="settings-credits-mark" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M5.6 6.2a2.4 2.4 0 0 1 4.8 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><rect x="4.7" y="6.2" width="6.6" height="7.6" rx="3.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 8.2v5.4M4.7 8.4 2.6 7.2M4.7 10.6H2.4M5 12.6l-2 1.3M11.3 8.4l2.1-1.2M11.3 10.6h2.3M11 12.6l2 1.3M6.3 4.3 5.3 2.8M9.7 4.3l1-1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-			report.setAttribute("aria-label", "Report an issue");
-			report.title = "Report an issue";
-		}
-
 		const helpIn = (event) => event.target?.closest?.(".source-help, .settings-tooltip-anchor[data-tip]") || null;
 
 		shadow.addEventListener("scroll", () => hideSourceHelpTip(shadow), true);
@@ -47867,12 +50666,17 @@ ${readingListShareHTML()}
 		const showSection = (section, target = "", event) => {
 			hideSourceHelpTip(shadow);
 			openSelects.get(shadow)?.();
+			if (section === "filters") {
+				target = (target || "#settings-topic-filters") + ', [data-sidebar-settings="filters"]';
+			}
+			if (section === "sources" || section === "filters") section = "content";
 			const tab = tabs.find((each) => each.dataset.settingsSection === section) || tabs.find((each) => each.dataset.settingsSection === "general");
 			section = tab.dataset.settingsSection;
 			modal.dataset.section = section;
+			tab.scrollIntoView({ block: "nearest", inline: "nearest" });
 			for (const group of groups) group.hidden = group.dataset.appSection !== section;
 			settingsControls.show(section, moveTab, event);
-			shadow.querySelector("#app-settings-heading").textContent = tab.dataset.settingsSection === "account" ? "Account" : tab.textContent.trim();
+			content.setAttribute("aria-label", tab.getAttribute("aria-label") || tab.textContent.trim());
 
 			for (const each of tabs) {
 				if (each === tab) {
@@ -47900,7 +50704,7 @@ ${readingListShareHTML()}
 			return tab;
 		};
 
-		const setOpen = (open, section = "general", target = "") => {
+		const setOpen = (open, section = "general", target = "", event) => {
 			hideSourceHelpTip(shadow);
 			if (open === !modal.hidden) {
 				return;
@@ -47913,15 +50717,9 @@ ${readingListShareHTML()}
 			hideAppTip();
 
 			if (open) {
-				if (report) {
-					const phone = viewport.clientWidth <= 700;
-					credits.hidden = phone;
-					if (phone) modal.querySelector("#app-settings-title").after(report);
-					else credits.prepend(report);
-				}
 				settingsControls.open();
 				account.dispatchEvent(new Event("account-settings-shown"));
-				showSection(section, target).focus({ preventScroll: true });
+				showSection(section, target, event).focus({ preventScroll: true });
 				return;
 			}
 
@@ -47948,9 +50746,9 @@ ${readingListShareHTML()}
 
 		const closeModal = standalone ? () => window.close() : () => setOpen(false);
 		close.onclick = closeModal;
-		openAppSettingsSection = (section, target) => {
-			if (modal.hidden) setOpen(true, section, target);
-			else showSection(section, target).focus({ preventScroll: true });
+		openAppSettingsSection = (section, target, event) => {
+			if (modal.hidden) setOpen(true, section, target, event);
+			else showSection(section, target, event).focus({ preventScroll: true });
 		};
 		closeAppSettings = closeModal;
 
@@ -47985,7 +50783,7 @@ ${readingListShareHTML()}
 		return closeModal;
 	}
 
-	async function refreshAppSources({ startup = false } = {}) {
+	async function refreshAppSources({ startup = false, cachedOnly = false } = {}) {
 		const state = appState;
 		const revision = ++state.sourcesSeq;
 		const railOrderRevision = state.railOrderRevision || 0;
@@ -47996,6 +50794,13 @@ ${readingListShareHTML()}
 		if (revision !== state.sourcesSeq) return;
 
 		state.sourceIds = frontPageSourceIds(settings);
+		if (startup && location.search === "?view=front-pages" && location.hash.startsWith("#site=")) {
+			const site = frontPageSite(location.hash.slice(6));
+			history.replaceState(history.state, "", location.pathname + location.search);
+			const source = frontPageSourceForSite(site);
+			if (state.sourceIds.includes(source)) state.view = "source:" + source;
+			else state.preferredSite = site;
+		}
 		state.topicIds = followedFrontPageInterests(settings);
 		state.hasHeadlines = frontPageHasHeadlines(settings);
 		if (railOrderRevision === (state.railOrderRevision || 0)) {
@@ -48008,21 +50813,26 @@ ${readingListShareHTML()}
 			sidebarHasDiscussion = false;
 		}
 
-		const filterKey = JSON.stringify(settings.hiddenTopics);
+		const filterKey = JSON.stringify([settings.hiddenTopics, preferredArticleLanguage(settings.articleLanguage)]);
 		if (!appViewIsFrontPage(state.view) && filterKey !== state.feedFilterKey) {
 			const candidates = state.frontPageCandidates;
 			const hiddenKeys = await loadHiddenStoryKeys();
 			const coverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
-			const { rows } = await readerFrontPageTopics(candidates, coverage, settings.hiddenTopics);
+			const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings, state.topicsMode, true);
 			if (revision !== state.sourcesSeq) return;
 			if (state.frontPageCandidates === candidates && !appViewIsFrontPage(state.view)) {
-				state.frontPageRows = rows;
+				state.frontPageRows = state.searchRows = rows;
+				state.railTopics = sidebarTopics(state, rows, groups);
 				state.feedFilterKey = filterKey;
 			}
 		}
 
 		if (startup && await refreshActiveFrontPages({ startup }).catch(console.error)) return;
-		await renderAppList();
+		if (cachedOnly && ["queue", "collection"].includes(state.view)) {
+			await paintAppCounts();
+			return;
+		}
+		await renderAppList({ cachedOnly });
 	}
 
 	async function refreshAppForSourceChange() {
@@ -48096,12 +50906,13 @@ ${readingListShareHTML()}
 		};
 		const place = (scroll = false) => {
 			if (!press?.active) return;
-			const rect = section.getBoundingClientRect();
+			const scroller = appRailScroller(section);
+			const rect = scroller.getBoundingClientRect();
 
 			if (press.x >= rect.left - 16 && press.x <= rect.right + 16) {
 				const speed = press.y < rect.top + 24 ? -6 : press.y > rect.bottom - 24 ? 6 : 0;
 
-				if (scroll) section.scrollTop += speed;
+				if (scroll) scroller.scrollTop += speed;
 				const next = buttons().find((button) => button !== press.button && press.y < button.getBoundingClientRect().top + button.offsetHeight / 2);
 
 				if (press.button.nextElementSibling !== (next || null)) section.insertBefore(press.button, next || null);
@@ -48191,6 +51002,133 @@ ${readingListShareHTML()}
 		});
 	}
 
+	function wireAppSidebar(shadow, rail) {
+		const app = shadow.getElementById("app");
+		const toggle = shadow.getElementById("app-toggle-sidebar");
+		const opener = shadow.getElementById("app-show-sidebar");
+		const sync = shadow.getElementById("app-list-sync");
+		const railTools = shadow.getElementById("app-rail-tools");
+		const navigation = shadow.getElementById("app-list-navigation");
+		const phone = window.matchMedia("(max-width: 700px)");
+		let expanded;
+		let motion = [];
+		const panes = [shadow.getElementById("app-list"), shadow.getElementById("app-reading")];
+		const controls = [toggle, sync, shadow.getElementById("app-rail-search"), shadow.getElementById("app-list-title")];
+		const movingNodes = () => [...panes, ...controls, shadow.getElementById("settings-toggle"),
+			...rail.querySelectorAll("#app-rail-navigation .rail-icon > svg")];
+		const positions = nodes => nodes.map(node => node.getBoundingClientRect());
+		const placeTools = () => {
+			const inTimeline = !phone.matches && !app.hasAttribute("data-sidebar-expanded") && !app.classList.contains("list-hidden");
+			const target = inTimeline ? navigation : railTools;
+			if (toggle.parentElement === target) return;
+			const focused = shadow.activeElement;
+			for (const button of [toggle, sync]) {
+				button.classList.toggle("rail-button", !inTimeline);
+				button.classList.toggle("app-head-icon", inTimeline);
+			}
+			target.prepend(toggle, sync);
+			if (focused === toggle || focused === sync) focused.focus({ preventScroll: true });
+		};
+		const show = (open, animate = false) => {
+			hideAppTip();
+			const nodes = animate && !prefersReducedMotion() && !phone.matches ? movingNodes() : null;
+			const before = nodes && positions(nodes);
+			for (const animation of motion) animation.cancel();
+			motion = [];
+			app.classList.toggle("sidebar-moving", Boolean(before));
+			app.toggleAttribute("data-sidebar-expanded", open);
+			placeTools();
+			toggle.dataset.tip = open ? "Collapse Sidebar" : "Expand Sidebar";
+			toggle.setAttribute("aria-label", toggle.dataset.tip);
+			toggle.setAttribute("aria-expanded", String(open));
+			opener.setAttribute("aria-expanded", String(phone.matches && open));
+			paintAppRailSelection();
+			paintAppRailFit();
+			if (!phone.matches) revealAppFilter();
+			if (!before) return;
+			const after = positions(nodes);
+			const offsets = before.map((from, i) => from.left - after[i].left);
+			const timing = { duration: 220, easing: "cubic-bezier(.2,.8,.2,1)" };
+			for (const [i, node] of nodes.entries()) {
+				if (!before[i].width || !after[i].width) continue;
+				const x = offsets[i] - (i >= panes.length && panes[0].contains(node) ? offsets[0] : 0);
+				const y = before[i].top - after[i].top;
+				if (x || y) motion.push(node.animate([
+					{ transform: `translate(${x}px, ${y}px)` }, { transform: "translate(0,0)" },
+				], timing));
+			}
+			if (open) {
+				for (const label of rail.querySelectorAll("#app-rail-navigation :is(.rail-label, .rail-disclosure)")) {
+					motion.push(label.animate([{ opacity: 0 }, { opacity: 1 }], timing));
+				}
+			}
+			const active = motion;
+			Promise.allSettled(active.map(animation => animation.finished)).then(() => {
+				if (active === motion) app.classList.remove("sidebar-moving");
+			});
+		};
+		let drawerExit;
+		const closeDrawer = () => {
+			if (!phone.matches || drawerExit || !app.hasAttribute("data-sidebar-expanded")) return;
+			if (prefersReducedMotion()) show(false);
+			else {
+				drawerExit = rail.animate([{ transform: "none" }, { transform: "translateX(-100%)" }], { duration: 170, easing: "ease-in" });
+				drawerExit.onfinish = () => {
+					drawerExit = null;
+					if (phone.matches) show(false);
+				};
+			}
+			if (rail.contains(shadow.activeElement)) opener.focus({ preventScroll: true });
+		};
+		toggle.onclick = () => {
+			if (phone.matches) return closeDrawer();
+			expanded = !expanded;
+			show(expanded, true);
+			save(STORAGE.appSidebarExpanded, expanded).catch(console.error);
+		};
+		opener.onclick = () => {
+			show(true);
+			toggle.focus({ preventScroll: true });
+		};
+		shadow.getElementById("app-dismiss-sidebar").onclick = closeDrawer;
+		for (const button of rail.querySelectorAll(".rail-disclosure")) {
+			const children = shadow.getElementById(button.getAttribute("aria-controls"));
+			button.onclick = () => {
+				children.hidden = !children.hidden;
+				button.setAttribute("aria-expanded", String(!children.hidden));
+				paintAppRail();
+			};
+		}
+		rail.addEventListener("click", (event) => {
+			if (event.target.closest("[data-app-view], #app-rail-search, #settings-toggle, #app-rail-welcome")) closeDrawer();
+		}, true);
+		rail.addEventListener("keydown", (event) => {
+			if (!phone.matches || !app.hasAttribute("data-sidebar-expanded")) return;
+			if (event.key === "Escape") {
+				event.stopPropagation();
+				closeDrawer();
+			} else if (event.key === "Tab") {
+				const buttons = [...rail.querySelectorAll("button:enabled, a[href]")].filter(button => button.getClientRects().length);
+				if (shadow.activeElement === (event.shiftKey ? buttons[0] : buttons.at(-1))) {
+					event.preventDefault();
+					(event.shiftKey ? buttons.at(-1) : buttons[0]).focus();
+				}
+			}
+		});
+		phone.addEventListener("change", () => {
+			drawerExit?.cancel();
+			drawerExit = null;
+			show(!phone.matches && Boolean(expanded));
+		});
+		load(STORAGE.appSidebarExpanded, false).then(saved => {
+			if (expanded !== undefined) return;
+			expanded = saved === true;
+			if (!phone.matches && expanded) show(true);
+		}).catch(console.error);
+		placeTools();
+		return placeTools;
+	}
+
 	function paintAppRailFit() {
 		const shadow = appState?.ui.shadow;
 		const section = shadow?.querySelector("#app-rail-sources");
@@ -48204,16 +51142,9 @@ ${readingListShareHTML()}
 		const first = section.firstElementChild;
 		let lack = 0;
 
-		if (first && !appIsPhone()) {
-			const rule = shadow.querySelector("#app-rail-foot-rule");
-			const edges = (element, ...sides) => {
-				const style = getComputedStyle(element);
-
-				return sides.reduce((sum, side) => sum + (parseFloat(style[side]) || 0), 0);
-			};
-			const held = rule.getClientRects().length ? rule.getBoundingClientRect().height + edges(rule, "marginTop", "marginBottom") + edges(rail, "rowGap") : 0;
-			const room = section.getBoundingClientRect().height + edges(section, "marginTop", "marginBottom") + held;
-
+		if (first && !appIsPhone() && !rail.closest("[data-sidebar-expanded]")) {
+			const style = getComputedStyle(section);
+			const room = section.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
 			lack = section.lastElementChild.getBoundingClientRect().bottom - first.getBoundingClientRect().top - room;
 		}
 
@@ -48264,23 +51195,25 @@ ${readingListShareHTML()}
 	}
 
 	function appViewIsFrontPage(view) {
-		return view === "all" || (Boolean(view) && frontPageViewIsFiltered(view));
+		return view === "all" || view === "today" || view === "unread" || (Boolean(view) && frontPageViewIsFiltered(view));
 	}
 
-	function appRowThumbHTML(story, { look = null, fallbackFavicon = true } = {}) {
+	function appRowThumbHTML(story, { look = null, image = "", publication = "", fallbackFavicon = true } = {}) {
 		let host = "";
 
 		try {
 			host = new URL(story.url).hostname;
 		} catch {
-			return "";
+			return '<span class="browse-thumb-wrap is-generic" aria-hidden="true"></span>';
 		}
 
 		const saved = look ? safeLook(look) : null;
-		const preview = appState?.previews?.get(normalizeURL(story.url) || story.url) || saved?.image;
+		const preview = appState?.previews?.get(normalizeURL(story.url) || story.url) || saved?.image || pageLookAssetURL(image);
 		const source = preview || saved?.icon || (fallbackFavicon && host ? `https://${host}/favicon.ico` : "");
 
-		return `<span class="browse-thumb-wrap is-pending${preview ? " has-preview" : ""}"><img class="browse-thumb" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-src="${escapeHTML(source)}"></span>`;
+		const name = publication || timelinePublisher(story.url, [saved?.site, story.publisher]);
+		const initials = timelineInitials(name);
+		return `<span class="browse-thumb-wrap is-pending${preview ? " has-preview" : ""}" aria-hidden="true" data-initials="${escapeHTML(initials)}"><img class="browse-thumb" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-src="${escapeHTML(source)}"></span>`;
 	}
 
 	function fillAppRowThumbs(list) {
@@ -48297,6 +51230,7 @@ ${readingListShareHTML()}
 
 			image.onload = () => image.parentElement.classList.remove("is-pending");
 			image.onerror = () => {
+				image.dataset.failed = image.src;
 				image.removeAttribute("src");
 				image.parentElement.classList.remove("is-pending");
 				image.parentElement.classList.add("is-generic");
@@ -48332,7 +51266,10 @@ ${readingListShareHTML()}
 
 				wrap.classList.remove("is-generic");
 				wrap.classList.add("has-preview");
-				picture.onerror = () => wrap.classList.remove("has-preview");
+				picture.onerror = () => {
+					wrap.classList.remove("has-preview");
+					wrap.classList.add("is-generic");
+				};
 				picture.src = address;
 			}
 		};
@@ -48389,7 +51326,11 @@ ${readingListShareHTML()}
 		const available = appListCanSelect(shadow);
 		for (const toggle of shadow.querySelectorAll(".app-select-links")) {
 			toggle.disabled = !available;
-			toggle.setAttribute("aria-pressed", String(active));
+			if (toggle.getAttribute("aria-pressed") !== String(active)) {
+				toggle.setAttribute("aria-pressed", String(active));
+				toggle.innerHTML = active ? APP_DONE_ICON : APP_SELECT_LINKS_ICON;
+				toggle.title = active ? "Done" : "Select links";
+			}
 		}
 		const menuToggle = shadow.querySelector("#app-row-menu[data-heading]:not([hidden]) #app-menu-select-links");
 		if (menuToggle) menuToggle.disabled = !available;
@@ -48480,7 +51421,7 @@ ${readingListShareHTML()}
 		if (shadow.getElementById("app-row-menu").dataset.bulk) closeAppRowMenu();
 		paintAppSelection();
 		if (refocus) {
-			const opener = current.opener.getClientRects().length ? current.opener : shadow.querySelector("#app-list-body .browse-more");
+			const opener = current.opener.getClientRects().length ? current.opener : shadow.querySelector("#app-list-body .browse-title-link, .app-select-links:enabled");
 			opener?.focus({ preventScroll: true });
 		}
 	}
@@ -48538,7 +51479,7 @@ ${readingListShareHTML()}
 			if (action !== "read") {
 				await renderAppList();
 				if (bulk.view === "collection") await refreshCollectionTag();
-				showToast(`Updated ${pluralize(selected.length, "selected link")}`);
+				showToast(`Updated ${pluralize(selected.length, "selected link")}`, { announce: true });
 			}
 		} catch (error) {
 			showToast("Couldn’t update the selected links");
@@ -48551,55 +51492,57 @@ ${readingListShareHTML()}
 		}
 	}
 
-	function mountAppRowMenu(row, itemsFor, { label = "More", topicButton = null } = {}) {
-		const button = document.createElement("button");
-		button.className = "browse-more app-head-icon";
-		button.type = "button";
-		button.setAttribute("aria-label", label);
-		button.setAttribute("aria-haspopup", "menu");
-		button.setAttribute("aria-expanded", "false");
-		button.setAttribute("aria-controls", "app-row-menu");
-		button.innerHTML = MORE_ICON;
-		row.append(button);
-
-		const open = (anchor = button, point = null) => {
-			const menu = row.getRootNode().getElementById("app-row-menu");
-			const wasOpen = !point && anchor === button && !menu.hidden && button.getAttribute("aria-expanded") === "true";
+	function mountAppRowMenu(row, itemsFor, { topicButton = null } = {}) {
+		const anchor = topicButton || row.querySelector(".browse-title-link") || row;
+		if (anchor === row) anchor.tabIndex = 0;
+		anchor.setAttribute("aria-expanded", "false");
+		anchor.setAttribute("aria-keyshortcuts", "Shift+F10 ContextMenu");
+		anchor.setAttribute("aria-controls", "app-row-menu");
+		const open = (point) => {
 			closeAppRowMenu();
-			if (wasOpen) {
-				button.focus({ preventScroll: true });
+			if (appState.bulk && appSelectionEntry(row)) {
+				if (!appState.bulk.entries.size) beginAppSelection(row, anchor);
+				openAppBulkMenu(appState.ui.shadow.getElementById("app-selection-actions"), point);
 				return;
 			}
+			const menu = row.getRootNode().getElementById("app-row-menu");
 			menu.setAttribute("aria-label", topicButton ? "This topic" : "This link");
 			menu.dataset.row = topicButton ? "topic" : "1";
-			button.setAttribute("aria-expanded", "true");
-			showAppMenu(menu, anchor, itemsFor(anchor), { start: anchor === topicButton, point });
+			anchor.setAttribute("aria-expanded", "true");
+			showAppMenu(menu, anchor, itemsFor(anchor), { start: true, point });
 		};
-
-		button.onclick = (event) => {
-			event.stopPropagation();
-			open();
-		};
-		row.oncontextmenu = (event) => {
+		row.oncontextmenu = event => {
 			if (event.defaultPrevented) return;
 			event.preventDefault();
-			const point = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : null;
-			if (appState.bulk && appSelectionEntry(row)) {
-				if (!appState.bulk.entries.size) beginAppSelection(row, button);
-				openAppBulkMenu(appState.ui.shadow.getElementById("app-selection-actions"), point);
-			} else {
-				open(topicButton && !button.contains(event.target) ? topicButton : button, point);
-			}
+			event.stopPropagation();
+			open(event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : null);
 		};
-		if (topicButton) {
-			topicButton.setAttribute("aria-keyshortcuts", "Shift+F10 ContextMenu");
-			topicButton.onkeydown = (event) => {
-				if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-				event.preventDefault();
-				event.stopPropagation();
-				open(topicButton);
-			};
-		}
+		row.addEventListener("keydown", event => {
+			if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+			event.preventDefault();
+			event.stopPropagation();
+			open(null);
+		});
+		let press, startX, startY;
+		const cancel = () => { clearTimeout(press); press = null; };
+		row.addEventListener("pointerdown", event => {
+			if (event.pointerType !== "touch" || !event.isPrimary) return;
+			cancel();
+			startX = event.clientX;
+			startY = event.clientY;
+			press = setTimeout(() => {
+				if (row.isConnected) open({ x: event.clientX, y: event.clientY });
+			}, 500);
+		});
+		row.addEventListener("pointermove", event => {
+			if (press && Math.hypot(event.clientX - startX, event.clientY - startY) > 8) cancel();
+		});
+		for (const type of ["pointerup", "pointercancel", "pointerleave", "contextmenu"]) row.addEventListener(type, cancel);
+		row.addEventListener("click", event => {
+			if (anchor.getAttribute("aria-expanded") !== "true") return;
+			event.preventDefault();
+			event.stopPropagation();
+		}, true);
 	}
 
 	function appLinkRowMenuItems(row, button, doc = null) {
@@ -48623,6 +51566,7 @@ ${readingListShareHTML()}
 			const url = canonicalSharedTopicURL(entry.url).href;
 			const header = row.getRootNode().getElementById("app-list-topic");
 			const topic = header.hidden ? "" : header.dataset.topicLabel;
+			if (contextual.length) contextual.push({ rule: true });
 			contextual.push({
 				label: "Report incorrect topic…",
 				run: () => openTopicReport({ url, title: entry.title, topic }, button).catch(console.error),
@@ -48699,44 +51643,68 @@ ${readingListShareHTML()}
 		button.setAttribute("aria-expanded", "true");
 	}
 
-	function openCollectionFilterMenu(button) {
+	const TIMELINE_SORTS = [["popular", "Popular"], ["newest", "Newest first"], ["oldest", "Oldest first"],
+		["comments", "Most comments"], ["title", "Title A–Z"]];
+
+	function openTimelineFilterMenu(button) {
 		const state = appState;
+		const { view } = state;
+		const initialOrder = view === "queue" ? "queue" : "popular";
 		const menu = state.ui.shadow.getElementById("app-row-menu");
-		const wasOpen = !menu.hidden && Boolean(menu.dataset.collection);
+		const wasOpen = !menu.hidden && Boolean(menu.dataset.filter);
 		closeAppRowMenu();
 		closeCardMenu();
 		if (wasOpen) return;
-		const choices = (items, field) => items.map(([value, label]) => ({
-			label, checked: state[field] === value,
+		const choices = (items, current, set) => items.map(([value, label]) => ({
+			label, checked: current === value,
 			run: () => {
-				state[field] = value;
-				state.collectionLimit = FRONT_PAGE_SIZE;
+				button.focus({ preventScroll: true });
+				if (state.view !== view || current === value) return;
+				set(value);
 				endAppSelection();
 				resetAppListScroll();
-				button.focus({ preventScroll: true });
 				renderAppList().catch(console.error);
 			},
 		}));
-		menu.setAttribute("aria-label", "Filter and sort Collection");
-		menu.dataset.collection = "1";
-		showAppMenu(menu, button, [
+		const collectionChoices = (items, field) => choices(items, state[field], (value) => {
+			state[field] = value;
+			state.collectionLimit = FRONT_PAGE_SIZE;
+		});
+		menu.setAttribute("aria-label", button.getAttribute("aria-label"));
+		menu.dataset.filter = "1";
+		showAppMenu(menu, button, view === "collection" ? [
 			{ heading: "Show" },
-			...choices(COLLECTION_FILTERS, "collectionFilter"),
+			...collectionChoices(COLLECTION_FILTERS, "collectionFilter"),
 			{ rule: true },
 			{ heading: "Sort" },
-			...choices(COLLECTION_SORTS, "collectionSort"),
+			...collectionChoices(COLLECTION_SORTS, "collectionSort"),
 			...(state.collectionTags.size ? [
 				{ rule: true },
 				{ heading: "Tag" },
-				...choices([["", "All tags"], ...TOPICS.filter(({ id }) => state.collectionTags.has(id)).map(({ id, label }) => [id, label])], "collectionTagFilter"),
+				...collectionChoices([["", "All tags"], ...TOPICS.filter(({ id }) => state.collectionTags.has(id)).map(({ id, label }) => [id, label])], "collectionTagFilter"),
 			] : []),
+		] : [
+			...(view === "unread" ? [] : [
+				{ heading: "Show" },
+				...choices([[false, "All items"], [true, "Unread only"]], appUnreadOnly(state, view), (unread) => {
+					setAppUnreadOnly(state, view, unread);
+					state.unreadTopic = null;
+				}),
+				{ rule: true },
+			]),
+			{ heading: "Sort by" },
+			...choices(view === "queue" ? [["queue", "Queue order"], ...TIMELINE_SORTS] : TIMELINE_SORTS,
+				state.timelineSorts.get(view) || initialOrder, (order) => {
+					if (order === initialOrder) state.timelineSorts.delete(view);
+					else state.timelineSorts.set(view, order);
+				}),
 		]);
 		button.setAttribute("aria-expanded", "true");
 	}
 
-	function showAppMenu(menu, button, items, { start = false, above = null, point = null } = {}) {
+	function showAppMenu(menu, button, items, { start = false, above = null, point = null, close = closeAppRowMenu } = {}) {
 		menu.replaceChildren(
-			...items.map(({ id, label, run, href, rule = false, checked, heading, disabled = false }) => {
+			...items.map(({ id, label, symbol, run, href, rule = false, checked, heading, disabled = false }) => {
 				if (rule) {
 					const divider = document.createElement("div");
 
@@ -48770,9 +51738,11 @@ ${readingListShareHTML()}
 					item.setAttribute("aria-label", label);
 				}
 				item.textContent = label;
+				if (menu.dataset.row) symbol ||= timelineMenuIcon(label);
+				if (symbol) item.insertAdjacentHTML("afterbegin", commentActionIcon(symbol));
 				item.onclick = (event) => {
 					event.stopPropagation();
-					closeAppRowMenu();
+					close();
 					run?.();
 				};
 				if (href) item.onauxclick = (event) => { if (event.button === 1) item.onclick(event); };
@@ -48784,7 +51754,7 @@ ${readingListShareHTML()}
 		menu.scrollTop = 0;
 		menu.style.bottom = "auto";
 
-		if (menu.dataset.collection) {
+		if (menu.dataset.filter) {
 			const shadow = menu.getRootNode();
 			const arrow = shadow.getElementById("app-collection-filter-arrow");
 			placeAppPopover(menu, button, shadow.getElementById("app-list"), arrow);
@@ -48819,10 +51789,10 @@ ${readingListShareHTML()}
 			} else if (event.key === "Escape") {
 				event.preventDefault();
 				event.stopPropagation();
-				closeAppRowMenu();
+				close();
 				button.focus({ preventScroll: true });
 			} else if (event.key === "Tab") {
-				closeAppRowMenu();
+				close();
 				button.focus({ preventScroll: true });
 			}
 		};
@@ -48836,19 +51806,27 @@ ${readingListShareHTML()}
 			menu.hidden = true;
 			delete menu.dataset.row;
 			delete menu.dataset.heading;
-			delete menu.dataset.collection;
+			delete menu.dataset.filter;
 			delete menu.dataset.bulk;
+			if (menu.dataset.comment) {
+				delete menu.dataset.comment;
+				shadow.querySelector('.comment-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+				menu.onkeydown = null;
+				menu.replaceChildren();
+			}
 		}
 
 		shadow?.getElementById("app-collection-filter-arrow")?.setAttribute("hidden", "");
 		shadow?.getElementById("app-selection-actions")?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector("#app-list-heading-button")?.setAttribute("aria-expanded", "false");
-		shadow?.querySelector('.app-collection-filter[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
-		shadow?.querySelector('#app-list-body .browse-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+		shadow?.querySelector(':is(.app-collection-filter, .front-page-unread-filter)[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+		shadow?.querySelector('#app-list-body [aria-controls="app-row-menu"][aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 	}
 
 	function appViewLabel(view) {
+		if (view === "today") return "Today";
+		if (view === "unread") return "Unread";
 		if (view === APP_HEADLINES.view) return APP_HEADLINES.label;
 		if (view === "interests") return "Interests";
 
@@ -48867,19 +51845,20 @@ ${readingListShareHTML()}
 		return APP_VIEWS.find((entry) => entry.id === view)?.label || "";
 	}
 
-	function paintAppRail() {
+	function paintAppRailSelection() {
 		const state = appState;
-		if (state.bulk && state.bulk.view !== state.view) endAppSelection();
-
-		const searching = !appIsPhone() && state.ui.shadow.querySelector("#app").hasAttribute("data-searching");
-		const search = state.ui.shadow.querySelector("#app-rail-search");
-
 		const filtered = frontPageViewIsFiltered(state.view);
 
-		for (const button of state.ui.shadow.querySelectorAll("#app-rail [data-app-view]")) {
-			const current =
-				!searching &&
-				button.dataset.appView === state.view;
+		const rail = state.ui.shadow.getElementById("app-rail");
+		const selected = state.view === "collection" && state.collectionFilter !== "all"
+			? "collection:" + state.collectionFilter : state.view;
+		let active = selected === "today" || selected === "unread" ? "all" : selected;
+		for (const [parent, children] of Object.entries(RAIL_CHILDREN)) {
+			if (children.some(([id]) => id === selected) &&
+				(!rail.closest("[data-sidebar-expanded]") || state.ui.shadow.getElementById("rail-" + parent).hidden)) active = parent;
+		}
+		for (const button of rail.querySelectorAll("[data-app-view]")) {
+			const current = button.dataset.appView === active;
 
 			button.classList.toggle("is-current", current);
 			button.setAttribute("aria-pressed", String(current));
@@ -48887,27 +51866,37 @@ ${readingListShareHTML()}
 
 		const interests = state.ui.shadow.getElementById("app-rail-interests");
 		if (interests) {
-			const current = !searching && (filtered || state.view === "interests");
+			const current = filtered || state.view === "interests";
 			interests.classList.toggle("is-current", current);
 			interests.setAttribute("aria-pressed", String(current));
 		}
 
-		search.classList.toggle("is-current", searching);
-		search.setAttribute("aria-pressed", String(searching));
+		return selected;
+	}
 
+	function paintAppRail() {
+		const state = appState;
+		if (state.bulk && state.bulk.view !== state.view) endAppSelection();
+		const selected = paintAppRailSelection();
 		if (state.railFilled) {
 			paintAppRailFill(state.railFilled);
 		}
 
 		state.ui.shadow.querySelector("#app-mark-read").hidden = !appViewIsFrontPage(state.view);
 		for (const button of state.ui.shadow.querySelectorAll(".front-page-unread-filter")) {
-			paintFrontPageUnreadFilter(button, state, !state.noSources && appViewIsFrontPage(state.view));
+			button.hidden = state.view !== "queue" && (state.noSources || !appViewIsFrontPage(state.view));
+			const unread = appUnreadOnly(state, state.view);
+			button.dataset.unread = String(unread);
+			button.toggleAttribute("data-filtered", unread || state.timelineSorts.has(state.view));
+		}
+		for (const button of state.ui.shadow.querySelectorAll(".app-collection-import")) {
+			button.hidden = state.view !== "collection" || !state.ui.shadow.getElementById("bookmark-import-file");
 		}
 		for (const button of state.ui.shadow.querySelectorAll(".app-collection-filter")) {
 			button.hidden = state.view !== "collection";
 			button.toggleAttribute("data-filtered", state.collectionFilter !== "all" || state.collectionSort !== "activity" || Boolean(state.collectionTagFilter));
 		}
-		const label = appViewLabel(state.view);
+		const label = RAIL_CHILDREN.collection.find(([id]) => id === selected)?.[1] || appViewLabel(state.view);
 		state.ui.shadow.querySelector("#app-list-title").textContent = label;
 		state.ui.shadow.querySelector("#app-list-heading-text").textContent = label;
 
@@ -48916,11 +51905,16 @@ ${readingListShareHTML()}
 		}
 	}
 
+	function appRailScroller(sources) {
+		return sources.closest("[data-sidebar-expanded]") ? sources.parentElement : sources;
+	}
+
 	function revealAppFilter() {
 		const state = appState;
 		if (appIsPhone()) return true;
-		const container = state.ui.shadow.querySelector("#app-rail-sources");
-		const control = [...container.querySelectorAll("[data-app-view]")].find((each) => each.dataset.appView === state.view);
+		const sources = state.ui.shadow.querySelector("#app-rail-sources");
+		const container = appRailScroller(sources);
+		const control = [...sources.querySelectorAll("[data-app-view]")].find((each) => each.dataset.appView === state.view);
 
 		if (!control) {
 			return true;
@@ -48955,10 +51949,22 @@ ${readingListShareHTML()}
 
 		setAppSearchOpen(false);
 
-		const preview = !appIsPhone() && state.previewList?.(fromSearch ? null : railEvent);
+		const reopening = state.panesHidden.list && !appIsPhone();
+		state.revealList?.();
 
-		if (view === state.view && !topicId && !state.topicArticle?.standalone) {
-			if (preview) renderAppList().catch(console.error);
+		const resetSite = state.preferredSite;
+		state.preferredSite = "";
+		const filter = view.startsWith("collection:") ? view.split(":")[1] : "all";
+		if (filter !== "all") view = "collection";
+		const resetFilter = view === "collection" && (state.collectionFilter !== filter || state.collectionTagFilter);
+		if (resetFilter) {
+			state.collectionFilter = filter;
+			state.collectionTagFilter = "";
+			state.collectionLimit = FRONT_PAGE_SIZE;
+			endAppSelection();
+			resetAppListScroll();
+		}
+		if (!reopening && !resetFilter && !resetSite && view === state.view && !topicId && !state.topicArticle?.standalone) {
 			return;
 		}
 
@@ -48980,7 +51986,7 @@ ${readingListShareHTML()}
 		const app = shadow?.querySelector("#app");
 		const label = button?.dataset.tip;
 
-		if (!tip || !app || !label || (appIsPhone() && !phone) || button.getAttribute("aria-expanded") === "true") {
+		if (!tip || !app || !label || (appIsPhone() && !phone) || (button.id !== "app-toggle-sidebar" && button.getAttribute("aria-expanded") === "true")) {
 			return;
 		}
 
@@ -49010,7 +52016,7 @@ ${readingListShareHTML()}
 	function wantsIconTip(button) {
 		return Boolean(
 			button &&
-				!button.closest('#app-rail, .app-tip, [role="menu"], [role="listbox"]') &&
+				!button.closest('.app-tip, [role="menu"], [role="listbox"], #app-rail .rail-button:not(#app-list-sync)') &&
 				!button.matches('[role^="menuitem"], [role="tab"], .source-help, .settings-tooltip-anchor, [aria-expanded="true"]') &&
 				iconTipText(button) &&
 				((button.innerText || "").trim().length <= 2 || parseFloat(getComputedStyle(button).fontSize) === 0),
@@ -49021,7 +52027,8 @@ ${readingListShareHTML()}
 	const COMPOSE_MINIMIZE_ICON = APP_ICON('<rect x="3.5" y="7.25" width="9" height="1.5" rx=".75" fill="currentColor"/>');
 
 	function composeAreaHTML(prefix, bar, barID) {
-		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}<button id="${prefix}-compose-toggle" class="compose-toggle${prefix.startsWith("app") ? " app-head-icon" : ""}" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${barID}">${COMPOSE_TOGGLE_ICON}</button></div>`;
+		const toggle = prefix === "sidebar" ? `<button id="${prefix}-compose-toggle" class="compose-toggle" type="button" aria-label="Write a comment or note" title="Write a comment or note" aria-expanded="false" aria-controls="${barID}">${COMPOSE_TOGGLE_ICON}</button>` : "";
+		return `<div id="${prefix}-compose-area" class="compose-area"><button id="${prefix}-compose-minimize" class="compose-minimize" type="button" aria-label="Minimize composer" title="Minimize composer">${COMPOSE_MINIMIZE_ICON}</button>${bar}${toggle}</div>`;
 	}
 
 	function composeAreaAround(prefix, bar) {
@@ -49044,19 +52051,28 @@ ${readingListShareHTML()}
 			: bar.animate(frames, { duration, easing }).finished.catch(() => {});
 		const open = (focus) => {
 			area.dataset.open = "";
-			toggle.setAttribute("aria-expanded", "true");
+			if (toggle) toggle.setAttribute("aria-expanded", "true");
+			else paintAppComposer();
 			motion(shown, 200, "ease-out");
 			if (focus) (bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
 		};
-		toggle.onclick = () => open(true);
+		if (toggle) toggle.onclick = () => open(true);
+		else area.addEventListener("hnewhere-open-composer", () => open(true));
 		area.addEventListener("hnewhere-draft-restored", () => {
 			if (!("open" in area.dataset)) open(false);
 		});
 		minimize.onclick = async () => {
 			await motion([...shown].reverse(), 150, "ease-in");
 			delete area.dataset.open;
-			toggle.setAttribute("aria-expanded", "false");
-			toggle.focus({ preventScroll: true });
+			if (area.id === "sidebar-compose-area" && sidebarUI?.sidebarComposer?.notesOpen) {
+				sidebarUI.sidebarComposer.notesOpen = false;
+				sidebarUI.shadow.getElementById("discussion-notes")?.setAttribute("aria-pressed", "false");
+				sidebarUI.shadow.getElementById("discussion-comments")?.setAttribute("aria-pressed", "true");
+				sidebarUI.sidebarComposer.update();
+			}
+			if (toggle) toggle.setAttribute("aria-expanded", "false");
+			else paintAppComposer();
+			(toggle || appState.ui.shadow.getElementById("app-bar-compose")).focus({ preventScroll: true });
 		};
 	}
 
@@ -49177,6 +52193,10 @@ ${readingListShareHTML()}
 		return clamped;
 	}
 
+	function appListVisible(phone, hidden) {
+		return phone || !hidden;
+	}
+
 	function applyAppSplit(app, split) {
 		if (!app || typeof split !== "number" || !Number.isFinite(split)) {
 			return null;
@@ -49200,10 +52220,6 @@ ${readingListShareHTML()}
 		return window.matchMedia("(max-width: 700px)").matches;
 	}
 
-	function appUsesFloatingControls() {
-		return appIsPhone();
-	}
-
 	function revealAppDiscussion() {
 		if (!appState) {
 			return;
@@ -49221,32 +52237,7 @@ ${readingListShareHTML()}
 	}
 
 	function appViewMenuToggle(shadow) {
-		return shadow?.querySelector(appUsesFloatingControls() ? "#app-bar-view" : "#app-view-toggle");
-	}
-
-	function appLayout() {
-		return appIsPhone() ? "phone" : "wide";
-	}
-
-	function appListPlacement({ layout = "wide", hidden = false } = {}) {
-		if (layout === "phone") {
-			return { column: true, shown: true };
-		}
-
-		return { column: !hidden, shown: !hidden };
-	}
-
-	function paintAppListToggle() {
-		const shadow = appState?.ui.shadow;
-		const toggle = shadow?.querySelector("#app-toggle-list");
-
-		if (!toggle) {
-			return;
-		}
-
-		const { shown } = appListPlacement({ layout: appLayout(), hidden: appState.panesHidden.list && !appState.listPreview });
-
-		toggle.setAttribute("aria-pressed", shown ? "true" : "false");
+		return shadow?.querySelector(appIsPhone() ? "#app-bar-view" : "#app-view-toggle");
 	}
 
 	function setAppStage(stage) {
@@ -49280,7 +52271,7 @@ ${readingListShareHTML()}
 
 		if (appIsPhone()) {
 			restoreAppStageScroll(was, stage);
-			if (stage === "list" && appState.unreadViews.has(appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
+			if (stage === "list" && appUnreadOnly(appState, appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
 		}
 	}
 
@@ -49454,7 +52445,7 @@ ${readingListShareHTML()}
 			paintAppChrome();
 			window.scrollTo(0, appState.scrolls.list || 0);
 			finish();
-			if (appState.unreadViews.has(appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
+			if (appUnreadOnly(appState, appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
 		});
 	}
 
@@ -49483,48 +52474,60 @@ ${readingListShareHTML()}
 		return holder.querySelector(".vote-button:is(.vote-button-up, .vote-button-neutral)");
 	}
 
-	function appPhoneComposer(shadow) {
+	function appComposer(shadow) {
 		const panel = appState.topicArticle?.discussionPanel;
 		const bar = !appState.topicArticle ? shadow.getElementById("app-discussion-compose") :
 			panel?.selected ? panel.detail?.querySelector(".app-compose-bar") : panel?.compose?.holder;
 		return bar?.firstElementChild && !bar.hidden ? bar : null;
 	}
 
-	function paintAppPhoneComposer() {
+	function paintAppComposer() {
 		const state = appState;
 		if (!state) return;
 		const { shadow } = state.ui;
 		const app = shadow.getElementById("app");
-		const toggle = state.phoneComposeToggle;
-		const bar = appIsPhone() && app.dataset.stage === "discussion" ? appPhoneComposer(shadow) : null;
+		const toggle = state.discussionComposeToggle;
+		const phone = appIsPhone();
+		const bar = !phone || app.dataset.stage === "discussion" ? appComposer(shadow) : null;
 		const panel = shadow.getElementById(bar && state.topicArticle ? "app-topic-discussions" : "panel");
 		const actions = panel.querySelector(".app-discussion-actions");
 		if (toggle.parentElement !== actions) actions.append(toggle);
-		if (bar !== state.phoneComposeBar) {
-			state.phoneComposeObserver?.disconnect();
-			state.phoneComposeBar = bar;
+		if (bar !== state.discussionComposeBar) {
+			state.discussionComposeObserver?.disconnect();
+			state.discussionComposeBar = bar;
 			if (bar) {
-				state.phoneComposeObserver ||= new ResizeObserver(() => paintAppPhoneComposer());
-				state.phoneComposeObserver.observe(bar);
+				state.discussionComposeObserver ||= new ResizeObserver(() => paintAppComposer());
+				state.discussionComposeObserver.observe(bar);
 			}
 		}
 		toggle.hidden = !bar;
-		if (!bar) app.removeAttribute("data-compose-open");
-		toggle.setAttribute("aria-expanded", String(app.hasAttribute("data-compose-open")));
+		if (!bar || !phone) app.removeAttribute("data-compose-open");
+		const open = phone ? app.hasAttribute("data-compose-open") : bar?.parentElement.hasAttribute("data-open");
+		toggle.setAttribute("aria-expanded", String(Boolean(open)));
 		if (bar) toggle.setAttribute("aria-controls", bar.id);
 		else toggle.removeAttribute("aria-controls");
 		app.style.setProperty("--app-compose-height", `${bar?.offsetHeight || 0}px`);
 	}
 
-	function setAppPhoneComposer(open) {
+	function setAppComposer(open) {
 		const { shadow } = appState.ui;
 		const app = shadow.getElementById("app");
-		const bar = appPhoneComposer(shadow);
+		const bar = appComposer(shadow);
 		if (!bar) return;
+		if (!appIsPhone()) {
+			if (open) bar.parentElement.dispatchEvent(new Event("hnewhere-open-composer"));
+			else bar.parentElement.querySelector(".compose-minimize").click();
+			return;
+		}
 		app.toggleAttribute("data-compose-open", open);
 		if (open) bar.querySelector(".composer-text")?.focus({ preventScroll: true });
 		else closeComposeTargets(bar.firstElementChild);
-		paintAppPhoneComposer();
+		paintAppComposer();
+	}
+
+	function setAppBarExpanded(button, expanded) {
+		button.setAttribute("aria-expanded", String(expanded));
+		button.setAttribute("aria-label", expanded ? "Hide article actions" : "Show article actions");
 	}
 
 	function paintAppBarActions() {
@@ -49548,9 +52551,10 @@ ${readingListShareHTML()}
 		like.setAttribute("aria-label", vote?.title || "Like");
 		shadow.querySelector("#app-bar-view").hidden = shadow.querySelector("#app-view-toggle").hidden;
 
-		const bar = shadow.querySelector("#app-bar");
-
-		shadow.querySelector("#app").style.setProperty("--app-stack-room", appIsStacked() && !bar.hidden ? `${bar.offsetHeight + 24}px` : "0px");
+		const expand = shadow.getElementById("app-bar-expand");
+		if (expand.getAttribute("aria-expanded") === "true" && shadow.getElementById("app-bar").hidden) {
+			setAppBarExpanded(expand, false);
+		}
 	}
 
 	function appNextRow() {
@@ -49575,7 +52579,7 @@ ${readingListShareHTML()}
 		section.hidden = !next;
 
 		if (next) {
-			section.querySelector(".app-next-title").textContent = next.story.title || next.story.url;
+			section.querySelector(".app-next-title").textContent = timelineHeadline(next.story, next.also) || next.story.url;
 			section.querySelector(".app-next-meta").textContent = [
 				next.story.site || hostLabel(next.story.url),
 				next.story.descendants ? `${compactCount(next.story.descendants)} comments` : "",
@@ -49637,96 +52641,151 @@ ${readingListShareHTML()}
 			delete shadow.querySelector("#app").dataset.scrolling;
 		}
 
-		const home = shadow.querySelector(appIsStacked() ? "#app-article" : "#app");
-		const listToggle = shadow.querySelector("#app-toggle-list");
-		const listHome = shadow.querySelector("#app-article > .app-pane-head");
-		const middle = shadow.querySelector(".app-pane-middle");
 		const discussionToggle = shadow.querySelector("#app-toggle-discussion");
-		const chinActions = shadow.querySelector("#app-chin-actions");
-
-		if (appIsPhone()) {
-			if (discussionToggle.parentElement !== listHome) listHome.append(discussionToggle);
-			if (middle.parentElement !== listHome) listHome.insertBefore(middle, discussionToggle);
-		} else {
-			if (middle.parentElement !== chinActions) chinActions.prepend(middle);
-			if (discussionToggle.parentElement !== chinActions) chinActions.append(discussionToggle);
-		}
+		discussionToggle.setAttribute("aria-controls", discussion.getAttribute("aria-controls"));
 		document.querySelector(".chin")?.setAttribute("aria-hidden", String(!appIsPhone()));
-
-		if (listToggle.parentElement !== listHome) {
-			listHome.insertBefore(listToggle, listHome.firstChild);
-		}
-
-		if (bar.parentElement !== home) {
-			home.insertBefore(bar, home.id === "app" ? shadow.querySelector("#app-list") : null);
-		}
 
 		bar.hidden = !appIsPhone() || stage === "list";
 		shadow.querySelector("#app-bar-back").hidden = stage === "list";
 		shadow.querySelector("#app-search").hidden = stage !== "list";
-
-		if (stage !== "list") {
-			setAppSearchOpen(false);
-		}
 
 		discussion.setAttribute("aria-pressed", String(appIsPhone() ? stage === "discussion" : !appState.panesHidden.discussion));
 		for (const toggle of [discussion, discussionToggle]) {
 			toggle.querySelector(".rail-badge").textContent = total ? compactCount(total) : "";
 		}
 		paintAppBarActions();
-		paintAppPhoneComposer();
+		paintAppComposer();
 		paintAppPhoneCanvas();
 		paintAppNext();
 		const rail = shadow.querySelector("#app-rail");
 
-		shadow.querySelector("#app").style.setProperty("--app-rail-height", `${rail.offsetHeight}px`);
-		shadow.querySelector("#app").style.setProperty("--app-rail-width", `${rail.offsetWidth}px`);
+		if (!appIsPhone() || !rail.closest("[data-sidebar-expanded]")) {
+			shadow.querySelector("#app").style.setProperty("--app-rail-height", `${rail.offsetHeight}px`);
+			shadow.querySelector("#app").style.setProperty("--app-rail-width", `${rail.offsetWidth}px`);
+		}
 		scheduleFrontPageRefresh();
 	}
 
-	function setAppSearchOpen(open) {
-		const shadow = appState?.ui.shadow;
-		const page = shadow?.querySelector("#app-search-page");
-		const button = shadow?.querySelector("#app-search");
-		const input = shadow?.querySelector("#app-search-input");
-
-		if (!page || !button || !input) {
-			return;
+	function wireAppSearch(shadow) {
+		const dialog = shadow.getElementById("app-search-page");
+		const input = shadow.getElementById("app-search-input");
+		const close = shadow.getElementById("app-search-close");
+		const dismiss = () => setAppSearchOpen(false);
+		for (const id of ["app-search", "app-rail-search"]) {
+			const button = shadow.getElementById(id);
+			button.onclick = () => openAppSearch(button);
 		}
-
-		const show = Boolean(open);
-		const wasOpen = !page.hidden;
-		const home = shadow.querySelector(appIsPhone() ? "#app" : "#app-list");
-
-		if (show && page.parentElement !== home) {
-			home.append(page);
-		}
-
-		if (show && !appIsPhone()) {
-			appState.previewList?.();
-		}
-
-		page.hidden = !show;
-		button.setAttribute("aria-expanded", String(show));
-		shadow.querySelector("#app").toggleAttribute("data-searching", show);
-		paintAppRail();
-		scheduleFrontPageRefresh();
-
-		if (show) {
+		dialog.addEventListener("cancel", event => {
+			event.preventDefault();
+			dismiss();
+		});
+		const outside = event => {
+			const bounds = dialog.getBoundingClientRect();
+			return event.target === dialog && (event.clientX < bounds.left || event.clientX > bounds.right ||
+				event.clientY < bounds.top || event.clientY > bounds.bottom);
+		};
+		let pressedOutside = false;
+		dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+		dialog.addEventListener("click", event => {
+			if (pressedOutside && outside(event)) dismiss();
+		});
+		let hold;
+		close.onpointerdown = event => {
+			if (event.button === 0 && input.value) hold = setTimeout(dismiss, 550);
+		};
+		close.onpointerup = close.onpointerleave = close.onpointercancel = () => clearTimeout(hold);
+		close.onclick = () => {
+			if (!input.value) return dismiss();
 			input.value = "";
 			renderAppSearch("");
-			input.focus({ preventScroll: true });
-			return;
-		}
-
-		if (wasOpen) {
-			appState.recentSearches = normalizeRecentSearches([input.value, ...(appState.recentSearches || [])]);
-			rememberSearchQuery(input.value).catch(console.error);
-		}
-		input.blur();
+			input.focus({ preventScroll:true });
+		};
+		input.addEventListener("input", () => renderAppSearch(input.value));
+		wireSearchKeys(dialog, input, dismiss);
 	}
 
-	function openAppSearch() {
+	function selectSearchItem(results, item) {
+		const input = results.parentElement.querySelector(".app-search-input");
+		if (item?.hasAttribute("aria-current")) return;
+		results.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+		if (!item) return input.removeAttribute("aria-activedescendant");
+		item.setAttribute("aria-current", "true");
+		input.setAttribute("aria-activedescendant", item.id);
+	}
+
+	function wireSearchKeys(container, input, dismiss) {
+		const results = container.querySelector(".app-search-results");
+		input.setAttribute("aria-controls", results.id);
+		for (const action of ["pointermove", "focusin"]) {
+			results.addEventListener(action, event => {
+				const item = event.target.closest(".app-search-item");
+				if (item && event.pointerType !== "touch") selectSearchItem(results, item);
+			});
+		}
+		container.addEventListener("keydown", event => {
+			if (event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopPropagation();
+				dismiss();
+				return;
+			}
+			if (event.target !== input) return;
+			const direction = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+			if (!direction && event.key !== "Enter") return;
+			event.preventDefault();
+			event.stopPropagation();
+			const items = [...results.querySelectorAll(".app-search-item")];
+			if (!items.length) return;
+			const index = items.findIndex(item => item.hasAttribute("aria-current"));
+			if (!direction) {
+				if (!event.repeat) (items[index] || items[0]).onclick(event);
+				return;
+			}
+			const item = items[Math.max(0, Math.min(items.length - 1, index + direction))];
+			selectSearchItem(results, item);
+			item.scrollIntoView({ block:"nearest" });
+		});
+	}
+
+	function setAppSearchOpen(show, opener) {
+		const shadow = appState?.ui.shadow;
+		const page = shadow?.getElementById("app-search-page");
+		if (!page || page.open === show) return;
+		const input = shadow.getElementById("app-search-input");
+		const viewport = window.visualViewport;
+		if (show) {
+			closeAppPopups();
+			hideAppTip();
+			appState.searchOpener = opener || shadow.activeElement;
+			delete shadow.getElementById("app-search-results")._searchQuery;
+			input.value = "";
+			page.hidden = false;
+			renderAppSearch("");
+			page.showModal();
+			input.focus({ preventScroll:true });
+			if (viewport) {
+				const fit = () => page.style.setProperty("--search-height", viewport.height + "px");
+				fit();
+				appState.searchEvents = new AbortController();
+				viewport.addEventListener("resize", fit, { signal:appState.searchEvents.signal });
+			}
+		} else {
+			appState.searchEvents?.abort();
+			page.close();
+			page.hidden = true;
+			appState.recentSearches = normalizeRecentSearches([input.value, ...(appState.recentSearches || [])]);
+			rememberSearchQuery(input.value).catch(console.error);
+			appState.searchOpener?.focus({ preventScroll:true });
+			appState.searchOpener = null;
+		}
+		shadow.getElementById("app-search").setAttribute("aria-expanded", String(show));
+		shadow.getElementById("app-rail-search").setAttribute("aria-expanded", String(show));
+		shadow.getElementById("app").toggleAttribute("data-searching", show);
+		scheduleFrontPageRefresh();
+	}
+
+	function openAppSearch(opener) {
 		const shadow = appState?.ui.shadow;
 		const page = shadow?.querySelector("#app-search-page");
 		const input = shadow?.querySelector("#app-search-input");
@@ -49751,7 +52810,7 @@ ${readingListShareHTML()}
 			state.recentSearches = recent;
 			renderAppSearch(input.value);
 		}).catch(console.error);
-		setAppSearchOpen(true);
+		setAppSearchOpen(true, opener);
 	}
 
 	function appIsApple() {
@@ -49891,7 +52950,6 @@ ${readingListShareHTML()}
 		}
 
 		shadow.querySelector("#app-rail-search").dataset.tip = appShortcutName("search");
-		shadow.querySelector("#app-toggle-list").title = appShortcutName("front-pages");
 		shadow.querySelector("#app-toggle-discussion").title = appShortcutName("discussion");
 		shadow.querySelector("#app-bar-discussion").title = appShortcutName("discussion");
 	}
@@ -50387,6 +53445,32 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const panel = shadow.querySelector("#settings-panel");
 
 		const seen = new Set();
+		const hints = {
+			account: "Sync settings, Collection, and reading queue",
+			general: "Reading, comments and annotations",
+			appearance: "Change the theme, color and Sidebar toggle",
+			notifications: "Manage alerts for watched items",
+			content: "Sources and filters",
+			collection: "Import and export saved articles and notes",
+			sidebar: "Choose where the Sidebar appears",
+			shortcuts: "View keyboard shortcuts",
+			disclosures: "Privacy",
+		};
+		const keywords = {
+			account: "devices sign in",
+			content: "feeds interests language reddit hacker news bluesky lobsters mastodon lemmy",
+			disclosures: "policy personal data",
+		};
+		for (const tab of shadow.querySelectorAll(".app-settings-tab[data-settings-section]")) {
+			const section = tab.dataset.settingsSection;
+			const title = tab.getAttribute("aria-label") || tab.querySelector("span")?.textContent.trim();
+			const note = hints[section];
+			if (!title || !note || tab.hidden) continue;
+			seen.add(title);
+			entries.push({ group: "Settings", title, note, icon: tab.querySelector(":scope > svg")?.outerHTML,
+				keys: `${title} ${note} settings ${keywords[section] || ""}`,
+				run: event => openSettings(section, section === "disclosures" ? "#settings-privacy" : "", event) });
+		}
 
 		for (const field of panel?.querySelectorAll(".settings-field, .appearance-row, .settings-group label") || []) {
 			const label = (field.matches("label") ? field.textContent : field.querySelector(".settings-field-label, .appearance-row-label, label")?.textContent || "").trim().split("\n")[0].trim();
@@ -50395,12 +53479,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 			if (label && label.length < 80 && !seen.has(label) && !field.closest("#app-view-menu, #collection-import-settings") && section !== "shortcuts") {
 				seen.add(label);
-				entries.push({ group: "Settings", title: label, note: { general: "General", appearance: "Appearance", sidebar: "Sidebar", sources: "Sources", collection: "Collection" }[section], keys: `${label} settings`, run: () => openSettings(section) });
+				entries.push({ group: "Settings", title: label, note: { general: "General", appearance: "Appearance", sidebar: "Sidebar", sources: "Sources", content: "Content", notifications: "Notifications", collection: "Collection" }[section], keys: `${label} settings`, run: () => openSettings(section) });
 			}
 		}
 
-		entries.push({ group: "Settings", title: "Sources", note: "Where comments come from", keys: "sources reddit hacker news bluesky lobsters mastodon lemmy settings", run: () => openSettings("sources") });
-		entries.push({ group: "Settings", title: "Account", note: "Sync settings, Collection, and reading queue", keys: "account sync devices sign in", run: () => openSettings("account") });
+		if (!seen.has("Article language")) entries.push({ group: "Settings", title: "Article language", note: "Content", keys: "language filter articles front pages", run: () => openSettings("content", "#settings-article-language") });
 		if (shadow.getElementById("collection-import-settings")) {
 			entries.push({ group: "Settings", title: "Import bookmarks", note: "Collection", keys: "import bookmarks html collection settings", run: () => {
 				openSettings("collection", "#collection-import-settings");
@@ -50408,9 +53491,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			} });
 		}
 		entries.push({ group: "Settings", title: "Disabled sites", note: "Sidebar", keys: "disabled sites blocked hidden manage settings sidebar", run: () => openSettings("sidebar", "#settings-blocked-section") });
-		entries.push({ group: "Settings", title: "Hidden links", note: "Filters", keys: "hidden links blocked disabled manage settings filters", run: () => openSettings("filters", "#settings-hidden-section") });
-		entries.push({ group: "Settings", title: "Hidden topics", note: "Filters", keys: "filters hide mute topics front pages settings", run: () => openSettings("filters") });
-		entries.push({ group: "Settings", title: "Privacy", note: "General", keys: "privacy policy personal data settings", run: () => openSettings("general", "#settings-privacy") });
+		entries.push({ group: "Settings", title: "Hidden links", note: "Content", keys: "hidden links blocked disabled manage settings filters", run: () => openSettings("filters", "#settings-hidden-section") });
+		entries.push({ group: "Settings", title: "Hidden topics", note: "Content", keys: "filters hide mute topics front pages settings", run: () => openSettings("filters") });
 
 		return entries;
 	}
@@ -50419,33 +53501,34 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const state = appState;
 		const shadow = state.ui.shadow;
 		const entries = [];
-
+		const hints = { all: "Browse stories from your sources", queue: "Continue reading queued articles", collection: "Find saved articles and notes" };
 		for (const view of APP_VIEWS) {
-			entries.push({ group: "Go to", title: view.label, note: "", keys: view.id === "collection" ? `${view.label} saved` : view.label, run: () => chooseAppView(view.id, true) });
+			entries.push({ group: "Go to", title: view.label, note: hints[view.id], icon: view.icon, typed: view.id === "queue" && !state.railFilled?.queue, keys: view.id === "collection" ? `${view.label} saved` : view.label, run: () => chooseAppView(view.id, true) });
 		}
 
-		entries.push({ group: "Go to", title: "Settings", note: "", keys: "settings preferences", run: () => openAppSettingsSection("general") });
+		entries.push({ group: "Go to", title: "Settings", note: "Manage sources, appearance and preferences", icon: APP_SETTINGS_ICON, keys: "settings preferences", run: () => openAppSettingsSection("general") });
 
 		const filters = appRailFilters();
 
 		for (const [kind, list] of [["Topic", filters.topics], ["Source", filters.sources]]) {
 			for (const filter of list) {
-				entries.push({ group: "Go to", title: filter.label, note: kind, keys: [filter.label, kind, `${kind}s`, filter.id].filter(Boolean).join(" "), typed: true, run: () => chooseAppView(filter.view, true) });
+				entries.push({ group: "Go to", title: filter.label, note: kind, icon: filter.mark, keys: [filter.label, kind, `${kind}s`, filter.id].filter(Boolean).join(" "), typed: true, run: () => chooseAppView(filter.view, true) });
 			}
 		}
 
 		entries.push(...(state.topicSearch?.entries || []));
 
-		for (const entry of state.rowsByURL.values()) {
+		for (const entry of state.searchRows || state.frontPageRows) {
 			const story = entry.story;
 
 			if (story?.title) {
-				entries.push({ group: "Articles", title: story.title, note: story.site || "", url: story.url, keys: `${story.title} ${story.site || ""}`, run: () => openAppStory(story, { row: entry }).catch(console.error) });
+				const title = timelineHeadline(story, entry.also);
+				entries.push({ group: "Articles", title, story, related: entry.also, note: story.site || "", url: story.url, keys: `${title} ${story.site || ""} ${story.publisher || ""} ${story.url || ""}`, run: () => openAppStory(story, { row: entry }).catch(console.error) });
 			}
 		}
 
 		for (const item of state.listIndex) {
-			entries.push({ group: item.group, key: item.key, url: item.url, title: item.title, note: item.note, keys: item.keys || `${item.title} ${item.note}`, run: () => openAppURL(item.url) });
+			entries.push({ group: item.group, key: item.key, url: item.url, story: item.story, title: item.title, note: item.note, keys: item.keys || `${item.title} ${item.note}`, run: () => openAppURL(item.url) });
 		}
 
 		entries.push(...settingsSearchEntries(shadow, openAppSettingsSection));
@@ -50481,8 +53564,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const index = await loadSharedTopicIndex();
 		const stories = frontPageRowStories(snapshot.rows);
 		const feedCoverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
-		const feedGroups = await readerFrontPageTopicGroups(candidates, feedCoverage, { index, includeStories: true });
-		const visibleFeed = filterReaderTopicRows(candidates, settings.hiddenTopics, feedGroups, feedCoverage);
+		const { rows: visibleFeed, groups: feedGroups } = await readerFrontPageTopics(candidates, feedCoverage, settings, true, false, index);
 		const scopes = [["all", "Front\u00a0Pages", visibleFeed, feedGroups]];
 
 		if (documents.length) {
@@ -50543,18 +53625,40 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const state = appState;
 		const input = shadow?.querySelector("#app-search-input");
 		const search = state?.topicSearch;
-		if (input && search && !search.requested && query.trim()) loadAppSearchTopics(state, search, input);
+		if (!input) return;
+		const close = shadow.getElementById("app-search-close");
+		close.setAttribute("aria-label", query ? "Clear search" : "Close search");
+		if (search && !search.requested && query.trim()) loadAppSearchTopics(state, search, input);
 
-		renderSearchResults(shadow?.querySelector("#app-search-results"), appState ? appSearchEntries() : [], query, (entry) => {
+		renderSearchResults(shadow?.querySelector("#app-search-results"), appState ? appSearchEntries() : [], query, (entry, event) => {
 			if (entry.recentQuery && input) { input.value = entry.recentQuery; renderAppSearch(input.value); input.focus({ preventScroll: true }); return; }
 			setAppSearchOpen(false);
-			setTimeout(() => entry.run(), 0);
+			entry.run(event);
 		}, { recent: state?.recentSearches, loading: search?.loading, onClear: () => { if (state) state.recentSearches = []; renderAppSearch(input?.value || ""); input?.focus({ preventScroll: true }); clearRecentSearches().catch(console.error); } });
+	}
+
+	function appSearchIcon(entry, preview) {
+		if (entry.group === "Topics") return appTopicIcon(entry.title);
+		const icon = document.createElement("span");
+		if (preview) {
+			icon.innerHTML = appRowThumbHTML(entry.story, { image: preview.image, publication: preview.publisher, fallbackFavicon: false });
+			return icon.firstElementChild;
+		}
+		icon.className = "app-search-icon";
+		icon.setAttribute("aria-hidden", "true");
+		icon.innerHTML = entry.recentQuery
+			? APP_ICON('<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"/>')
+			: entry.icon || APP_SETTINGS_ICON;
+		return icon;
 	}
 
 	function renderSearchResults(results, entries, query, onSelect, { recent = [], onClear = null, loading = false } = {}) {
 		if (!results) return;
 
+		const palette = results.id === "app-search-results";
+		const sameQuery = results._searchQuery === query;
+		results._searchQuery = query;
+		const active = sameQuery && results.querySelector("[aria-current=true]")?.dataset.searchKey;
 		const previousItems = [...results.querySelectorAll(".app-search-item")];
 		const focused = results.getRootNode().activeElement;
 		const previous = results.contains(focused) ? focused?.closest(".app-search-item") : null;
@@ -50575,7 +53679,20 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			return words.every((word) => keys.includes(word));
 		};
 		const found = entries.filter((entry) => (needle ? hit(entry) : entry.group === "Go to" && !entry.typed));
+		if (needle && !found.length && lead.length >= 3) {
+			for (const entry of entries) {
+				const title = readerKey(entry.title);
+				let at = 0;
+				for (const letter of words.join("")) {
+					at = title.indexOf(letter, at);
+					if (at < 0) break;
+					at++;
+				}
+				if (at > 0) found.push(entry);
+			}
+		}
 		const tier = (entry) => {
+			if (needle && entry.title.toLowerCase() === needle) return 0;
 			if (!lead || !navigates(entry)) {
 				return 3;
 			}
@@ -50591,10 +53708,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const ranked = found.map((entry) => [tier(entry), entry]);
 		const matches = [0, 1, 2, 3].flatMap((rank) => ranked.filter(([at]) => at === rank).map(([, entry]) => entry));
 		const groups = new Map();
+		let serial = 0;
 		const history = needle ? [] : normalizeRecentSearches(recent);
 		if (history.length) groups.set("Recent searches", history.map((item) => ({ title: item, note: "", recentQuery: item })));
 
-		for (const entry of matches) {
+		for (const entry of palette && !needle ? matches.slice(0, 3) : matches) {
 			if (!groups.has(entry.group)) {
 				groups.set(entry.group, []);
 			}
@@ -50629,18 +53747,21 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					const item = document.createElement("button");
 
 					item.type = "button";
+					item.id = results.id + "-" + ++serial;
 					item.className = "app-search-item";
 					item.dataset.searchKey = JSON.stringify([name, entry.key || entry.url || entry.title, entry.title, entry.note]);
 					item.innerHTML = `<span class="app-search-item-title"></span><span class="app-search-item-note"></span>`;
+					const preview = entry.story?.url ? timelineLinkPreview(entry.story, entry.related || []) : null;
+					const note = entry.group === "Articles" ? preview?.publisher || entry.note : entry.note;
 					item.querySelector(".app-search-item-title").textContent = entry.title;
-					item.querySelector(".app-search-item-note").textContent = entry.note;
-					if (name === "Topics") {
-						item.classList.add("app-search-topic-item");
-						item.prepend(appTopicIcon(entry.title));
+					item.querySelector(".app-search-item-note").textContent = note;
+					if (palette) {
+						item.prepend(appSearchIcon(entry, preview));
+						item.setAttribute("aria-label", [entry.title, note].filter(Boolean).join(" "));
 					}
-					item.onclick = (event) => {
+					item.onclick = event => {
 						event.stopPropagation();
-						onSelect(entry);
+						onSelect(entry, event);
 					};
 					group.append(item);
 				}
@@ -50657,8 +53778,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			results.append(empty);
 		}
 
+		if (palette) fillAppRowThumbs(results);
+		const items = [...results.querySelectorAll(".app-search-item")];
+		const current = active && items.find(item => item.dataset.searchKey === active);
+		selectSearchItem(results, current || items[0]);
+		results.scrollTop = sameQuery ? heldScroll : 0;
 		if (previous) {
-			const items = [...results.querySelectorAll(".app-search-item")];
 			const replacement = items.find((item) => item.dataset.searchKey === previous.dataset.searchKey) || items[Math.min(previousItems.indexOf(previous), items.length - 1)] || results.parentElement.querySelector(".app-search-input");
 
 			replacement?.focus({ preventScroll: true });
@@ -50671,6 +53796,20 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	let appSettingsCaret = null;
 
 	const APP_TOPICS_MODE_KEY = "HNewhere:app_browse_topics";
+	const APP_UNREAD_FILTERS_KEY = "HNewhere:app_unread_filters";
+
+	function appUnreadOnly(state, view) {
+		const preference = state.unreadFilters[view];
+		return typeof preference === "boolean" ? preference : appViewIsFrontPage(view);
+	}
+
+	function setAppUnreadOnly(state, view, unread) {
+		state.unreadFilters[view] = unread;
+		withSharedStorageLock("app-unread-filters", async (lease) => {
+			const current = await load(APP_UNREAD_FILTERS_KEY, {});
+			await lease.commit(() => save(APP_UNREAD_FILTERS_KEY, { ...current, [view]: state.unreadFilters[view] }));
+		}).catch(console.error);
+	}
 	const APP_TOPIC_VISITS_KEY = "HNewhere:topic_visits";
 	const SHARED_TOPIC_INDEX_KEY = "HNewhere:shared_topic_index";
 	const SHARED_TOPIC_INDEX_URL = "https://topics.backchnnl.app/api/topics";
@@ -50806,7 +53945,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	];
 	const unavailableAppTopicPhotos = new Set();
 	const appTopicSourcePreviews = new Map();
-	let appTopicSourcePhotoQueue = Promise.resolve();
+	const pendingTimelinePreviews = new Map();
 	let wikiTopicPhotos;
 	let wikiTopicPhotoQueue = Promise.resolve();
 	let wikiTopicPhotoRetryAt = 0;
@@ -50892,12 +54031,22 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 		const pages = new Map();
 		const posts = new Map();
+		const languages = new Map();
+		const dates = new Map();
+		const publishers = new Map();
 		const topicPages = new Map();
 		const reviewedPages = new Set();
 		for (const page of data.pages) {
 			if (typeof page?.key !== "string" || !page.key || page.key.length > 2048 || !Array.isArray(page.topicIds)) continue;
 			const ids = [...new Set(page.topicIds.filter((id) => topics.has(id)))];
 			if (page.reviewed === true) reviewedPages.add(page.key);
+			const language = baseArticleLanguage(page.language);
+			if (language) languages.set(page.key, language);
+			if (typeof page.publisher === "string" && page.publisher.length <= 150) publishers.set(page.key, page.publisher);
+			const timestamp = page.publishedAt ?? page.sharedAt;
+			if (Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= Date.now() / 1000) {
+				dates.set(page.key, { time: timestamp, published: page.publishedAt != null });
+			}
 			if (ids.length || reviewedPages.has(page.key)) pages.set(page.key, ids);
 			for (const id of ids) {
 				if (!topicPages.has(id)) topicPages.set(id, new Set());
@@ -50910,7 +54059,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 		}
 		const redirects = new Map(Object.entries(data.redirects || {}).filter(([from, to]) => isSharedTopicId(from) && topics.has(to)));
-		return { topics, pages, posts, topicPages, reviewedPages, imagesBySubject, redirects, generatedAt: Date.parse(data.generatedAt) };
+		return { topics, pages, posts, topicPages, reviewedPages, imagesBySubject, redirects, languages, dates, publishers, generatedAt: Date.parse(data.generatedAt) };
 	}
 
 	function withTopicIndexStore(mode, operate, database = TOPIC_INDEX_DB, storeName = TOPIC_INDEX_STORE) {
@@ -51319,6 +54468,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			links.set(address.href, {
 				url: address.href, title: link.title.trim().slice(0, 512), domain: hostLabel(address.href), postedAt: date(link.postedAt),
+				...(baseArticleLanguage(link.language) && { articleLanguage: baseArticleLanguage(link.language) }),
 				posts: [...posts.values()],
 			});
 		}
@@ -51428,7 +54578,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 	}
 
-	function appTopicExtraCoverage(group, hidden, settings, extra, publishedSources = []) {
+	function appTopicExtraCoverage(group, hidden, settings, extra, publishedSources = [], selected, looks) {
 		const index = sharedTopicCache?.index;
 		const muted = new Set(settings.hiddenTopics.map(topicFilterKey));
 		const excluded = appTopicVisibleOrAssignedKeys(group);
@@ -51443,10 +54593,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const matchesMuted = muted.size ? readerHiddenTopicMatcher(settings.hiddenTopics, muted) : null;
 		const canShow = (entry) => {
 			const key = appTopicLinkKey(entry.story.url);
-			return key && !excluded.has(key) && !isStoryHidden(entry.story, hidden) && !matchesMuted?.(entry);
+			return key && !excluded.has(key) && !isStoryHidden(entry.story, hidden) && !matchesMuted?.(entry) && articleInLanguage(entry, selected, index, looks);
 		};
 		const local = group.extraRows.map((row) => row.story ? row : { story: row.discussions ? documentStory(row) : row, also: row.discussions || [] });
-		const ids = appTopicExtraIndexIds(group, index, excluded, matchesMuted);
+		const ids = appTopicExtraIndexIds(group, index, excluded, (entry) => matchesMuted?.(entry) || !articleInLanguage(entry, selected, index, looks));
 		const entries = new Map();
 		const available = ids.length > 0 || local.some(canShow);
 		if (extra) {
@@ -51457,7 +54607,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 					community: post.community.replace(/^!/, "").split("@")[0],
 				}));
 				return { story: { id: normalizeURL(link.url), ...first, url: link.url, title: link.title,
-					site: link.domain, time: (link.postedAt || 0) / 1000 }, also };
+					site: link.domain, articleLanguage: link.articleLanguage, time: (link.postedAt || 0) / 1000 }, also };
 			});
 			for (const entry of [...local, ...published]) {
 				if (!canShow(entry)) continue;
@@ -51473,10 +54623,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const group = state.activeListTopic;
 		if (!group) return;
 		const [hidden, settings, queue, looks] = await Promise.all([
-			loadHiddenStoryKeys(), loadSettings(), loadQueue(), state.topicExtra ? loadLooks() : null,
+			loadHiddenStoryKeys(), loadSettings(), loadQueue(), loadLooks(),
 		]);
 		if (!isCurrent() || state.activeListTopic !== group) return;
-		const coverage = appTopicExtraCoverage(group, hidden, settings, state.topicExtra);
+		const coverage = appTopicExtraCoverage(group, hidden, settings, state.topicExtra, [], appViewIsFrontPage(state.view) && preferredArticleLanguage(settings.articleLanguage), looks);
 		const entries = state.topicExtraRows = coverage.entries;
 		if (entries.size) {
 			const queuedKeys = new Set(queue.map(queueKey));
@@ -51489,7 +54639,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const extraCoverage = readerArticleCoverage(frontPageRowStories([...entries.values()]), settings, hidden);
 			const counts = appTopicDiscussionTotals([...state.activeTopicThreads.values(),
 				...[...entries.values()].map((row) => appTopicRowThreads(row, extraCoverage, sharedTopicCache?.index))]);
-			paintAppTopicCounts(state.ui.shadow.getElementById("app-list-topic-count"), { rows: [...group.rows, ...entries.values()], counts });
+			paintAppTopicComments(state.ui.shadow.getElementById("app-list-topic-count"), counts.comments);
 			refreshSaveControls().catch(console.error);
 		}
 		const control = appTopicExtraControl(coverage, state.topicExtra);
@@ -52038,12 +55188,76 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return visible.length === rows.length ? rows : visible;
 	}
 
-	async function readerFrontPageTopics(rows, coverage, hiddenTopics, grouped = false) {
-		if (!grouped && !hiddenTopics.length) return { rows, groups: null };
-		const cachedOnly = !grouped && hiddenTopics.every((label) =>
+	const frontPageLanguageData = new WeakMap();
+
+	function emptyFrontPageFilterMessage(settings) {
+		return settings.hiddenTopics.length ? "No links match your topic filters." : "No links match your article language.";
+	}
+
+	function articleLanguageData(settings) {
+		if (!frontPageLanguageData.has(settings)) {
+			const savedIndex = sharedTopicCache?.index ? null : storedSharedTopicIndex();
+			frontPageLanguageData.set(settings, Promise.all([loadLooks(), savedIndex]).then(([looks, saved]) =>
+				({ looks, index: sharedTopicCache?.index || saved?.index })));
+		}
+		return frontPageLanguageData.get(settings);
+	}
+
+	function articleInLanguage(row, selected, index, looks) {
+		if (!selected) return true;
+		const story = row.story || row;
+		const page = sharedTopicURLKey(story.url);
+		const observed = row.look?.articleLanguage || lookFor(looks, normalizeURL(story.url))?.articleLanguage ||
+			(appTopicSourcePreviews.size && appTopicSourcePreviews.get(appTopicSourceURL(story.url))?.articleLanguage);
+		const documentCode = baseArticleLanguage(observed);
+		if (documentCode) return documentCode === selected;
+		let rank = 0, code = "";
+		const consider = (value, strength) => {
+			if (!value || strength < rank) return;
+			code = strength > rank || value === code ? value : "";
+			rank = strength;
+		};
+		consider(index?.languages?.get(page), 3);
+		const stories = [story, ...(row.also || [])];
+		for (const entry of stories) consider(baseArticleLanguage(entry.articleLanguage), 3);
+		if (!rank) {
+			for (const entry of stories) {
+				const title = entry.title === entry.url || entry.title === hostLabel(entry.url) ? "" : entry.title;
+				const publisherText = ["mastodon", "bsky", "web"].includes(entry.source) || typeof entry.excerpt === "string";
+				consider(baseArticleLanguage(entry.languageHint) || inferArticleLanguage(title, publisherText && (entry.excerpt || entry.description)),
+					entry.languageHint || publisherText ? 2 : 1);
+			}
+			for (const id of index?.pages.get(page) || []) {
+				const topic = index.topics.get(id);
+				if (topic?.kind === "story" && !topic.curated && index.topicPages.get(id)?.size === 1) consider(inferArticleLanguage(topic.label), 1);
+			}
+		}
+		return !code || code === selected;
+	}
+
+	async function frontPageLanguageChanged(rows, settings, previousIndex) {
+		const index = sharedTopicCache?.index;
+		const selected = preferredArticleLanguage(settings.articleLanguage);
+		if (!selected || !index || index === previousIndex) return false;
+		const { looks } = await articleLanguageData(settings);
+		return rows.some(row => articleInLanguage(row, selected, index, looks) !== articleInLanguage(row, selected, previousIndex, looks));
+	}
+
+	async function readerFrontPageTopics(rows, coverage, settings, grouped = false, cachedOnly = false, index) {
+		const { hiddenTopics } = settings;
+		const needGroups = grouped || hiddenTopics.length > 0;
+		cachedOnly ||= !grouped && hiddenTopics.every((label) =>
 			TOPICS.some((topic) => topicFilterKey(topic.label) === topicFilterKey(label)));
-		const groups = await readerFrontPageTopicGroups(rows, coverage, { cachedOnly, includeStories: grouped });
-		return { rows: filterReaderTopicRows(rows, hiddenTopics, groups, coverage), groups };
+		const selected = preferredArticleLanguage(settings.articleLanguage);
+		if (rows.length && selected) {
+			const data = await articleLanguageData(settings);
+			index ??= needGroups && !cachedOnly ? await loadSharedTopicIndex() : sharedTopicCache?.index || data.index || null;
+			const visible = rows.filter((row) => articleInLanguage(row, selected, index, data.looks));
+			if (visible.length !== rows.length) rows = visible;
+		}
+		if (!needGroups) return { rows, groups: null, languageIndex: index };
+		const groups = await readerFrontPageTopicGroups(rows, coverage, { cachedOnly, includeStories: grouped, index });
+		return { rows: filterReaderTopicRows(rows, hiddenTopics, groups, coverage), groups, languageIndex: index };
 	}
 
 	async function appSavedTopicProjection(rows, urlFor, localGroups, coverage, available = rows) {
@@ -52113,50 +55327,54 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		};
 	}
 
-	function rankFrontPageTopics(topics = []) {
-		if (topics.length < 2) return topics;
+	function timelineTopicCoverage(group) {
+		const publishers = new Map();
+		for (const row of group.rows) {
+			const page = sharedTopicURLKey(appTopicRowURL(row)).replace(/^(?:(?:www|amp|mobile|m)\.)+/, "");
+			const publisher = page.split(/[/?]/, 1)[0];
+			if (!publishers.has(publisher)) publishers.set(publisher, new Set());
+			publishers.get(publisher).add(page);
+		}
+		let articles = 0;
+		for (const pages of publishers.values()) articles += 1 + 0.25 * Math.log2(pages.size);
+		return Math.max(1, articles);
+	}
+
+	function timelineLinkComments(row) {
+		const threads = new Map();
+		for (const story of [row.story || row, ...(row.also || [])]) {
+			if (!storyHasCommentCount(story)) continue;
+			const id = story.id == null ? story : sourceKey(story.source, story.id);
+			const count = Number(story.descendants ?? story.commentCount);
+			if (Number.isFinite(count)) threads.set(id, Math.max(threads.get(id) || 0, count));
+		}
+		return [...threads.values()].reduce((sum, count) => sum + count, 0);
+	}
+
+	function sortedTimeline(rows, order, topics = false) {
+		if (!order || rows.length < 2) return rows;
+		const index = sharedTopicCache?.index;
 		const now = Date.now() / 1000;
-		const articleHalfLife = 3 * 86400;
-		const freshness = (time, halfLife = READER_COVERAGE_WINDOW) => time > 0 ? 2 ** (-(now - time) / halfLife) : 0;
-		return topics.map((group) => {
-			let latest = 0;
-			const reports = new Map();
-			const discussions = new Map();
-			for (const row of [...group.rows, ...(group.extraRows || [])]) {
-				const url = appTopicRowURL(row);
-				const publisher = hostLabel(url).replace(/^(?:(?:amp|m|mobile|www)\.)+/, "");
-				const article = topicArticleLinkKey(url).replace(/^[^/?]+/, "");
-				let articleTime = 0;
-				for (const story of [row.story, ...(row.also || [])]) {
-					const time = Math.min(now, Number(story.time));
-					if (!(time > 0)) continue;
-					latest = Math.max(latest, time);
-					articleTime = Math.max(articleTime, time);
-					if (!story.source || !story.id || !storyHasCommentCount(story) ||
-						(story.kind && story.kind !== "discussion") || !((story.descendants ?? story.commentCount) > 0)) continue;
-					const id = sourceKey(story.source, story.id);
-					if (time > (discussions.get(id)?.time || 0)) discussions.set(id, { publisher, time, comments: Number(story.descendants ?? story.commentCount) || 0 });
+		const key = (row) => {
+			const story = row.story || row;
+			if (order === "title") return topics ? topicTitle(row.label) : story.title || "";
+			const comments = () => topics ? row.counts?.comments || 0 : timelineLinkComments(row);
+			if (order === "comments") return -comments();
+			let time = topics ? timelineTopicTime(row, index) : story.time;
+			if (order === "popular") {
+				if (!topics && story.url) {
+					const date = index?.dates?.get(sharedTopicURLKey(story.url));
+					if (date?.published) time = date.time;
 				}
-				if (publisher && articleTime) {
-					if (!reports.has(publisher)) reports.set(publisher, new Map());
-					const articles = reports.get(publisher);
-					articles.set(article, Math.max(articles.get(article) || 0, articleTime));
-				}
+				const articles = topics ? timelineTopicCoverage(row) : 1;
+				const age = time > 0 ? Math.max(0, (now - time) / 86400) : 2;
+				const discussion = 1 + Math.log2(1 + Math.max(0, comments()));
+				return -(1 + Math.log2(articles)) * discussion / (1 + age) ** 1.5;
 			}
-			const byPublisher = new Map();
-			for (const discussion of discussions.values()) {
-				if (!byPublisher.has(discussion.publisher)) byPublisher.set(discussion.publisher, []);
-				byPublisher.get(discussion.publisher).push(discussion);
-			}
-			const engagement = [...byPublisher.values()].flatMap((list) => list.sort((a, b) => b.comments - a.comments || b.time - a.time).slice(0, 2))
-				.reduce((total, { time, comments }) => total + freshness(time) * Math.log2(1 + comments), 0);
-			const breadth = [...reports.values()].reduce((total, articles) => {
-				const [first, second] = [...articles.values()].sort((a, b) => b - a);
-				return total + freshness(first, articleHalfLife) + 0.5 * freshness(second, articleHalfLife);
-			}, 0);
-			const quiet = discussions.size ? 1 : 0.25;
-			return { group, latest, score: freshness(latest, 86400) * (1 + engagement) * (1 + breadth / 2) * quiet };
-		}).sort((a, b) => b.score - a.score || b.latest - a.latest).map(({ group }) => group);
+			return time > 0 ? (order === "newest" ? -time : time) : Infinity;
+		};
+		return rows.map((row) => ({ row, value: key(row) })).sort((a, b) =>
+			order === "title" ? a.value.localeCompare(b.value, undefined, { numeric: true }) : a.value - b.value).map(({ row }) => row);
 	}
 
 	function appTopicProjection(rows, topicGroups, topicId, coverage, index = sharedTopicCache?.index, discoveries, availableRows = rows, readingId) {
@@ -52212,28 +55430,21 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { rows: active?.rows ?? (topics.length ? [] : rows), groups, topics, active, threads };
 	}
 
-	function paintAppTopicCounts(target, group) {
-		const { comments = 0, discussions = 0 } = group.counts || {};
-		const stat = (n, unit, icon) => {
-			const item = document.createElement("span");
-			item.className = "app-topic-stat";
-			item.innerHTML = icon;
-			const count = document.createElement("span");
-			count.textContent = n.toLocaleString();
-			const words = document.createElement("span");
-			words.className = "app-topic-stat-unit";
-			words.textContent = " " + (n === 1 ? unit : unit + "s");
-			item.append(count, words);
-			return item;
-		};
-		const separator = document.createElement("span");
-		separator.className = "app-topic-stat-sep";
-		separator.setAttribute("aria-hidden", "true");
-		separator.textContent = " · ";
-		const links = document.createElement("span");
-		links.className = "app-topic-stat-unit";
-		links.textContent = " in " + group.rows.length.toLocaleString() + (group.rows.length === 1 ? " link" : " links");
-		target.replaceChildren(stat(comments, "comment", APP_ICON(APP_CONTROL_PATHS.discussion)), separator, stat(discussions, "discussion", APP_DISCUSSIONS_ICON), links);
+	function paintAppTopicComments(target, comments = 0) {
+		const item = document.createElement("span");
+		item.className = "app-topic-stat";
+		item.innerHTML = APP_ICON(APP_CONTROL_PATHS.discussion);
+		const count = document.createElement("span");
+		count.textContent = timelineCount.format(comments);
+		if (comments >= 1000) {
+			count.title = comments.toLocaleString();
+			count.setAttribute("aria-hidden", "true");
+		}
+		const words = document.createElement("span");
+		words.className = "app-topic-stat-unit";
+		words.textContent = (comments >= 1000 ? count.title : "") + (comments === 1 ? " comment" : " comments");
+		item.append(count, words);
+		target.replaceChildren(item);
 	}
 
 	function appTopicPhotoTheme(text) {
@@ -52549,7 +55760,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		for (const group of topics) {
 			if (!photos.get(group.id)) choose(group, [appTopicRepresentativePhoto(group)]);
 		}
-		return { photos, used, verified, fallbacks: new Map(photos), sourceChecks: new Map(), sourceCheckCount: 0 };
+		return { photos, used, verified, fallbacks: new Map(photos), sourceChecks: new Map() };
 	}
 
 	function appTopicSourceURL(value) {
@@ -52567,30 +55778,115 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { url: image, source: url, publisher: hostLabel(url) };
 	}
 
-	async function fetchAppTopicSourcePhoto(url) {
+	function whenTimelineVisible(element, load) {
+		const observer = new IntersectionObserver((entries) => {
+			if (!element.isConnected || entries.some((entry) => entry.isIntersecting)) {
+				observer.disconnect();
+				if (element.isConnected) setTimeout(() => {
+					if (element.isConnected) load().catch(console.error);
+				}, 250);
+			}
+		}, { rootMargin: "160px" });
+		observer.observe(element);
+	}
+
+	async function timelinePreview(url, current) {
+		while (current()) {
+			if (appTopicSourcePreviews.has(url)) return appTopicSourcePreviews.get(url);
+			if (pendingTimelinePreviews.has(url)) return pendingTimelinePreviews.get(url);
+			if (pendingTimelinePreviews.size < 4) {
+				const epoch = sourceCacheEpoch;
+				const pending = fetchAppTopicSourcePreview(url).then((preview) => {
+					if (epoch !== sourceCacheEpoch) return null;
+					appTopicSourcePreviews.set(url, preview);
+					if (appTopicSourcePreviews.size > 256) appTopicSourcePreviews.delete(appTopicSourcePreviews.keys().next().value);
+					return preview;
+				}).finally(() => pendingTimelinePreviews.delete(url));
+				pendingTimelinePreviews.set(url, pending);
+				return pending;
+			}
+			await Promise.race(pendingTimelinePreviews.values());
+		}
+	}
+
+	function hydrateTimelineLink(row, story, related = []) {
+		const url = appTopicSourceURL(story.url);
+		const picture = row.querySelector(".browse-thumb");
+		if (!url || !picture) return;
+		const video = timelineVideo(url);
+		const needsTitle = video && !videoHeadline(story.title) && !related.some((entry) => videoHeadline(entry.title));
+		const wrap = picture.parentElement;
+		const current = () => row.isConnected && appViewIsFrontPage(appState?.view);
+		const recover = async () => {
+			const preview = await timelinePreview(url, current);
+			if (!current() || !preview) return;
+			if (needsTitle && preview.title) row.querySelector(".browse-title-link").textContent = preview.title;
+			if (wrap.classList.contains("has-preview") && !wrap.classList.contains("is-generic")) return;
+			const candidates = (preview.photos || []).filter((photo) => photo.url !== picture.dataset.failed);
+			const next = () => {
+				const photo = candidates.shift();
+				if (!photo) return;
+				const probe = new Image();
+				probe.referrerPolicy = "no-referrer";
+				probe.onerror = next;
+				probe.onload = () => {
+					if (!current()) return;
+					wrap.classList.remove("is-generic", "is-pending");
+					wrap.classList.add("has-preview");
+					picture.src = photo.url;
+				};
+				probe.src = photo.url;
+			};
+			next();
+		};
+		if (needsTitle || !wrap.classList.contains("has-preview")) whenTimelineVisible(row, recover);
+		else if (!video) picture.addEventListener("error", () => recover().catch(console.error), { once: true });
+	}
+
+	async function fetchAppTopicSourcePreview(url) {
+		const video = timelineVideo(url);
+		if (video) {
+			const request = "https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=" + video.id) + "&format=json";
+			const response = await requestResource({ method: "GET", url: request, anonymous: true, headers: { Accept: "application/json" } }, 3500);
+			let title = "";
+			if (response?.status === 200 && response.responseText?.length <= 32768) {
+				try { title = videoHeadline(appTopicArticleText(JSON.parse(response.responseText).title, 1024)); } catch {}
+			}
+			const photo = appTopicSourcePhoto(url, video);
+			return { title, photo, photos: photo ? [photo] : [] };
+		}
 		const response = await requestPage(url, undefined, 3500);
 		const final = appTopicSourceURL(response.finalUrl);
 		if (!response.ok || response.status >= 300 || !response.text || !final ||
 			(response.contentType && !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(response.contentType)) ||
 			sharedTopicURLKey(final).replace(/^www\./, "") !== sharedTopicURLKey(url).replace(/^www\./, "")) return null;
-		const page = document.createElement("template");
-		page.innerHTML = pageHead(response.text).slice(0, PAGE_HEAD_LIMIT);
-		const content = page.content;
-		const directives = [parseResponseHeaders(response.headers).get("x-robots-tag"),
-			...Array.from(content.querySelectorAll('meta[name="robots" i], meta[name="googlebot" i]'), (meta) => meta.content)];
-		if (directives.some((value) => /\b(?:noimageindex|max-image-preview:\s*none)\b/i.test(value))) return null;
+		const content = new DOMParser().parseFromString(pageHead(response.text).slice(0, PAGE_HEAD_LIMIT), "text/html");
+		const headers = parseResponseHeaders(response.headers);
+		const directives = [headers.get("x-robots-tag"),
+			...Array.from(content.querySelectorAll('meta[name="robots" i], meta[name="googlebot" i]'), (meta) => meta.content)].join(", ");
+		const metadata = pageLookMetadata(content, headers.get("content-language"));
+		const preview = { articleLanguage: metadata.articleLanguage,
+			publishedAt: appTopicArticleDate(content.querySelector('meta[property="article:published_time" i], meta[name="datePublished" i]')?.content),
+			description: /\b(?:nosnippet|max-snippet\s*:)/i.test(directives) ? "" : metadata.description,
+			site: appTopicArticleText(content.querySelector('meta[property="og:site_name" i]')?.content, 150) };
+		if (/\b(?:noimageindex|max-image-preview:\s*none)\b/i.test(directives)) return preview;
 		const resolve = (value) => {
 			try { return value ? new URL(value, final).href : ""; } catch { return ""; }
 		};
 		const icon = resolve(content.querySelector('link[rel~="icon" i]')?.getAttribute("href"));
-		const selectors = ['meta[property="og:image:secure_url" i]', 'meta[property="og:image" i]',
-			'meta[name="twitter:image" i]', 'meta[property="twitter:image" i]'];
+		const selectors = ['meta[property="og:image:secure_url" i]', 'meta[property="og:image" i]', 'meta[property="og:image:url" i]',
+			'meta[name="twitter:image" i]', 'meta[property="twitter:image" i]', 'meta[name="twitter:image:src" i]',
+			'meta[itemprop="image" i]', 'link[rel~="image_src" i]'];
+		preview.photos = [];
 		for (const selector of selectors) {
-			const image = resolve(content.querySelector(selector)?.content?.trim());
-			const preview = appTopicSourcePhoto(url, { image, icon });
-			if (preview) return preview;
+			for (const node of content.querySelectorAll(selector)) {
+				const image = resolve((node.content || node.getAttribute("href"))?.trim());
+				const photo = appTopicSourcePhoto(url, { image, icon });
+				if (photo && !preview.photos.some((entry) => entry.url === photo.url)) preview.photos.push(photo);
+			}
 		}
-		return null;
+		preview.photo = preview.photos[0];
+		return preview;
 	}
 
 	function appTopicPhotoCredit(image) {
@@ -52714,46 +56010,72 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	async function hydrateAppTopicPhotos(cards, selection) {
 		if (!cards.length) return;
-		const [looks, collected] = await Promise.all([loadLooks(), loadCollected()]);
+		const [looks, collected] = await Promise.all([appState ? loadLooks() : null, loadCollected()]);
 		const deferred = new Set(collected.filter(collectedPreviewOnOpen)
 			.flatMap(({ key, url }) => [key, topicArticleLinkKey(url)]));
 		const jobs = cards.filter((job) => appTopicPhotoMedia(job, selection));
 		for (const job of jobs) {
 			const { group } = job;
 			job.sources = new Set();
+			const description = job.media.closest(".app-topic-row")?.querySelector(".timeline-description");
+			if (description) description.textContent = topicRowDescription(group, looks);
 			if (selection.photos.get(group.id)?.publisher) continue;
 			for (const row of group.rows) {
 				const address = appTopicRowURL(row);
 				const url = appTopicSourceURL(address);
 				if (!url || deferred.has(topicArticleLinkKey(url)) || collectedPreviewOnOpen(row.collected)) continue;
-				const look = row.look || lookFor(looks, normalizeURL(address));
-				const preview = appTopicSourcePhoto(url, look) || appTopicSourcePreviews.get(url);
-				if (showAppTopicPhoto(job, preview, selection)) break;
-				if (!preview) job.sources.add(url);
+				const look = appState && (row.look || lookFor(looks, normalizeURL(address)));
+				const candidates = [appTopicSourcePhoto(url, look), appTopicSourcePhoto(url, timelineVideo(url)),
+					appTopicSourcePhoto(url, row.story || row), ...(appTopicSourcePreviews.get(url)?.photos || [])];
+				if (candidates.some((candidate) => showAppTopicPhoto(job, candidate, selection))) break;
+				job.sources.add(url);
 			}
 		}
+		if (selection.cachedOnly) return;
 		hydrateAppTopicWikiPhotos(jobs.filter(({ group }) => !selection.photos.get(group.id)?.publisher &&
 			(!selection.verified.has(group.id) || !selection.photos.get(group.id)))
 			.map((job) => Object.assign(job, { titles: appTopicWikiPhotoTitles(job.group) })), selection);
 		if (!appViewIsFrontPage(selection.view)) return;
-		appTopicSourcePhotoQueue = appTopicSourcePhotoQueue.then(async () => {
-			for (const job of jobs) {
-				const id = job.group.id;
+		for (const job of jobs) {
+			const { group } = job;
+			const media = appTopicPhotoMedia(job, selection);
+			if (!media || !job.sources.size || selection.photos.get(group.id)?.publisher) continue;
+			whenTimelineVisible(media.parentElement || media, async () => {
+				const current = () => Boolean(appTopicPhotoMedia(job, selection)) && !selection.photos.get(group.id)?.publisher;
 				for (const url of job.sources) {
-					if (!appTopicPhotoMedia(job, selection) || selection.photos.get(id)?.publisher) break;
-					if (!appTopicSourcePreviews.has(url)) {
-						const checks = selection.sourceChecks.get(id) || 0;
-						if (checks >= 2 || selection.sourceCheckCount >= 6) break;
-						selection.sourceChecks.set(id, checks + 1);
-						selection.sourceCheckCount += 1;
-						const preview = await fetchAppTopicSourcePhoto(url);
-						appTopicSourcePreviews.set(url, preview);
-						if (appTopicSourcePreviews.size > 256) appTopicSourcePreviews.delete(appTopicSourcePreviews.keys().next().value);
-					}
-					if (showAppTopicPhoto(job, appTopicSourcePreviews.get(url), selection)) break;
+					if (!current()) break;
+					const checks = selection.sourceChecks.get(group.id) || new Set();
+					if (!checks.has(url) && checks.size >= 4) continue;
+					checks.add(url);
+					selection.sourceChecks.set(group.id, checks);
+					const preview = await timelinePreview(url, current);
+					if (!current()) break;
+					const card = appTopicPhotoMedia(job, selection)?.closest(".app-topic-row");
+					updateTimelineDate(card?.querySelector("time"), group, selection.index);
+					const description = card?.querySelector(".timeline-description");
+					if (preview?.description && description) description.textContent = topicRowDescription(group, looks);
+					if (preview?.photos?.some((photo) => showAppTopicPhoto(job, photo, selection))) break;
 				}
-			}
-		}).catch(console.error);
+			});
+		}
+	}
+
+	function wireTimelineTabs(shadow, setMode) {
+		const tabs = shadow.getElementById("app-list-view");
+		if (!tabs) return;
+		const [topics, links] = tabs.children;
+		topics.onclick = () => setMode(true);
+		links.onclick = () => setMode(false);
+		tabs.onkeydown = (event) => {
+			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			const target = event.key === "Home" ? topics : event.key === "End" ? links :
+				["ArrowLeft", "ArrowRight"].includes(event.key) ? (event.target === topics ? links : topics) : null;
+			if (!target) return;
+			event.preventDefault();
+			event.stopPropagation();
+			target.focus({ preventScroll: true });
+			target.click();
+		};
 	}
 
 	function paintAppTopicTabs(available) {
@@ -52825,19 +56147,26 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const excerpt = listing || headline ? "" : suppliedExcerpt;
 		const discussions = new Map();
 		if (entry.discussions != null && (!Array.isArray(entry.discussions) || entry.discussions.length > 64)) return null;
-		for (const thread of entry.discussions || []) {
+		const publisherLinks = Array.isArray(entry.publisherDiscussions) ? entry.publisherDiscussions.slice(0, 12) : [];
+		const addThread = (thread, publisher) => {
 			const address = appTopicArticleURL(thread?.url);
-			if (!address) continue;
+			if (!address) return;
 			const comments = Number.isSafeInteger(thread.comments) && thread.comments >= 0 ? thread.comments : null;
+			const source = appTopicArticleText(thread.source, 100);
+			if (publisher && source !== "reddit" && source !== "x") return;
 			const existing = discussions.get(address);
-			if (existing && (existing.comments ?? -1) >= (comments ?? -1)) continue;
+			if (existing && (publisher || existing.provenance !== "publisher" && (existing.comments ?? -1) >= (comments ?? -1))) return;
 			discussions.set(address, {
-				url: address, title: appTopicArticleText(thread.title, 1024) || title,
-				source: appTopicArticleText(thread.source, 100), comments,
+				url: address, title: appTopicArticleText(thread.title, 1024) || title, source,
+				comments: publisher ? null : comments,
+				...(publisher && { provenance: "publisher" }),
 			});
-		}
+		};
+		for (const thread of entry.discussions || []) addThread(thread, thread?.provenance === "publisher");
+		for (const thread of publisherLinks) addThread(thread, true);
 		const preview = appTopicPhotoURL(entry.preview);
-		return { id, url, title, publisher, excerpt, listingExcerpt, publishedAt, sharedAt,
+		const articleLanguage = baseArticleLanguage(entry.articleLanguage || entry.language);
+		return { id, url, title, publisher, excerpt, listingExcerpt, publishedAt, sharedAt, ...(articleLanguage && { articleLanguage }),
 			discussions: [...discussions.values()], ...(preview && { preview }) };
 	}
 
@@ -53154,7 +56483,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			title.dataset.topicThread = thread.url;
 			title.dir = "auto";
 			title.onclick = (event) => {
-				if (!onOpenDiscussion || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+				if (thread.provenance === "publisher" || !onOpenDiscussion || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 				if (onOpenDiscussion({ source, thread }, title) !== false) event.preventDefault();
 			};
 			const site = getSource(thread.source)?.label || thread.source || hostLabel(thread.url);
@@ -53286,7 +56615,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const titleId = "app-topic-discussions-heading";
 		aside.setAttribute("aria-labelledby", titleId);
 		const scroll = appTopicArticleNode("div", "app-topic-discussion-scroll");
-		scroll.innerHTML = appDiscussionHeaderHTML("", { topic: true, titleId }) + '<div class="app-topic-feed"></div>';
+		scroll.innerHTML = appDiscussionHeaderHTML("", { topic: true, titleId }) + ARTICLE_NOTEPAD_HTML + '<div class="app-topic-feed"></div>';
 		aside.append(appTopicDiscussionDivider(aside), scroll);
 		return aside;
 	}
@@ -53350,7 +56679,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!root.getElementById("app-topic-reader-style")) {
 			const style = appTopicArticleNode("style");
 			style.id = "app-topic-reader-style";
-			style.textContent = READER_CSS;
+			style.textContent = appState ? READER_CSS : READER_CSS + TOPIC_ARTICLE_CSS;
 			root.append(style);
 		}
 		const previous = body.querySelector(".app-topic-article");
@@ -53368,7 +56697,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const scroller = appTopicArticleNode("div", "app-reader-scroll app-topic-article-scroll");
 		const story = appTopicArticleNode("article", "bc-reader app-topic-article");
 		story.dataset.topicId = article.topic.id;
-		story.style.setProperty("--topic-discussion-share", String(appState.topicDiscussionSplit / 100));
+		if (appState) story.style.setProperty("--topic-discussion-share", String(appState.topicDiscussionSplit / 100));
 		story.setAttribute("aria-labelledby", "app-topic-article-heading");
 		const reading = appTopicArticleNode("div", "app-topic-reading");
 		const narrative = appTopicArticleNode("div", "app-topic-narrative");
@@ -53422,12 +56751,17 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				narrative.append(section);
 			}
 		}
-		if (!hasBrief || retry) {
-			const message = hasBrief ? "" : pending ? "Loading the brief…" :
+		if (!hasBrief && pending) {
+			const status = appTopicArticleNode("div", "app-topic-request-status");
+			status.setAttribute("role", "status");
+			renderBrowseSkeleton(status, "Loading the brief…");
+			narrative.append(status);
+		} else if (!hasBrief || retry && !pending) {
+			const message = hasBrief ? "" :
 				references.size ? "No readable summary was available. You can read the original sources below." : "Source links are unavailable for this topic.";
 			const status = appTopicArticleNode("p", "app-topic-request-status", message);
 			status.setAttribute("role", "status");
-			if (retry && !pending) {
+			if (retry) {
 				const button = appTopicArticleNode("button", "", "Retry brief");
 				button.onclick = retry;
 				status.append(message ? " " : "", button);
@@ -53437,7 +56771,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (article.timeline.length) narrative.append(appTopicArticleTimeline(article.timeline, references));
 		reading.append(narrative);
 		if (references.size) reading.append(appTopicArticleSources(references, onOpenDiscussion, openThreads));
-		story.append(reading, discussion || appTopicArticleDiscussions());
+		story.append(reading);
+		if (appState) story.append(discussion || appTopicArticleDiscussions());
 		const inspect = (button) => {
 			const ref = references.get(button?.dataset.topicCitation);
 			if (ref) return inspectAppTopicSource(story, ref.source, ref.number, references.size, button);
@@ -53499,18 +56834,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const retained = state.topicArticle?.group || state.unreadTopic;
 		const redirects = sharedTopicCache?.index?.redirects;
 		const retainedIds = new Set(retained && appTopicVisitIds(retained).map((id) => redirects?.get(id) || id));
+		if (state.topicArticleIntent) retainedIds.add(redirects?.get(state.topicArticleIntent) || state.topicArticleIntent);
 		return topics.filter((group) => {
 			const ids = appTopicVisitIds(group);
 			return ids.some((id) => retainedIds.has(id)) || !group.visited && !ids.some((id) => state.visitedTopics.has(id));
 		});
 	}
 
-	async function applyAppTopicVisits({ topics, active }, isCurrent) {
+	async function applyAppTopicVisits({ topics, active, markAll = false }, isCurrent) {
 		if (!isCurrent() || (!active && !topics?.length)) return;
 		const visits = (await load(APP_TOPIC_VISITS_KEY, {})) || {};
 		if (!isCurrent()) return;
 		const successors = new Set();
-		if (!active) {
+		if (!active && !markAll) {
 			const saved = Object.keys(visits);
 			if (!saved.length) return;
 			const redirects = sharedTopicCache?.index?.redirects;
@@ -53522,7 +56858,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const missing = new Set();
 		for (const group of active ? [active] : topics) {
 			const ids = appTopicVisitIds(group, visits);
-			group.visited = Boolean(active) || ids.some((id) => visits[id] || successors.has(id));
+			group.visited = markAll || Boolean(active) || ids.some((id) => visits[id] || successors.has(id));
 			if (!group.visited) continue;
 			for (const id of ids) {
 				if (!visits[id]) missing.add(id);
@@ -53537,10 +56873,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}).catch(console.error);
 	}
 
-	function paintAppTopicProjection(list, { topics = [], groups = [], active, threads, tabCheck, hasTopics = topics.length > 0 }, isCurrent) {
+	function paintAppTopicProjection(list, { topics = [], groups = [], active, threads, tabCheck, hasTopics = topics.length > 0, cachedOnly = false }, isCurrent) {
 		const state = appState;
 		const shadow = state.ui.shadow;
-		paintAppTopicTabs(Boolean(hasTopics || active));
+		paintAppTopicTabs(Boolean(hasTopics || active || tabCheck));
 		tabCheck?.then((available) => { if (isCurrent()) paintAppTopicTabs(available); });
 		state.activeListTopic = active;
 		state.topicExtraRows = null;
@@ -53562,7 +56898,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				group = groups.find((group) => appTopicVisitIds(group).some((key) => keys.has(key)));
 			}
 			if (group && state.topicArticleIntent) openAppTopicArticle(group);
-			else if (reading) refreshAppTopicArticle(reading, group || reading.group).catch(console.error);
+			else if (reading) refreshAppTopicArticle(reading, group || reading.group, cachedOnly).catch(console.error);
 		}
 		if (active) {
 			state.listTopic = active.id;
@@ -53571,13 +56907,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const title = shadow.getElementById("app-list-topic-title");
 			title.textContent = topicTitle(active.label);
 			title.title = title.textContent;
-			paintAppTopicCounts(shadow.getElementById("app-list-topic-count"), active);
+			paintAppTopicComments(shadow.getElementById("app-list-topic-count"), active.counts?.comments);
 			const existing = state.listTopicPhotos;
 			const index = sharedTopicCache?.index;
 			const previousPhoto = existing?.photos.get(active.id);
 			const stillCovered = !previousPhoto?.publisher || active.rows.some((row) => appTopicSourceURL(appTopicRowURL(row)) === previousPhoto.source);
 			const selection = existing?.view === state.view && existing.index === index && existing.photos.has(active.id) && stillCovered ?
 				existing : { view: state.view, index, ...appTopicPhotos([active]) };
+			selection.cachedOnly = cachedOnly;
 			state.listTopicPhotos = selection;
 			const media = appTopicPicture(active, selection);
 			bar.querySelector(":scope > .app-topic-media")?.remove();
@@ -53593,7 +56930,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			endAppSelection();
 		}
 		if (!state.topicsMode) return;
-		const selection = { view: state.view, index: sharedTopicCache?.index, ...appTopicPhotos(topics) };
+		const selection = { view: state.view, index: sharedTopicCache?.index, cachedOnly, ...appTopicPhotos(topics) };
 		state.listTopicPhotos = selection;
 		const pendingPhotos = [];
 		for (const group of topics) {
@@ -53608,6 +56945,56 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		hydrateAppTopicPhotos(pendingPhotos, selection).catch(console.error);
 	}
 
+	function topicRowDescription(group, looks) {
+		const stories = group.rows.flatMap((row) => [row.story || row, ...(row.also || [])]);
+		const descriptions = group.rows.flatMap((row) => {
+			const url = appTopicRowURL(row);
+			return [appState && (row.look?.description || lookFor(looks, normalizeURL(url))?.description),
+				appTopicSourcePreviews.get(appTopicSourceURL(url))?.description];
+		});
+		return timelineDescription([...descriptions, ...stories.map((story) => story.description)], group.label) ||
+			timelineDescription(stories.filter((story) => readerUsableTopicTitle(story.title)).map((story) => story.title), group.label);
+	}
+
+	function timelineInterest(group, view) {
+		const section = view?.startsWith("topic:") && TOPICS.find(({ id }) => id === view.slice(6));
+		const placement = topicPlacementCache?.placement;
+		const trail = topicPlacementTrail(placement, sharedTopicCache?.index?.redirects?.get(group.id) || group.id);
+		const placed = trail.find(({ kind }) => kind === "interest");
+		if (section || placed) return (section || placed).label;
+		const members = group.rows.slice(0, 12);
+		const tags = readerHeadlineTags([group.label, ...members.map((row) => (row.story || row).title)].join(" "));
+		return TOPICS.find(({ id }) => tags.has(id))?.label ||
+			TOPICS.find(({ id }) => members.some((row) => rowCarriesTopic(row, id)))?.label || "Headlines";
+	}
+
+	function timelineTopicTime(group, index) {
+		let published = 0;
+		const shares = new Map();
+		const now = Date.now() / 1000;
+		for (const row of group.rows) {
+			const url = appTopicRowURL(row);
+			const key = sharedTopicURLKey(url);
+			const date = index?.dates?.get(key);
+			const preview = appTopicSourcePreviews.get(appTopicSourceURL(url));
+			const stamp = Date.parse(preview?.publishedAt) / 1000;
+			if (stamp > 0 && stamp <= now) published = Math.max(published, stamp);
+			if (date?.published) published = Math.max(published, date.time);
+			for (const time of [date?.time, (row.story || row).time, ...(row.also || []).map((story) => story.time)]) {
+				if (Number.isFinite(time) && time > 0 && time <= now) shares.set(key, Math.min(shares.get(key) || time, time));
+			}
+		}
+		return published || Math.max(0, ...shares.values());
+	}
+
+	function updateTimelineDate(element, group, index) {
+		if (!element) return;
+		const latest = timelineTopicTime(group, index);
+		if (!latest) return;
+		element.dateTime = new Date(latest * 1000).toISOString();
+		element.textContent = timeAgo(latest);
+	}
+
 	function appTopicCard(group, selection, { current = false, visited = false, onOpen }) {
 		const row = appTopicArticleNode("div", "app-topic-list-row");
 		const button = document.createElement("button");
@@ -53618,59 +57005,37 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		button.setAttribute("aria-description", visited ? "Read" : "Unread");
 		button.dataset.sharedTopic = group.id;
 		const labels = document.createElement("span");
+		labels.className = "app-topic-labels";
+		const description = appTopicArticleNode("span", "timeline-description", topicRowDescription(group));
 		const name = document.createElement("span");
 		name.className = "app-topic-name";
 		name.textContent = topicTitle(group.label);
 		const meta = document.createElement("span");
 		meta.className = "app-topic-meta";
-		paintAppTopicCounts(meta, group);
-		labels.append(name, meta);
+		paintAppTopicComments(meta, group.counts?.comments);
+		const eyebrow = appTopicArticleNode("span", "timeline-heading");
+		const date = appTopicArticleNode("time", "item-age");
+		updateTimelineDate(date, group, selection.index);
+		eyebrow.append(appTopicArticleNode("span", "timeline-publisher", timelineInterest(group, selection.view)), date);
+		labels.append(eyebrow, name, description);
 		const media = appTopicPicture(group, selection);
-		button.append(media, labels);
+		const art = appTopicArticleNode("span", "timeline-art");
+		art.append(media, meta);
+		button.append(art, labels);
 		button.onclick = onOpen;
 		row.append(button);
 		return { row, button, media };
-	}
-
-	function paintSidebarTopicCards(ui, list, topics, isCurrent) {
-		const selection = { view: ui.browseHome.view, index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
-		const pending = topics.map((group) => {
-			const { row, media } = appTopicCard(group, selection, { visited: Boolean(group.visited), onOpen: () => openSidebarTopicCardPage(ui, group) });
-			list.append(row);
-			return { group, media };
-		});
-		hydrateAppTopicPhotos(pending, selection).catch(console.error);
 	}
 
 	let sidebarTopicView = null;
 
 	function currentSidebarTopic() {
 		if (sidebarTopicView && sidebarTopicView.page !== openPageKey()) {
+			sidebarTopicView.abort?.abort();
 			sidebarTopicView = null;
 			sidebarUI?.shadow?.getElementById("panel")?.classList.remove("topic-view");
 		}
 		return sidebarTopicView;
-	}
-
-	function openSidebarTopicCardPage(ui, group) {
-		const id = publicTopicForReading(group, sharedTopicCache?.index);
-		if (id) location.assign(START_PAGE_ORIGIN + "/?" + new URLSearchParams({ topic: id }));
-		else openSidebarTopicCard(ui, group);
-	}
-
-	function openSidebarTopicCard(ui, group) {
-		openSidebarTopic(ui, { id: group.id, label: group.label, kind: group.kind || "story", discussions: sidebarTopicDiscussions(group.rows) }).catch(console.error);
-	}
-
-	function sidebarTopicDiscussions(rows) {
-		const found = new Map();
-		for (const row of rows) {
-			for (const story of [row.story, ...(row.also || [])]) {
-				const discussion = story && knownDiscussionFromFeed(story);
-				if (discussion && !found.has(discussion.key)) found.set(discussion.key, discussion);
-			}
-		}
-		return [...found.values()];
 	}
 
 	function mountExtendedDiscussionLink(ui, stories) {
@@ -53811,6 +57176,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	async function closeSidebarTopic(ui, { background = false } = {}) {
 		const view = currentSidebarTopic();
 		if (!view) return;
+		view.abort?.abort();
 		if (view.motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
 		sidebarTopicView = null;
 		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
@@ -53842,7 +57208,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return link;
 	}
 
-	function sidebarTopicHead() {
+	function sidebarTopicHead(ui) {
 		const view = sidebarTopicView;
 		const section = document.createElement("section");
 		section.className = "sidebar-topic";
@@ -53860,28 +57226,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		title.append(sidebarTopicName(view, false));
 		section.append(title);
 		return section;
-	}
-
-	function paintSidebarTopicTabs(ui, available = ui.browseHome?.topicTabsAvailable) {
-		const state = ui.browseHome;
-		const tabs = ui.shadow.getElementById("app-list-view");
-		if (!state || !tabs) return;
-		state.topicTabsAvailable = Boolean(available);
-		tabs.hidden = !state.topicTabsAvailable || browseTab !== "front" || !appViewIsFrontPage(state.view) || Boolean(state.searchOpen);
-		for (const tab of tabs.querySelectorAll('[role="tab"]')) {
-			const selected = (tab.id === "app-topics-tab") === Boolean(state.topicsMode);
-			tab.setAttribute("aria-selected", String(selected));
-			tab.tabIndex = selected ? 0 : -1;
-		}
-	}
-
-	function setSidebarTopicsMode(ui, topicsMode) {
-		const state = ui.browseHome;
-		if (!state || state.topicsMode === topicsMode) return;
-		state.topicsMode = topicsMode;
-		save(APP_TOPICS_MODE_KEY, topicsMode).catch(console.error);
-		paintSidebarTopicTabs(ui);
-		renderBrowseView(ui).catch(console.error);
 	}
 
 	function topicArticleLinkKey(value) {
@@ -53902,11 +57246,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const key = topicArticleLinkKey(url);
 			if (!key) continue;
 			const story = row.story || row;
-			const look = row.look || lookFor(looks, normalizeURL(url));
+			const look = appState && (row.look || lookFor(looks, normalizeURL(url)));
 			let source = sources.get(key);
 			if (!source) {
 				source = { id: "l" + (sources.size + 1), url, title: look?.title || story.title || hostLabel(url),
-					publisher: hostLabel(url), excerpt: look?.description || "", preview: look?.image, sharedAt: null, publishedAt: null, discussions: [] };
+					publisher: hostLabel(url), excerpt: look?.description || "", articleLanguage: look?.articleLanguage || story.articleLanguage, preview: look?.image, sharedAt: null, publishedAt: null, discussions: [] };
 				sources.set(key, source);
 			}
 			for (const post of [story, ...(row.also || []), ...(row.discussions || [])]) {
@@ -53962,6 +57306,31 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		history.replaceState(history.state, "", url);
 	}
 
+	function indexedTopicThread(key, comments, title, permalink) {
+		const parsed = parseSourceKey(key);
+		if (!parsed) return null;
+		const { source, id } = parsed;
+		let url = (["hn", "lemmy"].includes(source) && /^\d+$/.test(id) || source === "lobsters" && /^[a-z0-9]+$/i.test(id))
+			? threadAddress(source, id) : "";
+		const published = typeof permalink === "string" && readerURL(permalink);
+		const checked = published && published.protocol === "https:" && !published.username && !published.password &&
+			!published.port && !published.search && !published.hash;
+		if (source === "reddit" && /^[a-z0-9]+$/i.test(id)) {
+			const match = checked && published.hostname === "www.reddit.com" &&
+				/^\/r\/[a-z0-9_]{1,32}\/comments\/([a-z0-9]{1,16})$/.exec(published.pathname);
+			url = match && match[1] === id ? published.href : "https://www.reddit.com/comments/" + id + "/";
+		}
+		if (source === "x" && /^\d+$/.test(id)) {
+			const match = checked && published.hostname === "x.com" &&
+				/^\/([a-z0-9_]{1,15})\/status\/(\d{1,24})$/i.exec(published.pathname);
+			url = match && match[1].toLowerCase() !== "i" && match[2] === id ? published.href : "https://x.com/i/status/" + id;
+		}
+		if (source === "bsky" && /^at:\/\/[^/?#]+\/app\.bsky\.feed\.post\/[a-z0-9_-]+$/i.test(id)) {
+			url = commentPermalink({ source, id: parseSourceKey(bskyKeyFromURI(id)).id });
+		}
+		return url ? { source, url, title, comments } : null;
+	}
+
 	function visibleAppTopicArticle(reading) {
 		const { group, remote, local, hidden, settings } = reading;
 		const index = sharedTopicCache?.index;
@@ -53981,15 +57350,34 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const previousEdition = remote && reading.remoteEdition !== reading.edition;
 		const members = previousEdition ? index?.topicPages.get(reading.publicId) : null;
 		const published = previousEdition ? remoteSources.filter(({ url }) => members?.has(sharedTopicURLKey(url))) : remoteSources;
-		for (const original of [...published, ...local.sources]) {
+		const allSources = [...published, ...local.sources];
+		if (reading.publicSection) {
+			const selected = preferredArticleLanguage(settings.articleLanguage);
+			const evidence = new Map();
+			for (const source of allSources) {
+				const key = topicArticleLinkKey(source.url);
+				const row = evidence.get(key);
+				if (row) row.also.push(source);
+				else evidence.set(key, { story: source, also: [], look: reading.publisherPreviews?.get(source.url) });
+			}
+			for (const [key, row] of evidence) {
+				if (!articleInLanguage(row, selected, index, reading.looks)) excluded.add(key);
+			}
+		}
+		for (const original of allSources) {
 			const key = topicArticleLinkKey(original.url);
 			if (excluded.has(key) || matchesMuted?.({ story: { ...original, description: original.excerpt } })) continue;
 			const existing = sources.get(key);
-			const discussions = new Map((existing?.discussions || []).map((thread) => [thread.url, thread]));
-			for (const thread of original.discussions) {
+			const discussions = new Map();
+			const indexed = index?.posts.get(sharedTopicURLKey(original.url)) || [];
+			for (const thread of [...(existing?.discussions || []), ...original.discussions,
+				...indexed.map(([id, count, url]) => indexedTopicThread(id, count, original.title, url)).filter(Boolean)]) {
 				if (!enabled.has(thread.source)) continue;
-				const old = discussions.get(thread.url);
-				if (!old || (thread.comments ?? -1) > (old.comments ?? -1)) discussions.set(thread.url, thread);
+				const id = appTopicKnownThread(reading, { source: original, thread })?.key || thread.url;
+				const old = discussions.get(id);
+				if (!old) discussions.set(id, thread);
+				else if (old.provenance === "publisher" && thread.provenance !== "publisher") discussions.set(id, thread);
+				else if ((thread.comments ?? -1) > (old.comments ?? -1)) discussions.set(id, { ...old, comments: thread.comments });
 			}
 			const checked = reading.publisherPreviews?.get(original.url);
 			sources.set(key, { ...(existing || original), excerpt: checked?.excerpt || existing?.excerpt || original.excerpt,
@@ -54027,6 +57415,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			(new URL(source.url).pathname !== "/" && new URL(address).pathname === "/")) return {};
 		const header = parseResponseHeaders(response.headers).get("x-robots-tag") || "";
 		if (!response.ok || !response.text) return { noSnippet: /\b(?:nosnippet|max-snippet:\s*0\b)/i.test(header) };
+		const head = new DOMParser().parseFromString(pageHead(response.text), "text/html");
+		const articleLanguage = sharedTopicURLKey(source.url) === sharedTopicURLKey(address)
+			? pageLookMetadata(head, parseResponseHeaders(response.headers).get("content-language")).articleLanguage : null;
 		const page = document.createElement("template");
 		page.innerHTML = response.text.slice(0, 768 * 1024);
 		const content = page.content;
@@ -54034,8 +57425,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		robots.push(header);
 		const directives = robots.join(", ");
 		const limit = Math.min(240, ...Array.from(directives.matchAll(/\bmax-snippet:\s*(\d+)/gi), (match) => Number(match[1])));
-		if (!limit || /\bnosnippet\b/i.test(directives)) return { noSnippet: true };
-		const noPreview = { noSnippet: limit < 240 };
+		if (!limit || /\bnosnippet\b/i.test(directives)) return { noSnippet: true, articleLanguage };
+		const noPreview = { noSnippet: limit < 240, articleLanguage };
 		const headline = content.querySelector('meta[property="og:title" i]')?.content ||
 			content.querySelector("article h1, h1, title")?.textContent;
 		if (headline) {
@@ -54045,7 +57436,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 		const description = pageLookMetadata(content).description;
 		const excerpt = appTopicSummarySentence(description, source.title, limit);
-		if (excerpt) return { excerpt };
+		if (excerpt) return { excerpt, articleLanguage };
 		const paid = [...content.querySelectorAll('script[type="application/ld+json"]')].some((script) =>
 			/"isAccessibleForFree"\s*:\s*(?:false|"false")/i.test(script.textContent));
 		if (paid) return noPreview;
@@ -54055,7 +57446,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const paragraphs = content.querySelectorAll('article p, [itemprop~="articleBody"] p');
 		for (const paragraph of [...paragraphs].slice(0, 12)) {
 			const excerpt = appTopicSummarySentence(paragraph.textContent, source.title, limit);
-			if (excerpt) return { excerpt };
+			if (excerpt) return { excerpt, articleLanguage };
 		}
 		return noPreview;
 	}
@@ -54101,19 +57492,20 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return reading.cover.photos.get(group.id) || null;
 	}
 
-	function showAppTopicArticle(reading) {
+	function showAppTopicArticle(reading, cachedOnly = false) {
 		if (appState.topicArticle !== reading || !reading.local) return;
 		const body = appState.ui.shadow.getElementById("app-article-body");
 		const article = visibleAppTopicArticle(reading);
-		const pending = reading.pending || checkAppTopicPublishers(reading, article);
+		const pending = reading.pending || !cachedOnly && checkAppTopicPublishers(reading, article);
 		if (!pending && !article.sections.length) article.sections = appTopicCoverageSections(article.sources, true);
 		const extra = reading.topicExtra;
-		const coverage = appTopicExtraCoverage(reading.group, reading.hidden, reading.settings, extra, reading.remote?.sources);
+		const coverage = appTopicExtraCoverage(reading.group, reading.hidden, reading.settings, extra, reading.remote?.sources,
+			reading.publicSection && preferredArticleLanguage(reading.settings.articleLanguage), reading.looks);
 		const trailId = reading.publicId || reading.group.id;
 		const trail = topicPlacementTrail(reading.placement, sharedTopicCache?.index?.redirects?.get(trailId) || trailId)
 			.filter(({ label }) => topicFilterKey(label) !== topicFilterKey(article.topic.label));
 		const followed = new Set(appState.topicIds || []);
-		const cover = appTopicArticleCover(reading, article);
+		const cover = article.sources.length && (cachedOnly ? reading.cover?.photos.get(reading.group.id) : appTopicArticleCover(reading, article));
 		const signature = JSON.stringify([article, pending, reading.retry, coverage.ids, coverage.available,
 			extra?.failed, extra?.loaded, Boolean(extra?.request), extra?.previousKeys.size, trail, [...followed], cover?.url]);
 		if (signature === reading.painted) {
@@ -54141,6 +57533,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			sources.append(control);
 		}
 		syncAppTopicDiscussions(reading, scroller.querySelector(".app-topic-discussion-scroll"), article);
+		paintAppDiscussionTheme();
+		appState.observeArticle?.();
 		scroller.querySelector(".app-topic-reading").scrollTop = scrollTop;
 		if (reading.focusHeading) {
 			const heading = body.querySelector("h1");
@@ -54170,9 +57564,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		showAppTopicArticle(reading);
 	}
 
-	async function refreshAppTopicArticle(reading, group) {
+	async function refreshAppTopicArticle(reading, group, cachedOnly = false) {
 		const revision = ++reading.revision;
-		reading.placementLoad ??= loadTopicPlacement().then((placement) => {
+		if (!cachedOnly) reading.placementLoad ??= loadTopicPlacement().then((placement) => {
 			if (appState.topicArticle !== reading) return;
 			reading.placement = placement;
 			showAppTopicArticle(reading);
@@ -54183,14 +57577,19 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (appState.topicArticle !== reading || revision !== reading.revision) return;
 		appState.topicDiscussionSplit ??= Number.isFinite(split) ? Math.max(0, Math.min(100, split)) : 40;
 		reading.settings = settings;
+		reading.looks = looks;
 		reading.hidden = new Set(hidden.flatMap((entry) => [entry.key, normalizeURL(entry.url)]).filter(Boolean));
 		const extra = reading.topicExtra;
-		reading.topicExtraRows = extra && appTopicExtraCoverage(group, reading.hidden, settings, extra, reading.remote?.sources).entries;
+		reading.topicExtraRows = extra && appTopicExtraCoverage(group, reading.hidden, settings, extra, reading.remote?.sources, reading.publicSection && preferredArticleLanguage(settings.articleLanguage), looks).entries;
 		const rows = [...group.rows, ...(reading.topicExtraRows?.values() || [])];
 		reading.deferredPublisherURLs = new Set(collected.filter(collectedPreviewOnOpen)
 			.flatMap((entry) => [entry.url, entry.key && "https://" + entry.key])
 			.filter(Boolean).map(topicArticleLinkKey));
 		reading.local = appTopicSourceArticle(group.label, group.id, appTopicReadingSources(rows, looks));
+		if (cachedOnly) {
+			showAppTopicArticle(reading, true);
+			return;
+		}
 		const index = sharedTopicCache?.index;
 		const chosen = reading.standalone ? group.id : publicTopicForReading(group, index) || (index?.topics.has(reading.addressId) ? reading.addressId : null);
 		const id = chosen && await placedArticleId(chosen);
@@ -54205,6 +57604,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			reading.retryAt = null;
 			reading.retry = reading.pending = false;
 			setAppTopicAddress(id);
+			paintAppArticleActions();
+			paintAppBarActions();
 			if (id) return fetchAppTopicArticle(reading);
 		}
 		if (id && reading.retryAt && reading.retryAt <= Date.now()) return fetchAppTopicArticle(reading);
@@ -54247,6 +57648,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		state.topicArticle.publisherAbort?.abort();
 		state.topicArticle.topicExtra?.request?.abort();
 		state.topicArticle = null;
+		rememberReaderSelection(null);
+		state.ui.shadow.getElementById("app").classList.remove("topic-discussion-hidden");
+		state.paintPaneToggles();
 		setAppTopicAddress(null);
 		teardownAppArticle();
 		const shadow = state.ui.shadow;
@@ -54291,8 +57695,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			clearAppDiscussion();
 			renderAppDiscussionEmpty();
 			shadow.getElementById("app").classList.remove("has-story", "discussion-entering");
-			shadow.getElementById("app-toggle-discussion").disabled = true;
-			state.topicArticle = { group, standalone, addressId, publicId: null, revision: 0, focusHeading: appIsPhone() || standalone };
+			shadow.getElementById("app-toggle-discussion").disabled = false;
+			rememberReaderSelection({ topic: group.id });
+			state.topicArticle = { group, standalone, publicSection: standalone || !["queue", "collection"].includes(state.view), addressId, publicId: null, revision: 0, focusHeading: appIsPhone() || standalone };
+			state.paintPaneToggles();
 			for (const id of appTopicVisitIds(group)) state.visitedTopics.add(id);
 			const card = shadow.querySelector('.app-topic-row[data-shared-topic="' + CSS.escape(group.id) + '"]');
 			if (card) {
@@ -54300,13 +57706,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				card.setAttribute("aria-description", "Read");
 				card.classList.remove("is-unread");
 			}
-			if (state.unreadViews.has(state.view)) {
+			if (appUnreadOnly(state, state.view)) {
 				state.unreadTopic = group;
 				const read = shadow.querySelectorAll('.app-topic-row[aria-description="Read"]:not([aria-current])');
 				for (const previous of read) previous.parentElement.remove();
 				if (read.length && !card) renderAppList().catch(console.error);
 			}
 			applyAppTopicVisits({ active: group }, () => appState === state).catch(console.error);
+			paintAppCounts().catch(console.error);
 			if (standalone) shadow.getElementById("app-onboarding").hidden = true;
 			shadow.getElementById("app-article-body").dataset.mode = "reader";
 			paintAppArticleHead("", "");
@@ -54322,13 +57729,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	function setAppTopicsMode(topicsMode) {
 		const state = appState;
 		if (state.topicsMode === topicsMode && !state.listTopic) return;
+		if (state.listTopic) resetAppListScroll();
 		clearAppTopicExtra();
 		closeAppTopicArticle();
 		state.unreadTopic = null;
 		state.topicsMode = topicsMode;
 		state.listTopic = null;
+		paintAppTopicTabs(true);
 		endAppSelection();
-		resetAppListScroll();
 		save(APP_TOPICS_MODE_KEY, state.topicsMode).catch(console.error);
 		renderAppList().catch(console.error);
 	}
@@ -54349,7 +57757,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		resetAppListScroll();
 		await renderAppList();
 		if (!state.topicsMode || state.view !== view || (state.listTopic !== id && !state.activeListTopic?.equivalentIds?.includes(id))) return;
-		if (id && state.unreadViews.has(view)) state.unreadTopic = state.activeListTopic;
+		if (id && appUnreadOnly(state, view)) state.unreadTopic = state.activeListTopic;
 		const shadow = state.ui.shadow;
 		const target = id ? shadow.getElementById("app-list-topic-back") :
 			[...shadow.querySelectorAll(".app-topic-row")].find((button) => button.dataset.sharedTopic === previous);
@@ -54455,38 +57863,37 @@ ${frontPageChooserHTML()}
 
 		const boxes = [...panel.querySelectorAll("input[data-source]")];
 		const start = panel.querySelector(".app-onboarding-start");
-		const chosen = () => Object.fromEntries(boxes.map((box) => [box.dataset.source, box.checked]));
-		const chooser = wireFrontPageChooser(panel.querySelector(".front-page-chooser"), { ...base, sources: chosen() });
+		const chosen = {};
+		const chooser = wireFrontPageChooser(panel.querySelector(".front-page-chooser"), { ...base, sources: chosen });
 
-		panel.addEventListener("change", (event) => {
-			if (!event.target.matches("input[data-source]")) {
-				return;
-			}
-
-			start.disabled = !boxes.some((box) => box.checked);
-			chooser.sync({ ...base, sources: chosen(), ...chooser.choice() });
+		panel.querySelector(".sources-grid").addEventListener("change", async (event) => {
+			const input = event.target.closest("input[data-source]");
+			if (!input) return;
+			await chooseInitialSource(input, chosen, start);
+			start.disabled = boxes.some(box => box.disabled) || !boxes.some((box) => box.checked);
+			chooser.sync({ ...base, sources: chosen, ...chooser.choice() });
 		});
 
 		start.onclick = async () => {
 			start.disabled = true;
-			syncSettingsFrontPage?.(await saveSettings({ sources: chosen(), ...chooser.choice() }));
+			syncSettingsFrontPage?.(await saveSettings({ sources: { ...chosen }, ...chooser.choice() }, Object.keys(chosen)));
 			await refreshAppSources();
 		};
 
 		panel.hidden = false;
 	}
 
-	async function renderAppList({ force = false, automatic = false, redditReady = null, dueFeedKeys = null } = {}) {
+	async function renderAppList({ force = false, cachedOnly = false, automatic = false, redditReady = null, dueFeedKeys = null } = {}) {
 		const state = appState;
 		const ui = state.ui;
 		const list = ui.shadow.querySelector("#app-list-body");
 		const view = state.view;
-		const unreadOnly = state.unreadViews.has(view);
+		const unreadOnly = appUnreadOnly(state, view);
 		const request = ++state.listSeq;
 		let outcome;
 
 		paintAppRail();
-		if (state.listView !== view) paintAppTopicTabs(false);
+		if (state.listView !== view) paintAppTopicTabs(appViewIsFrontPage(view) && !state.noSources);
 		await paintAppOnboarding();
 
 		if (request !== state.listSeq) return;
@@ -54509,17 +57916,21 @@ ${frontPageChooserHTML()}
 				if (request !== state.listSeq) return;
 				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
 				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
-				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, true);
+				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings, true, cachedOnly);
 				if (request !== state.listSeq) return;
 				const isCurrent = () => request === state.listSeq && appState?.view === "interests";
-				list.replaceChildren(appInterestCards(rows, groups, coverage, seen || {}, isCurrent));
+				state.frontPageRows = rows;
+				state.seen = seen || {};
+				state.railTopics = sidebarTopics(state, rows, groups);
+				list.replaceChildren(appInterestCards(rows, groups, coverage, seen || {}, isCurrent, cachedOnly));
 				return { feedStates };
 			};
-			outcome = await loadFrontPageView("all", cardSettings, { force, automatic, redditReady, dueFeedKeys }, paint);
+			outcome = await loadFrontPageView("all", cardSettings, { force, cachedOnly, automatic, redditReady, dueFeedKeys }, paint);
 		} else if (state.noSources) {
 			state.rows = [];
 			state.rowsView = view;
-			state.frontPageRows = [];
+			state.frontPageRows = state.searchRows = [];
+			state.railTopics.clear();
 			state.frontPageCandidates = [];
 			state.rowsByURL = new Map();
 			state.feedFilterKey = "[]";
@@ -54532,16 +57943,21 @@ ${frontPageChooserHTML()}
 
 			const cardSettings = await loadSettings();
 			if (request !== state.listSeq) return;
+			const { looks: timelineLooks } = await articleLanguageData(cardSettings);
+			if (request !== state.listSeq) return;
 			const metadata = () => Promise.all([
 				loadHiddenStoryKeys(),
 				loadQueue(),
 				load(STORAGE.seen, {}),
+				loadCollected(),
 			]);
 			let paintRevision = 0;
 			const paint = async ({ rows: allRows, feedStates = [], pending = false }, defaultList) => {
 				const revision = ++paintRevision;
 				state.ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
-				const [hiddenKeys, queued, seen] = await metadata();
+				const [hiddenKeys, queued, seen, collected] = await metadata();
+				const deferred = new Set(collected.filter(collectedPreviewOnOpen)
+					.flatMap(({ key, url }) => [key, topicArticleLinkKey(url)]));
 
 				if (request !== state.listSeq || revision !== paintRevision) {
 					return;
@@ -54551,18 +57967,21 @@ ${frontPageChooserHTML()}
 				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
 				const readingId = state.topicArticleIntent || state.topicArticle?.group.id;
 				const needTopics = state.topicsMode || Boolean(readingId);
-				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings.hiddenTopics, needTopics);
+				const { rows, groups, languageIndex } = await readerFrontPageTopics(candidates, coverage, cardSettings, needTopics, cachedOnly);
 				if (request !== state.listSeq || revision !== paintRevision) return;
 				const seenRows = seen || {};
-				const openKey = appUnreadOpenKey(state);
+				const openKey = state.open?.restoring && !rows.some(row => row.story.url === state.open.url && row.story.id === state.open.row.story.id)
+					? "" : appUnreadOpenKey(state);
 				const rowsForView = (entries, read = seenRows, retained = openKey) => appViewRows(entries, view, read, unreadOnly, retained);
-				const shown = rowsForView(rows);
+				const site = state.preferredSite;
+				const fromSite = (row) => hostLabel(appTopicRowURL(row)) === site;
+				const shown = publisherFirst(rowsForView(rows), site, fromSite);
 				const filteredEmpty = !shown.length && rows !== candidates && rowsForView(candidates).length > 0;
 				const isCurrent = () => request === state.listSeq && revision === paintRevision;
 				const projection = needTopics ? appTopicProjection(shown, groups, state.listTopic, coverage,
 					sharedTopicCache?.index, undefined, rows, readingId) : { rows: shown };
 				if (!state.topicsMode) projection.rows = shown;
-				if (pending && state.listTopic && !projection.active) return;
+				if (pending && !projection.active && (state.listTopic || state.topicsMode && !projection.topics?.length)) return;
 				await applyAppTopicVisits(projection, isCurrent);
 				if (!isCurrent()) return;
 				const failureText = frontPageFailureText(feedStates, view);
@@ -54579,11 +57998,14 @@ ${frontPageChooserHTML()}
 				state.rows = rows;
 				state.rowsView = view;
 				state.frontPageRows = defaultList?.rows || rows;
+				state.seen = seenRows;
+				state.railTopics = sidebarTopics(state, state.frontPageRows, defaultList ? defaultList.groups : groups, projection.active ? null : view);
+				if (state.topicsMode && !projection.active) state.railTopics.set(view, projection.topics || []);
 				state.frontPageCandidates = defaultList?.candidates || candidates;
+				state.searchRows = defaultList ? mergeStoriesByURL([...defaultList.rows, ...rows]) : rows;
 				const indexedRows = defaultList ? [...defaultList.candidates, ...candidates] : candidates;
 				state.rowsByURL = new Map(indexedRows.map((row) => [normalizeURL(row.story.url) || row.story.url, row]));
-				state.feedFilterKey = JSON.stringify(cardSettings.hiddenTopics);
-				state.seen = seenRows;
+				state.feedFilterKey = JSON.stringify([cardSettings.hiddenTopics, preferredArticleLanguage(cardSettings.articleLanguage)]);
 				state.listTopicGroups = state.topicsMode ? null : groups;
 				list.replaceChildren();
 
@@ -54591,7 +58013,7 @@ ${frontPageChooserHTML()}
 					const unavailable = frontPageViewUnavailable(feedStates, view);
 					renderAppListMessage(
 						pending ? "Loading Front\u00a0Pages…" : failureText || (filteredEmpty
-							? "No links match your topic filters." : !frontPageTopicRows(allRows, view).length
+							? emptyFrontPageFilterMessage(cardSettings) : !frontPageTopicRows(allRows, view).length
 							? unavailable ? "Could not load Front\u00a0Pages." : "Nothing here right now."
 							: unreadOnly
 								? "All caught up."
@@ -54606,15 +58028,26 @@ ${frontPageChooserHTML()}
 					list.append(notice);
 				}
 
-				const tabCheck = !needTopics && shown.length > 1 ? readerFrontPageTopicGroups(rows, coverage, { includeStories: true }).then((groups) => {
+				const tabCheck = !needTopics && shown.length > 1 ? readerFrontPageTopicGroups(rows, coverage, { includeStories: true, cachedOnly }).then(async (groups) => {
+					const changed = await frontPageLanguageChanged(candidates, cardSettings, languageIndex);
 					if (!isCurrent()) return false;
+					if (changed) {
+						await renderAppList({ cachedOnly: true });
+						return false;
+					}
 					state.listTopicGroups = groups;
-					return Boolean(appTopicProjection(rowsForView(rows, state.seen, appUnreadOpenKey(state)), groups).topics.length);
+					return pending || Boolean(appTopicProjection(rowsForView(rows, state.seen, appUnreadOpenKey(state)), groups).topics.length);
 				}).catch(() => false) : null;
-				paintAppTopicProjection(list, { ...projection, topics: rankFrontPageTopics(topics), hasTopics, tabCheck }, isCurrent);
-				for (const row of projection.rows) {
+				const order = state.timelineSorts.get(view) || "popular";
+				const preferred = order === "popular" && site;
+				const ranked = publisherFirst(sortedTimeline(topics || [], order, true), preferred, (group) => group.rows.some(fromSite));
+				paintAppTopicProjection(list, { ...projection, topics: ranked, hasTopics: hasTopics || pending, tabCheck, cachedOnly }, isCurrent);
+				for (const row of publisherFirst(sortedTimeline(projection.rows, order), preferred, fromSite)) {
 					const unread = rowIsUnread(row, state.seen);
 					const element = renderBrowseRow(row.story, list, 0, {
+						publicPreview: !cachedOnly && appViewIsFrontPage(view) && !collectedPreviewOnOpen(row.collected) &&
+							!deferred.has(topicArticleLinkKey(row.story.url)),
+						look: lookFor(timelineLooks, normalizeURL(row.story.url)),
 						also: row.also,
 						queuedKeys,
 						hideable: true,
@@ -54634,7 +58067,7 @@ ${frontPageChooserHTML()}
 				await paintAppCounts();
 				return { feedStates };
 			};
-			outcome = await loadFrontPageView(view, cardSettings, { force, automatic, redditReady, dueFeedKeys }, paint);
+			outcome = await loadFrontPageView(view, cardSettings, { force, cachedOnly, automatic, redditReady, dueFeedKeys }, paint);
 		}
 
 		if (request !== state.listSeq) return outcome;
@@ -54648,21 +58081,21 @@ ${frontPageChooserHTML()}
 		return outcome;
 	}
 
-	function appInterestCards(rows, groups, coverage, seen, isCurrent) {
+	function appInterestCards(rows, groups, coverage, seen, isCurrent, cachedOnly) {
 		const state = appState;
 		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
 		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
-		return interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen: (view) => chooseAppView(view) });
+		return interestCards(filters, rows, groups, coverage, seen, { isCurrent, cachedOnly, onOpen: (view) => chooseAppView(view) });
 	}
 
-	function interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen }) {
+	function interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen, cachedOnly }) {
 		const leads = filters.map((filter) => {
 			const shown = appViewRows(rows, filter.view, seen);
 			const projection = appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows);
-			return { filter, topic: rankFrontPageTopics(projection.topics || [])[0] || null, story: shown[0]?.story || null };
+			return { filter, topic: sortedTimeline(projection.topics || [], "popular", true)[0] || null, story: sortedTimeline(shown, "popular")[0]?.story || null };
 		});
 		const topics = [...new Map(leads.filter(({ topic }) => topic).map(({ topic }) => [topic.id, topic])).values()];
-		const selection = { view: "all", index: sharedTopicCache?.index, isCurrent, ...appTopicPhotos(topics) };
+		const selection = { view: "all", index: sharedTopicCache?.index, isCurrent, cachedOnly, ...appTopicPhotos(topics) };
 		const holder = document.createElement("div");
 		holder.className = "app-interest-cards";
 		const pending = [];
@@ -54714,6 +58147,21 @@ ${frontPageChooserHTML()}
 		paintAppNext();
 	}
 
+	function sidebarTopics(state, rows, groups, current) {
+		const scoped = new Map();
+		if (!state.topicsMode || !groups?.length) return scoped;
+		const views = ["all", ...state.sourceIds.map((id) => "source:" + id), ...(state.topicIds || []).map((id) => "topic:" + id)];
+		if (state.hasHeadlines) views.push(APP_HEADLINES.view);
+		for (const view of views) {
+			if (view === current) continue;
+			const members = appViewRows(rows, view, state.seen, appUnreadOnly(state, view));
+			if (members.length < 2) continue;
+			const projection = appTopicProjection(members, groups, null, null, sharedTopicCache?.index, undefined, rows);
+			scoped.set(view, projection.topics);
+		}
+		return scoped;
+	}
+
 	async function paintAppCounts() {
 		const state = appState;
 
@@ -54722,9 +58170,10 @@ ${frontPageChooserHTML()}
 		}
 
 		const seq = ++state.countSeq;
-		const [queue, collected] = await Promise.all([
+		const [queue, collected, visits] = await Promise.all([
 			loadQueue(),
 			loadCollected(),
+			state.topicsMode && state.railTopics.size ? load(APP_TOPIC_VISITS_KEY, {}) : null,
 		]);
 
 		if (seq !== state.countSeq) {
@@ -54732,16 +58181,15 @@ ${frontPageChooserHTML()}
 		}
 
 		const counts = appViewCounts(state.frontPageRows, state.seen, state.sourceIds, state.topicIds || []);
-		if (state.view === state.rowsView && state.rows !== state.frontPageRows && state.view.startsWith("topic:")) {
-			const id = state.view.slice("topic:".length);
-			counts.topics[id] = appViewRows(state.rows, state.view, state.seen).filter((row) => rowIsUnread(row, state.seen)).length;
+		if (lastSettings?.webBadge && onStartPage() && typeof navigator.setAppBadge === "function") {
+			navigator.setAppBadge(counts.unread).catch(() => {});
 		}
-
 		paintAppRailFill({
 			queue: queue.length > 0,
 		});
 		const badges = {
-			all: state.unreadViews.has("all") ? counts.unread : counts.all,
+			all: counts.unread,
+			unread: counts.unread,
 			queue: unreadQueueCount(queue),
 			collection: freshCollectedCount(collected),
 		};
@@ -54754,10 +58202,30 @@ ${frontPageChooserHTML()}
 			badges["topic:" + id] = counts.topics[id];
 		}
 
+		if (state.hasHeadlines) {
+			badges[APP_HEADLINES.view] = appViewRows(state.frontPageRows, APP_HEADLINES.view, state.seen, true).length;
+		}
+		if (state.view !== "all" && state.view === state.rowsView && state.rows !== state.frontPageRows && appViewIsFrontPage(state.view)) {
+			badges[state.view] = appViewRows(state.rows, state.view, state.seen, true).length;
+		}
+		if (state.topicsMode) {
+			const visited = new Set(state.visitedTopics);
+			const redirects = sharedTopicCache?.index?.redirects;
+			for (const [id, read] of Object.entries(visits || {})) {
+				if (!read) continue;
+				visited.add(id);
+				if (redirects?.has(id)) visited.add(redirects.get(id));
+			}
+			for (const [view, topics] of state.railTopics) {
+				if (view !== "all" && topics.length) badges[view] = topics.filter((group) =>
+					!appTopicVisitIds(group, visits).some((id) => visited.has(id))).length;
+			}
+		}
+
 		for (const badge of state.ui.shadow.querySelectorAll("[data-app-badge]")) {
 			const value = badges[badge.dataset.appBadge] || 0;
 
-			badge.textContent = value ? (value > 999 ? "999+" : String(value)) : "";
+			badge.textContent = value ? String(value) : "";
 		}
 	}
 
@@ -54801,8 +58269,8 @@ ${frontPageChooserHTML()}
 		}
 
 		const previous = state.seen;
-		state.seen = (await load(STORAGE.seen, {})) || {};
-		const unreadOnly = state.unreadViews.has(state.view);
+		state.seen = (await load(STORAGE.seen, previous)) || {};
+		const unreadOnly = appUnreadOnly(state, state.view);
 		if (unreadOnly && state.topicsMode && !state.listTopic &&
 			(returnedToList && state.open || state.rows.some((row) => rowIsUnread(row, previous) !== rowIsUnread(row, state.seen)))) {
 			renderAppList().catch(console.error);
@@ -54891,14 +58359,21 @@ ${frontPageChooserHTML()}
 		}
 
 		const { bulk, view } = state;
-		let rows = appViewRows(state.rows, view, state.seen);
 		const list = state.ui.shadow.getElementById("app-list-body");
-		if (state.listTopic || list.hasAttribute("data-topic-rows")) {
+		const scoped = state.listTopic || list.hasAttribute("data-topic-rows");
+		const topics = !scoped && state.railTopics.get(view);
+		if (topics?.length && (list.querySelector(".app-topic-row") || (state.topicsMode && !list.querySelector(".app-row")))) {
+			await applyAppTopicVisits({ topics, markAll: true }, () => appState === state);
+			if (appState === state && state.view === view) await renderAppList({ cachedOnly: true });
+			return;
+		}
+		let rows = appViewRows(state.rows, view, state.seen);
+		if (scoped) {
 			const visible = new Set([...list.querySelectorAll(".app-row")].map((row) => row.dataset.appKey));
 			rows = rows.filter(({ story }) => visible.has(normalizeURL(story.url) || story.url));
 		}
 		await markAppRowsRead(rows);
-		if (bulk && state.bulk === bulk && state.unreadViews.has(view)) endAppSelection();
+		if (bulk && state.bulk === bulk && appUnreadOnly(state, view)) endAppSelection();
 	}
 
 	async function markAppRowsRead(candidates) {
@@ -54923,12 +58398,20 @@ ${frontPageChooserHTML()}
 		});
 	}
 
-	async function openAppStory(story, { focus = "", row = null } = {}) {
+	async function openAppStory(story, { focus = "", row = null, restoring = false } = {}) {
 		const state = appState;
 		const url = String(story?.url || "");
 
 		if (!state || !/^https?:/i.test(url)) {
 			return;
+		}
+		if (url.startsWith(START_PAGE_ORIGIN + "/?topic=")) {
+			const id = new URL(url).searchParams.get("topic");
+			if (appTopicArticlePublicId(id)) {
+				const topic = sharedTopicCache?.index?.topics.get(id);
+				openAppTopicArticle({ id, label: topic?.label || story.title, rows: [], extraRows: [] }, { standalone: true });
+				return;
+			}
 		}
 		closeAppTopicArticle();
 
@@ -54942,7 +58425,7 @@ ${frontPageChooserHTML()}
 			return runSync((releaseRead, redditReady) => syncDiscussions(state.ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit: true });
 		}
 
-		const opened = { url, key, row: entry };
+		const opened = { url, key, row: entry, restoring };
 		if (state.open?.key && state.open.key !== key) cancelDiscussionOperations(state.open.key);
 
 		if (appIsPhone() && state.ui.shadow.querySelector("#app").dataset.stage === "list" && !state.moving) {
@@ -54954,6 +58437,12 @@ ${frontPageChooserHTML()}
 		}
 
 		state.open = opened;
+		const address = readerURL(url);
+		rememberReaderSelection(address && !address.username && !address.password ? {
+			url, title: String(story.title || "").slice(0, 512),
+			threads: [entry.story, ...(entry.also || [])].filter(item => item?.id && item.source && (!item.kind || item.kind === "discussion"))
+				.map(({ source, id, descendants, time }) => ({ source, id, descendants, time })),
+		} : null);
 		markCollectedArrival(url)
 			.then((marked) => {
 				if (marked) {
@@ -54970,12 +58459,13 @@ ${frontPageChooserHTML()}
 			setTimeout(() => shell.classList.remove("discussion-entering"), 320);
 		}
 
-		setAppSubject({ url, title: story.title || "" });
+		const headline = timelineHeadline(story, entry.also) || "";
+		setAppSubject({ url, title: headline });
 		state.openTotal = 0;
 		clearAppDiscussion();
 		prepareAppDiscussion(entry, opened).catch(console.error);
 		decorateAppRows(state.ui.shadow.querySelector("#app-list-body"));
-		loadAppArticle(url, story.title || "");
+		loadAppArticle(url, headline);
 		paintAppArticleCoverage(opened).catch(console.error);
 
 		if (appIsPhone()) {
@@ -54990,31 +58480,34 @@ ${frontPageChooserHTML()}
 
 		paintAppChrome();
 
-		markQueueArrival(url).then((marked) => {
+		if (restoring) refreshNextUp(state.ui.shadow).catch(console.error);
+		else markQueueArrival(url).then((marked) => {
 			if (!marked && state.open === opened) return refreshNextUp(state.ui.shadow);
 		}).catch(console.error);
 
 		const liveReddit = usesRedditReadWindow() && redditReadNoticeAccepted && redditReadSourceOn && !freshRedditPage(key) &&
 			Boolean(navigator.userActivation?.isActive);
-		const liveRead = liveReddit ? beginRedditDiscussionRead() : null;
+		const keys = rowReadKeys(entry);
+		const previousSeen = Object.fromEntries(keys.map(key => [key, state.seen[key] || 0]));
+		state.openSeen = previousSeen;
+		if (!restoring) markManySeen(keys).then(() => {
+			if (appState === state) return refreshAppSeen();
+		}).catch(error => console.warn("Could not save Reader read state", error));
 
+		if (!liveReddit) return openAppDiscussion(entry, { focus, previousSeen, force: !restoring });
+
+		let ready, finished;
+		const redditReady = new Promise(resolve => { ready = resolve; });
+		const threadsLoaded = new Promise(resolve => { finished = resolve; });
+		const helper = runRedditReadAction(() => {
+			ready();
+			return threadsLoaded;
+		}, { reuseFresh: true, readerArticle: true }).catch(console.error).finally(ready);
 		try {
-			const previousSeen = await markManySeen(rowReadKeys(entry));
-
-			if (state.open !== opened) return;
-
-			state.openSeen = previousSeen;
-			await refreshAppSeen();
-
-			if (state.open !== opened) return;
-
-			if (liveRead) {
-				await liveRead.run((releaseRead) => state.open === opened ? openAppDiscussion(entry, { focus, previousSeen, onThreadsLoaded: releaseRead }) : undefined);
-			} else {
-				await openAppDiscussion(entry, { focus, previousSeen });
-			}
+			await openAppDiscussion(entry, { focus, previousSeen, redditReady, onThreadsLoaded: finished });
 		} finally {
-			if (liveRead) liveRead.cancel();
+			finished();
+			await helper;
 		}
 	}
 
@@ -55039,6 +58532,7 @@ ${frontPageChooserHTML()}
 		if (!body) {
 			return;
 		}
+		showDiscussionNotepad(appState.ui, false);
 		appState.ui.shadow.querySelector("#panel > .discussion-progress-strip")?.remove();
 
 		const waiting = discussionLoading();
@@ -55081,14 +58575,14 @@ ${frontPageChooserHTML()}
 		}
 		if (thread.source === "x" && ["x.com", "twitter.com"].includes(url.hostname)) {
 			id = /^\/[a-z0-9_]{1,15}\/status\/(\d+)\/?$/i.exec(url.pathname)?.[1];
-			if (id) return { source: "x", id, key: sourceKey("x", id), permalink: url.href, articleURL: source.url };
+			if (id) return { source: "x", id, key: sourceKey("x", id), permalink: url.href, articleURL: source.url, title: thread.title, commentCount: thread.comments };
 		}
 		if (thread.source === "bsky" && url.origin === "https://bsky.app") {
 			const post = /^\/profile\/(did:[a-z0-9:.%-]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+)\/post\/([a-z0-9_-]+)\/?$/i.exec(url.pathname);
 			if (!post) return null;
 			const uri = "at://" + post[1] + "/app.bsky.feed.post/" + post[2];
 			return { source: "bsky", key: sourceKey("bsky", uri), id: uri, actor: post[1], rkey: post[2],
-				permalink: url.href, articleURL: source.url, title: thread.title };
+				permalink: url.href, articleURL: source.url, title: thread.title, commentCount: thread.comments, rootKeys: [bskyKeyFromURI(uri)] };
 		}
 		return id ? knownDiscussionFromFeed({ source: thread.source, id, url: source.url, title: thread.title, descendants: thread.comments }) : null;
 	}
@@ -55098,7 +58592,6 @@ ${frontPageChooserHTML()}
 	const APP_TOPIC_THREAD_BATCH = 8;
 	const APP_TOPIC_THREAD_SAMPLE = 8;
 	const APP_TOPIC_BEST_WAIT_MS = 400;
-	const APP_TOPIC_BEST_MIXED_WAIT_MS = 1600;
 	const APP_TOPIC_BEST_PREVIEW = 4;
 
 	function appTopicUsesBest(reading) {
@@ -55219,7 +58712,11 @@ ${frontPageChooserHTML()}
 
 	async function openAppTopicReader(panel, discussion, automatic, current) {
 		const { source } = discussion;
-		if (source === "lemmy" || source === "reddit" && automatic) return appTopicPagedReader(discussion, source === "reddit");
+		if (source === "lemmy") return appTopicPagedReader(discussion, false);
+		if (source === "reddit" && automatic) {
+			const indexed = await indexedDiscussionReader(source, discussion, panel.controller.signal);
+			return current() ? indexed || appTopicPagedReader(discussion, true) : emptyThreadReader();
+		}
 		if (source === "hn") {
 			const item = await getItem(discussion.id, { strict: true, anonymous: true });
 			if (!item) return emptyThreadReader();
@@ -55233,7 +58730,7 @@ ${frontPageChooserHTML()}
 				},
 			};
 		}
-		if (source !== "bsky") return getSource(source).loadThread(discussion, { anonymous: automatic });
+		if (source !== "bsky") return getSource(source).loadThread(discussion, { anonymous: automatic, signal: panel.controller.signal });
 		let did = discussion.actor;
 		if (!did.startsWith("did:")) {
 			if (!panel.actors.has(did)) panel.actors.set(did, checkedSourceJSON(BSKY_APPVIEW + "/com.atproto.identity.resolveHandle?handle=" + encodeURIComponent(did),
@@ -55374,9 +58871,15 @@ ${frontPageChooserHTML()}
 			const budget = { rows: Math.min(192, Math.max(24, wanted * 3)), pages: Math.min(8, Math.max(2, Math.ceil(wanted / 8))) };
 			let failed = false;
 			if (!state.checkedCache) {
-				const cached = !refresh || localOnly ? await cachedAppTopicReader(discussion, automatic) : null;
+				const indexed = localOnly && panel.published.has(key)
+					? await indexedDiscussionReader(source, discussion, panel.controller.signal, { includeXPost: false }) : null;
 				if (!alive()) return null;
-				if (cached && !cached.empty) startAppTopicReader(state, cached, true);
+				if (indexed) startAppTopicReader(state, indexed, false);
+				else if (!refresh || localOnly) {
+					const cached = await cachedAppTopicReader(discussion, automatic);
+					if (!alive()) return null;
+					if (cached && !cached.empty) startAppTopicReader(state, cached, true);
+				}
 				state.checkedCache = true;
 			}
 			if (!state.reader && localOnly) return { comments: [], restricted: true, localOnly: source === "reddit", more: false };
@@ -55421,7 +58924,7 @@ ${frontPageChooserHTML()}
 	}
 
 	function appTopicCommentNode(reading, entry, row, inFeed) {
-		const { comment, depth } = row;
+		const { comment } = row;
 		const panel = reading.discussionPanel;
 		const item = appTopicArticleNode("li", inFeed ? "app-topic-feed-comment" : "");
 		item.dataset.commentKey = comment.key;
@@ -55429,14 +58932,14 @@ ${frontPageChooserHTML()}
 		item.dataset.articleTitle = entry.source.title;
 		item.tabIndex = -1;
 		item.classList.toggle("app-topic-unread", isNewComment(comment, appState.seen?.[entry.discussion.key]));
-		if (!inFeed && depth) item.dataset.depth = String(depth);
+		if (row.parent) item.dataset.parentKey = row.parent;
 		const main = appTopicArticleNode("div", "comment-main");
 		const meta = appTopicArticleNode("div", "meta comment-attribution app-topic-comment-meta");
-		const author = appTopicArticleNode("span", "comment-author", "Anonymous");
-		if (comment.author) {
-			author.title = comment.authorName || comment.author;
-			author.innerHTML = authorLinkHTML(comment.source, comment.author, comment.authorName);
-		}
+		const gutter = appTopicArticleNode("div", "comment-vote-slot");
+		gutter.innerHTML = sidebarThreadMark(comment, entry.discussion);
+		const author = appTopicArticleNode("span", "comment-author");
+		author.title = comment.authorName || comment.author || "";
+		author.innerHTML = authorLinkHTML(comment.source, comment.author, comment.authorName) || "Anonymous";
 		const site = getSource(entry.thread.source)?.label || entry.thread.source;
 		meta.append(author);
 		if (comment.isOP) meta.append(appTopicArticleNode("span", "op-pill", "OP"));
@@ -55466,14 +58969,12 @@ ${frontPageChooserHTML()}
 			promoteQuotedParagraphs(body);
 		}
 		main.append(meta, body);
-		if (!inFeed && getSource(entry.discussion.source)?.capabilities.vote) {
-			item.classList.add("comment-layout");
-			const gutter = appTopicArticleNode("div", "app-topic-comment-votes");
-			gutter.append(appTopicVoteSlot(entry.discussion, comment.id));
-			item.append(gutter);
-		}
-		item.append(main);
-		const collapse = meta.querySelector(".app-topic-collapse");
+		item.classList.add("comment-layout");
+		gutter.insertAdjacentHTML("beforeend", COMMENT_GUTTER);
+		item.append(gutter, main);
+		const collapse = gutter.querySelector(".comment-gutter");
+		wireCommentCollapse(meta, gutter, collapse);
+		wireCommentMenu(meta, collapse, original.href);
 		collapse.onclick = async () => {
 			const collapsedKeys = await panel.collapsedReady;
 			const collapsed = collapse.getAttribute("aria-expanded") === "true";
@@ -55481,7 +58982,8 @@ ${frontPageChooserHTML()}
 			else collapsedKeys.delete(comment.key);
 			if (!inFeed && panel.focusComment) panel.focusCollapsed.add(comment.key);
 			paintAppTopicCommentCollapse(item, collapsed);
-			panel.paintDetailRows?.();
+			if (inFeed) layoutTopicBranches(panel.list);
+			else panel.paintDetailRows?.();
 			toggleCollapsed(comment.key, collapsed).catch(console.error);
 		};
 		const reply = meta.querySelector(".reply-link");
@@ -55505,10 +59007,9 @@ ${frontPageChooserHTML()}
 		}
 		const focus = meta.querySelector(".focus-link");
 		if (inFeed) {
-			focus.classList.add("app-topic-feed-focus");
-			focus.title = entry.thread.title;
-			focus.dataset.topicDiscussion = entry.discussion.key;
-			focus.onclick = () => openAppTopicDiscussion(reading, entry, focus, row);
+			const menuButton = meta.querySelector(".comment-more");
+			menuButton.dataset.topicDiscussion = entry.discussion.key;
+			focus.onclick = () => openAppTopicDiscussion(reading, entry, menuButton, row);
 		} else {
 			focus.onclick = () => {
 				if (!panel.focusComment) panel.focusReturn = { key: comment.key, top: panel.scroller.scrollTop, offset: item.getBoundingClientRect().top };
@@ -55516,7 +59017,7 @@ ${frontPageChooserHTML()}
 				panel.focusCollapsed = new Set();
 				panel.paintDetailRows();
 				const banner = panel.detail.querySelector(".app-topic-focus-banner");
-				banner.querySelector("button").focus({ preventScroll: true });
+				panel.scroller.querySelector(".focus-mode-badge")?.focus({ preventScroll: true });
 				banner.scrollIntoView({ block: "nearest" });
 			};
 		}
@@ -55525,10 +59026,42 @@ ${frontPageChooserHTML()}
 
 	function paintAppTopicCommentCollapse(item, collapsed) {
 		item.querySelector(".app-topic-comment-body").hidden = collapsed;
-		const toggle = item.querySelector(".app-topic-collapse");
-		toggle.textContent = collapsed ? "[+]" : "[–]";
-		toggle.setAttribute("aria-label", collapsed ? "Expand comment" : "Collapse comment");
-		toggle.setAttribute("aria-expanded", String(!collapsed));
+		paintCommentToggle(item.querySelector(".comment-gutter"), collapsed);
+	}
+
+	function layoutTopicBranches(list, nodes = [...list.children]) {
+		const limit = Number(list.dataset.branchLimit) || 1;
+		const stack = [];
+		const parents = [];
+		const lastChild = new Map();
+		for (const node of nodes) {
+			while (stack.length && (stack.at(-1).dataset.commentKey !== node.dataset.parentKey ||
+				stack.at(-1).dataset.articleUrl !== node.dataset.articleUrl)) stack.pop();
+			const parent = stack.at(-1);
+			const depth = stack.length;
+			if (node.dataset.branch !== String(depth)) {
+				node.querySelector(".branch-parent")?.remove();
+				setCommentBranch(node, depth, parent, node.querySelector(".comment-main"), limit);
+			} else fitCommentBranch(node, limit);
+			if (parent && depth <= limit) lastChild.set(parent, parents.length);
+			parents.push(stack.slice(0, limit));
+			if (!node.querySelector(".app-topic-comment-body").hidden) stack.push(node);
+		}
+		nodes.forEach((node, index) => {
+			node.classList.toggle("has-children", lastChild.has(node));
+			const rails = parents[index].flatMap((parent, n) => lastChild.get(parent) > index ? [n] : []);
+			const key = rails.length ? node.dataset.branch + "/" + rails.join(",") : "";
+			if ((node.dataset.rails || "") === key) return;
+			node.dataset.rails = key;
+			for (const line of node.querySelectorAll(".branch-rail")) line.remove();
+			for (const level of rails) {
+				const line = appTopicArticleNode("span", "branch-rail");
+				line.setAttribute("aria-hidden", "true");
+				line.style.setProperty("--rail-level", level);
+				line.classList.toggle("fork", level + 1 === Number(node.dataset.branch));
+				node.append(line);
+			}
+		});
 	}
 
 	function appTopicCommentGraph(rows) {
@@ -55778,7 +59311,7 @@ ${frontPageChooserHTML()}
 				best.timer = null;
 				best.expired = true;
 				updateAppTopicFeed(reading);
-			}, mixed ? APP_TOPIC_BEST_MIXED_WAIT_MS : APP_TOPIC_BEST_WAIT_MS);
+			}, mixed ? DISCUSSION_SOURCE_WAIT_MS : APP_TOPIC_BEST_WAIT_MS);
 		}
 		if (!best.expired) return [...best.visible.values()];
 		for (const [key, item] of available) {
@@ -55801,50 +59334,70 @@ ${frontPageChooserHTML()}
 			clear.title = "Show all discussions";
 			clear.onclick = () => panel.controls.clearFilter();
 			panel.list = appTopicArticleNode("ol", "app-topic-comments");
+			observeDiscussionSize(panel.list);
 			panel.list.setAttribute("role", "list");
 			panel.list.setAttribute("aria-label", "Comments across discussions");
 			panel.status = appTopicArticleNode("p", "app-topic-feed-status");
 			panel.status.setAttribute("role", "status");
-			panel.retry = appTopicArticleNode("button", "app-topic-feed-more", "Retry comments");
-			panel.retry.type = "button";
-			panel.retry.onclick = () => {
-				for (const { discussion } of appTopicFilteredThreads(panel)) {
-					const hit = panel.results.get(discussion.key);
-					if (hit?.failed) {
-						if (hit.data) { hit.failed = false; hit.deferredAt = null; }
-						else panel.results.delete(discussion.key);
-					}
-				}
-				updateAppTopicFeed(reading);
-			};
 			panel.end = appTopicFeedEnd(reading, feed);
 			panel.compose = appTopicComposer(reading);
 		}
-		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.retry, panel.end, panel.compose.area);
+		if (panel.list.parentElement !== feed) feed.append(panel.feedBanner, panel.list, panel.status, panel.end, panel.compose.area);
 		panel.feedBanner.hidden = !panel.filter || !threads.length;
 		if (!panel.feedBanner.hidden) {
 			const choices = threads.map((entry) => appTopicDiscussionChoice(entry, panel.results.get(entry.discussion.key)?.data?.comments.length));
 			paintAppDiscussionByline(panel.feedBanner.querySelector(".app-discussion-byline"), { type: "discussion" }, choices);
 		}
 		panel.compose.update();
-		paintAppPhoneComposer();
+		paintAppComposer();
 		const focus = feed.getRootNode().activeElement;
 		const waiting = panel.active.size > 0 || reading.pending;
 		let page = best ? appTopicBestPage(reading, rows, threads, waiting) : rows.slice(0, panel.target);
+		const opening = panel.opening ||= {};
+		if (!best && !opening.shown && page.length && waiting) {
+			const ready = new Set(rows.map(item => item.entry.discussion.source));
+			const missing = threads.slice(0, panel.budget).some(({ discussion, thread }) =>
+				!ready.has(discussion.source) && thread.comments !== 0 && !panel.results.has(discussion.key));
+			const delay = missing ? DISCUSSION_SOURCE_WAIT_MS : reading.pending ? DISCUSSION_DISCOVERY_WAIT_MS : 0;
+			if (waitForDiscussionBatch(opening, delay, () => updateAppTopicFeed(reading))) page = [];
+		}
+		if (page.length) {
+			opening.shown = true;
+			clearTimeout(opening.timer);
+		}
 		if (!best && rows.length > panel.target && panel.pageKeys?.size) {
 			const fresh = rows.filter(({ row }) => !panel.pageKeys.has(row.comment.key));
 			const retained = rows.length - fresh.length;
 			const additions = new Set(fresh.slice(0, panel.target - retained));
 			page = rows.filter((item) => panel.pageKeys.has(item.row.comment.key) || additions.has(item));
 		}
+		const voteSlots = new Map();
 		const visible = page.map(({ entry, row, unread }) => {
 			const key = entry.thread.url + "\n" + row.comment.key;
-			if (!panel.nodes.has(key)) panel.nodes.set(key, appTopicCommentNode(reading, entry, row, true));
-			panel.nodes.get(key).classList.toggle("app-topic-unread", unread);
-			const node = panel.nodes.get(key);
+			let node = panel.nodes.get(key);
+			if (!node) {
+				node = appTopicCommentNode(reading, entry, row, true);
+				panel.nodes.set(key, node);
+				const slot = node.querySelector(".reader-comment-vote");
+				if (slot) {
+					if (!voteSlots.has(entry.discussion)) voteSlots.set(entry.discussion, []);
+					voteSlots.get(entry.discussion).push(slot);
+				}
+			}
+			node.classList.toggle("app-topic-unread", unread);
 			paintAppTopicCommentCollapse(node, Boolean(panel.collapsed?.has(row.comment.key)));
 			return node;
 		});
+		layoutTopicBranches(panel.list, visible);
+		for (const [discussion, slots] of voteSlots) {
+			loadVoteState(discussion.source, discussion.id).then(state => {
+				if (appState?.topicArticle !== reading) return;
+				for (const slot of slots) {
+					const id = slot.dataset.hnVoteItemId;
+					renderVoteControls(slot, discussion.id, id, state.get(id));
+				}
+			}).catch(console.error);
+		}
 		if (visible.length !== panel.list.children.length || visible.some((item, i) => panel.list.children[i] !== item)) {
 			const scroll = panel.scroller;
 			const top = Math.max(0, panel.scroller.getBoundingClientRect().top);
@@ -55887,11 +59440,11 @@ ${frontPageChooserHTML()}
 		const more = best ? rows.some(({ row }) => !panel.bestFeed.visible.has(row.comment.key)) : rows.length > panel.target;
 		const short = (best ? visible.length : rows.length) < panel.target;
 		const gathering = best && waiting && short;
-		panel.status.textContent = !threads.length && panel.filter ? "No discussions selected." :
+		panel.status.textContent =
+			!threads.length && panel.filter ? "No discussions selected." :
 			visible.length ? gathering ? "Loading more comments…" : "" : waiting ? "Loading comments…" :
 			untried || expandable ? "No replies found in the discussions checked." : failed ? "Comments couldn’t be loaded." : restricted ? "No comments available here." : "No comments yet.";
 		panel.status.hidden = !panel.status.textContent;
-		panel.retry.hidden = panel.active.size > 0 || !failed || untried || expandable || more;
 		panel.end.hidden = gathering || !(more || untried || expandable) || (short && panel.active.size > 0);
 	}
 
@@ -55955,14 +59508,6 @@ ${frontPageChooserHTML()}
 			refresh: () => { if (reading.discussionPanel?.entries.has(entry.thread.url)) refreshAppTopicThreads(reading, [entry]); } };
 	}
 
-	function appTopicVoteSlot(discussion, id) {
-		const votes = appTopicArticleNode("span", "vote-controls hidden");
-		votes.dataset.hnVoteSource = discussion.source;
-		votes.dataset.hnVoteStoryId = String(discussion.id);
-		votes.dataset.hnVoteItemId = String(id);
-		return votes;
-	}
-
 	function mergeAppTopicThreadRows(previous, data) {
 		const fresh = new Map(data.comments.map((row) => [row.comment.key, row]));
 		const roots = data.rootKeys && new Set(data.rootKeys);
@@ -56001,10 +59546,15 @@ ${frontPageChooserHTML()}
 		panel.results.set(key, { data: { ...data, comments }, limit: Math.max(hit?.limit || APP_TOPIC_THREAD_PAGE, comments.length), failed: data.failed });
 	}
 
+	function removeTopicDetail(panel) {
+		panel.scroller.querySelector(".focus-mode-badge")?.remove();
+		panel.detail?.remove();
+	}
+
 	function paintAppTopicDetail(reading, entry) {
 		const panel = reading.discussionPanel;
 		flushComposerDrafts(panel.detail).catch(console.error);
-		panel.detail?.remove();
+		removeTopicDetail(panel);
 		const region = appTopicArticleNode("section", "app-topic-thread-detail");
 		panel.detail = region;
 		panel.paintDetailRows = null;
@@ -56014,6 +59564,7 @@ ${frontPageChooserHTML()}
 		region.setAttribute("aria-label", "Thread comments");
 		const focusBanner = appTopicFocusBanner();
 		const clearFocus = focusBanner.querySelector("button");
+		const tools = panel.scroller.querySelector(".reader-discussion-tools");
 		const byline = focusBanner.querySelector(".app-discussion-byline");
 		const quote = focusBanner.querySelector(".filter-banner-quote");
 		const paintFocus = (focused, count) => {
@@ -56021,6 +59572,7 @@ ${frontPageChooserHTML()}
 			clearFocus.setAttribute("aria-label", label);
 			clearFocus.title = label;
 			region.toggleAttribute("data-focused", focused);
+			placeFocusButton(clearFocus, focusBanner, tools, focused);
 			paintAppDiscussionByline(byline, { type: focused ? "comment" : "discussion" }, [appTopicDiscussionChoice(entry, count)]);
 			if (!focused) quote.replaceChildren();
 		};
@@ -56034,7 +59586,7 @@ ${frontPageChooserHTML()}
 			panel.focusComment = null;
 			panel.focusReturn = null;
 			panel.paintDetailRows?.();
-			const target = previous && region.querySelector('[data-comment-key="' + CSS.escape(previous.key) + '"] .focus-link') || clearFocus;
+			const target = previous && region.querySelector('[data-comment-key="' + CSS.escape(previous.key) + '"] .comment-more') || clearFocus;
 			target.focus({ preventScroll: true });
 			if (previous) {
 				const row = target.closest("[data-comment-key]");
@@ -56051,13 +59603,11 @@ ${frontPageChooserHTML()}
 		const content = appTopicArticleNode("div", "app-topic-thread-content");
 		const status = appTopicArticleNode("span", "", "Loading comments…");
 		const list = appTopicArticleNode("ol", "app-topic-comments");
+		observeDiscussionSize(list);
 		list.hidden = true;
 		const more = appTopicArticleNode("button", "more-replies app-topic-thread-more", "Show more replies");
-		const retry = appTopicArticleNode("button", "more-replies", "Retry comments");
-		for (const button of [more, retry]) {
-			button.type = "button";
-			button.hidden = true;
-		}
+		more.type = "button";
+		more.hidden = true;
 		content.append(status, list);
 		const discussion = entry.discussion;
 		region.append(focusBanner, content);
@@ -56065,7 +59615,7 @@ ${frontPageChooserHTML()}
 		const feed = panel.scroller.querySelector(".app-topic-feed");
 		feed.hidden = true;
 		feed.after(region);
-		paintAppPhoneComposer();
+		paintAppComposer();
 		refreshSaveControls().catch(console.error);
 		const key = entry.discussion.key;
 		const current = () => appState?.topicArticle === reading && !panel.controller.signal.aborted && panel.entries.has(entry.thread.url) &&
@@ -56101,6 +59651,7 @@ ${frontPageChooserHTML()}
 				if (!folded) (families.get(id) || []).forEach(append);
 			};
 			(families.get(null) || []).forEach(append);
+			layoutTopicBranches(list, visible);
 			if (list.children.length !== visible.length || visible.some((node, index) => node !== list.children[index])) {
 				const focus = region.getRootNode().activeElement;
 				const focusKey = list.contains(focus) && focus.closest("[data-comment-key]")?.dataset.commentKey;
@@ -56135,13 +59686,13 @@ ${frontPageChooserHTML()}
 			const busy = expanding ? more : content;
 			busy.setAttribute("aria-busy", "true");
 			more.disabled = true;
-			retry.disabled = true;
 			panel.controls.update();
 			const [loaded, collapsed] = await Promise.all([cached ||
 				readAppTopicComments(panel, discussion, nextLimit, false, current, Boolean(revision)).catch(() => null), panel.collapsedReady]);
 			if (!current() || revision !== panel.revisions.get(key)) return;
 			const previous = new Map(rows.map((row) => [row.comment.key, row]));
 			const origin = initial && panel.origin;
+			if (!loaded && !hit?.comments.length) panel.results.set(key, { failed:true, limit });
 			if (initial) {
 				data = loaded || hit;
 				rows = [...(data?.comments || [])];
@@ -56188,13 +59739,9 @@ ${frontPageChooserHTML()}
 			status.textContent = rows.length || data?.more ? "" : data?.restricted ? "No comments available here." : data ? "No comments yet." : "Comments couldn’t be loaded.";
 			more.hidden = !data?.more;
 			if (!more.hidden && !more.isConnected) content.append(more);
-			more.textContent = data?.failed || expanding && !loaded ? "Retry more replies" : "Show more replies";
-			retry.hidden = Boolean(loaded) || expanding;
-			if (retry.hidden) retry.remove();
-			else if (!retry.isConnected) content.append(retry);
+			more.textContent = "Show more replies";
 			for (const element of [more, content]) element.removeAttribute("aria-busy");
 			more.disabled = false;
-			retry.disabled = false;
 			const anchored = nodes.get(anchor);
 			if (anchored?.isConnected) scroller.scrollTop += anchored.getBoundingClientRect().top - anchorTop;
 			if (mode === "refresh" && loaded) refreshAppTopicFeedThread(reading, entry, loaded);
@@ -56210,7 +59757,6 @@ ${frontPageChooserHTML()}
 			}
 		};
 		more.onclick = () => load("more").catch(console.error);
-		retry.onclick = () => refreshAppTopicThreads(reading, [entry]);
 		panel.refreshDetail = () => load("refresh").catch(console.error);
 		load("open").catch(console.error);
 		return clearFocus;
@@ -56245,7 +59791,10 @@ ${frontPageChooserHTML()}
 
 	function mountAppTopicControls(reading) {
 		const panel = reading.discussionPanel;
-		const controls = panel.scroller.querySelector(".app-discussion-actions");
+		const header = panel.scroller.querySelector(".reader-discussion-head");
+		const controls = header.querySelector(".app-discussion-actions");
+		showDiscussionNotepad(panel, Boolean(reading.settings.notepad), reading);
+		panel.controller.signal.addEventListener("abort", () => panel.notepadSession?.action({ action: "flush" }), { once: true });
 		const sort = commentSortControl("app-topic-comment-sort", (_, settings) => {
 			if (appState.topicArticle !== reading) return;
 			panel.pageFrom = null;
@@ -56256,13 +59805,13 @@ ${frontPageChooserHTML()}
 			panel.paintDetailRows?.();
 			updateAppTopicFeed(reading);
 		});
-		const sortSlot = appTopicArticleNode("span", "app-discussion-sort");
+		const sortSlot = panel.scroller.querySelector(".app-discussion-sort");
 		sortSlot.append(sort.element);
 		const sources = appTopicArticleNode("span", "app-discussion-meta");
 		const anchor = appTopicArticleNode("span", "source-menu-anchor");
-		const sourceButton = appTopicArticleNode("button", "app-head-icon");
+		const sourceButton = appTopicArticleNode("button", "page-header-disclosure app-head-icon");
 		sourceButton.type = "button";
-		sourceButton.innerHTML = APP_DISCUSSIONS_ICON;
+		sourceButton.innerHTML = SIDEBAR_SOURCES_ICON;
 		sourceButton.title = "Discussion sources";
 		sourceButton.setAttribute("aria-label", sourceButton.title);
 		sourceButton.setAttribute("aria-expanded", "false");
@@ -56276,7 +59825,7 @@ ${frontPageChooserHTML()}
 		arrow.setAttribute("aria-hidden", "true");
 		anchor.append(sourceButton, menu, arrow);
 		sources.append(anchor);
-		controls.append(sortSlot, sources);
+		controls.prepend(sources);
 		const sourceState = { expanded: new Map() };
 		let menuScroll = 0;
 		let menuEvents;
@@ -56300,24 +59849,25 @@ ${frontPageChooserHTML()}
 			sort.paint(reading.settings.commentSort, reading.settings.newCommentsFirst);
 			sourceButton.classList.toggle("is-filtered", Boolean(panel.filter));
 			if (menu.classList.contains("hidden")) return;
-			const stories = panel.ranked.map(({ discussion, thread }) => ({ ...discussion, label: thread.title,
+			const stories = panel.ranked.map(({ discussion, thread }) => ({ ...discussion, title: thread.title || discussion.title, label: thread.title,
 				permalink: thread.url, commentCount: Math.max(thread.comments || 0, panel.results.get(discussion.key)?.data?.comments.length || 0) }));
-			const next = JSON.stringify(stories.map((story) => [story.key, story.label, story.permalink, story.commentCount]));
+			const missing = new Set(stories.filter(story => {
+				const result = panel.results.get(story.key);
+				return (result?.failed || result?.data?.restricted) && !result?.data?.comments.length;
+			}).map(story => story.key));
+			const next = JSON.stringify(stories.map((story) => [story.key, story.label, story.permalink, story.commentCount, missing.has(story.key)]));
 			if (next !== signature || !menu.firstChild) {
 				const focused = menu.getRootNode().activeElement;
 				const focusId = menu.contains(focused) ? focused.id : "";
 				if (menu.firstChild) menuScroll = menu.scrollTop;
 				const choices = appTopicArticleNode("div");
-				choices.innerHTML = sourceMenuHTML(stories, sourceState, { id: menu.id, liveKeys: [] });
-				const total = stories.reduce((sum, story) => sum + story.commentCount, 0);
-				const top = appDiscussionSourcesHead(menu, () => {
+				choices.innerHTML = sourceMenuHTML(stories, sourceState, { id: menu.id, missing });
+				menu.replaceChildren(...choices.firstElementChild.children);
+				appendSourceActions(menu, () => {
 					const selected = panel.entries.get(panel.selected);
 					close(true);
 					refreshAppTopicThreads(reading, selected ? [selected] : appTopicFilteredThreads(panel));
 				});
-				menu.replaceChildren(top, ...choices.firstElementChild.children);
-				const hint = appTopicArticleNode("div", "settings-option-hint app-discussion-summary", pluralize(total, "comment") + " across " + pluralize(stories.length, "discussion"));
-				(menu.querySelector("[data-select-all]") || top).after(hint);
 				signature = next;
 				menu.scrollTop = menuScroll;
 				fit();
@@ -56352,7 +59902,10 @@ ${frontPageChooserHTML()}
 			update();
 			rememberSourceGroups(menu, sourceState);
 			root.addEventListener("pointerdown", (e) => { if (!e.composedPath().includes(anchor)) close(); }, { signal });
-			root.addEventListener("scroll", (e) => { if (!menu.contains(e.target)) fit(); }, { capture: true, passive: true, signal });
+			root.addEventListener("scroll", (e) => {
+				if (e.target === panel.scroller) close();
+				else if (!menu.contains(e.target)) fit();
+			}, { capture: true, passive: true, signal });
 			window.addEventListener("scroll", fit, { passive: true, signal });
 			window.addEventListener("resize", fit, { signal });
 			const observer = new ResizeObserver(fit);
@@ -56455,7 +60008,8 @@ ${frontPageChooserHTML()}
 		});
 		panel.scroller = scroller;
 		panel.entries = new Map();
-		const published = new Set((reading.remote?.sources || []).flatMap((source) => source.discussions.map((thread) => thread.url)));
+		const published = new Set((reading.remote?.sources || []).flatMap((source) =>
+			source.discussions.filter((thread) => thread.provenance !== "publisher").map((thread) => thread.url)));
 		const publicReddit = new Set();
 		for (const post of frontPageRowStories([...new Set([...appState.frontPageCandidates, ...appState.frontPageRows])])) {
 			if (post?.source === "reddit" && post.id && (!post.kind || post.kind === "discussion")) {
@@ -56465,6 +60019,7 @@ ${frontPageChooserHTML()}
 		panel.published = new Set();
 		const unique = new Map();
 		for (const source of article.sources) for (const thread of source.discussions) {
+			if (thread.provenance === "publisher") continue;
 			const discussion = appTopicKnownThread(reading, { source, thread });
 			if (!discussion) continue;
 			if (published.has(thread.url) || thread.source === "reddit" && publicReddit.has(topicArticleLinkKey(source.url) + "\n" + discussion.id)) {
@@ -56484,7 +60039,7 @@ ${frontPageChooserHTML()}
 		rankAppTopicDiscussions(reading);
 		if (panel.selected && !panel.entries.has(panel.selected)) {
 			panel.selected = null;
-			panel.detail?.remove();
+			removeTopicDetail(panel);
 			panel.detail = null;
 			panel.paintDetailRows = null;
 			panel.refreshDetail = null;
@@ -56498,6 +60053,7 @@ ${frontPageChooserHTML()}
 		const entry = panel?.entries.get(thread.url);
 		if (!entry || appState.topicArticle !== reading || !reading.settings?.sources?.[thread.source]) return false;
 		if (thread.source === "x" && !panel.results.get(entry.discussion.key)?.data?.comments.length) return false;
+		if (appState.ui.shadow.getElementById("app").classList.contains("topic-discussion-hidden")) appState.togglePane("discussion");
 		if (!panel.selected) panel.returnScroll = panel.scroller.scrollTop;
 		panel.returnAnchor = anchor;
 		panel.origin = origin;
@@ -56522,7 +60078,7 @@ ${frontPageChooserHTML()}
 		panel.focusComment = null;
 		panel.focusReturn = null;
 		flushComposerDrafts(panel.detail).catch(console.error);
-		panel.detail?.remove();
+		removeTopicDetail(panel);
 		panel.detail = null;
 		panel.paintDetailRows = null;
 		panel.refreshDetail = null;
@@ -56530,8 +60086,8 @@ ${frontPageChooserHTML()}
 		if (!restoreFocus) return true;
 		let anchor = panel.returnAnchor;
 		if (!anchor?.getClientRects().length) {
-			if (anchor?.matches(".app-topic-feed-focus")) {
-				const controls = [...panel.list.querySelectorAll(".app-topic-feed-focus")];
+			if (anchor?.matches(".comment-more[data-topic-discussion]")) {
+				const controls = [...panel.list.querySelectorAll(".comment-more[data-topic-discussion]")];
 				const key = anchor.dataset.topicDiscussion;
 				anchor = controls.find((item) => item.dataset.topicDiscussion === key && item.closest("[data-comment-key]")?.dataset.commentKey === originalKey) ||
 					controls.find((item) => item.dataset.topicDiscussion === key) || controls[0];
@@ -56549,6 +60105,7 @@ ${frontPageChooserHTML()}
 	}
 
 	function disposeAppTopicDiscussions(reading) {
+		clearTimeout(reading?.discussionPanel?.opening?.timer);
 		flushComposerDrafts(reading?.discussionPanel?.scroller).catch(console.error);
 		reading?.discussionPanel?.controller.abort();
 	}
@@ -56662,7 +60219,7 @@ ${frontPageChooserHTML()}
 		const state = appState;
 		const ui = state.ui;
 		const url = state.open?.url;
-		const generation = ++sidebarGeneration;
+		++sidebarGeneration;
 		const opened = state.open;
 		const current = () => appState === state && state.open === opened;
 		const operation = beginSyncOperation("discussion", { redditReady });
@@ -56682,10 +60239,10 @@ ${frontPageChooserHTML()}
 
 		try {
 			const settings = await loadSettings();
-			const threads = appRowThreads(row, settings);
 			if (!current()) return;
+			const threads = appRowThreads(row, settings);
 			if (force) forgetSyncedItems([...(discussionViewCache.get(openPageKey()) || []), ...threads.filter((story) => story.source === "hn").map(hnDiscussion)]);
-			const stream = createDiscussionStream(ui, { onThreadsLoaded, settings, refresh: force, operation });
+			const stream = createDiscussionStream(ui, { arrival: !opened.restoring, onThreadsLoaded, settings, refresh: force, operation });
 			const found = await discoverAll(pageAddresses(), settings, { force, known: threads, saved: discussionViewCache.get(openPageKey()) || [], onPartial: stream.offer, operation });
 			const loaded = await resolveDiscussions(found);
 
@@ -56751,7 +60308,12 @@ ${frontPageChooserHTML()}
 		const state = appState;
 		const holder = state?.ui.shadow.querySelector("#app-article-actions");
 		const mobileVotes = state?.ui.shadow.getElementById("app-mobile-votes");
-		const story = state?.open?.row?.story;
+		const topic = state?.topicArticle;
+		const story = topic?.publicId ? {
+			url: START_PAGE_ORIGIN + "/?topic=" + encodeURIComponent(topic.publicId),
+			title: topic.group.label,
+			site: START_PAGE_HOST,
+		} : state?.open?.row?.story;
 
 		if (!holder) {
 			return;
@@ -56788,7 +60350,7 @@ ${frontPageChooserHTML()}
 				});
 
 		holder.innerHTML = `<span class="app-head-group app-head-reading">${saveControl}</span>`;
-		holder.querySelector('[data-item-action="save"]')?.classList.add("app-head-icon", "app-article-disc");
+		holder.querySelector('[data-item-action="save"]')?.classList.add("app-head-icon");
 
 		const titleActions = () => {
 			for (const button of holder.querySelectorAll("button")) {
@@ -56862,8 +60424,7 @@ ${frontPageChooserHTML()}
 			return;
 		}
 
-		const room = toggle.closest("#app-chin") ? shadow.getElementById("app") : pane;
-		placeAppPopover(menu, toggle, room, shadow.getElementById("app-view-arrow"), true);
+		placeAppPopover(menu, toggle, pane, shadow.getElementById("app-view-arrow"), toggle.getBoundingClientRect().top > window.innerHeight / 2);
 	}
 
 	function placeAppPopover(menu, toggle, room, arrow, preferAbove = false) {
@@ -56901,6 +60462,7 @@ ${frontPageChooserHTML()}
 		const shadow = appState.ui.shadow;
 		const open = shadow.querySelector("#app-article-open");
 
+		appState.observeArticle?.();
 		paintAppArticleActions();
 		shadow.querySelector("#app-view-toggle").hidden = !url && !appState.topicArticle;
 
@@ -56918,6 +60480,7 @@ ${frontPageChooserHTML()}
 
 		if (article) {
 			article.dead = true;
+			article.finishFirstDisplay?.();
 			clearInterval(article.helloTimer);
 			clearTimeout(article.graceTimer);
 			clearTimeout(article.capTimer);
@@ -56989,6 +60552,7 @@ ${frontPageChooserHTML()}
 			probeView: 0,
 		};
 
+		article.firstDisplay = new Promise(resolve => { article.finishFirstDisplay = resolve; });
 		state.article = article;
 		pane.dataset.mode = "wait";
 		paintReaderMenu();
@@ -57209,7 +60773,7 @@ ${frontPageChooserHTML()}
 
 		if (response.ok && !probe.pdf && (article.http || probe.refused || article.reply)) {
 			article.reader = extractReaderArticle(response.text, response.finalUrl || article.url);
-			rememberLookIfMissing(article.url, lookFromHTML(response.text, response.finalUrl || article.url)).catch(console.error);
+			rememberLookIfMissing(article.url, lookFromHTML(response.text, response.finalUrl || article.url, parseResponseHeaders(response.headers).get("content-language"), article.url)).catch(console.error);
 			probe.readerChars = article.reader?.chars || 0;
 		}
 
@@ -57226,6 +60790,7 @@ ${frontPageChooserHTML()}
 		const pane = appState.ui.shadow.querySelector("#app-article-body");
 
 		article.mode = mode;
+		article.finishFirstDisplay?.();
 		pane.dataset.mode = mode;
 		paintReaderMenu();
 		paintAppBarActions();
@@ -57679,9 +61244,9 @@ ${frontPageChooserHTML()}
 
 		card.append(title, note, actions);
 		pane.appendChild(card);
-		loadSettings()
-			.then((settings) => {
-				if (settings.sidebarEnabled === false) {
+		Promise.all([loadSettings(), isSiteBlocked(article.url)])
+			.then(([settings, blocked]) => {
+				if (settings.sidebarEnabled === false || blocked) {
 					open.textContent = "Open in a new tab";
 				}
 			})
@@ -58287,18 +61852,13 @@ ${frontPageChooserHTML()}
 		const shadow = appState.ui.shadow;
 
 		if (!shadow.getElementById("app-view-menu").hidden) return () => setAppViewMenuOpen(false, true);
-		if (!shadow.querySelector("#app-search-page").hidden || !shadow.querySelector("#app-row-menu").hidden) {
-			return () => {
-				setAppSearchOpen(false);
-				closeAppRowMenu();
-			};
-		}
+		if (!shadow.querySelector("#app-row-menu").hidden) return closeAppRowMenu;
 
 		const topicMenu = shadow.querySelector('.app-topic-controls :is(.settings-select-toggle, .source-menu-anchor > button)[aria-expanded="true"]');
 		if (topicMenu) return () => topicMenu.click();
 		if (appState.bulk) return () => endAppSelection({ refocus: true });
-		if (shadow.getElementById("app").hasAttribute("data-compose-open")) return () => {
-			setAppPhoneComposer(false);
+		if (shadow.getElementById("app-bar-compose").getAttribute("aria-expanded") === "true") return () => {
+			setAppComposer(false);
 			shadow.getElementById("app-bar-compose").focus({ preventScroll: true });
 		};
 		if (appState.topicArticle && !appIsPhone()) return returnFromAppTopicArticle;
@@ -58314,13 +61874,13 @@ ${frontPageChooserHTML()}
 						closeAppMenus();
 						openAppSearch();
 					},
-		"front-pages": () => appShortcutPane("list", "#app-toggle-list"),
+		"front-pages": () => appShortcutPane("list", "#app-toggle-sidebar"),
 		discussion: () => appIsPhone() ? appShortcutPress("#app-bar-discussion") : appShortcutPane("discussion", "#app-toggle-discussion"),
 		sidebar: () => null,
 		settings: () => appShortcutSettings(),
 		shortcuts: () => appShortcutSettings("shortcuts"),
 		save: () => {
-			const control = appShortcutControl(appUsesFloatingControls() ? "#app-bar-save" : '#app-article-actions [data-item-action="save"]');
+			const control = appShortcutControl(appIsPhone() ? "#app-bar-expand" : '#app-article-actions [data-item-action="save"]');
 			const button = appState.ui.shadow.querySelector('#app-article-actions [data-item-action="save"]');
 
 			return control && button ? () => submitItemAction(button).catch(console.error) : null;
@@ -58331,7 +61891,7 @@ ${frontPageChooserHTML()}
 		"open-original": () => {
 			const url = appState.open?.url;
 
-			return url && appViewMenuToggle(appState.ui.shadow)?.getClientRects().length
+			return url && appShortcutControl(appIsPhone() ? "#app-bar-expand" : "#app-view-toggle")
 				? () => {
 						rememberAppArrival(url).catch(console.error);
 						window.open(url, "_blank", "noopener");
@@ -58447,7 +62007,7 @@ ${frontPageChooserHTML()}
 
 		if (action?.id === "search" && isSidebarVisible() && sidebarUI?.browseHome && isBrowsing(sidebarUI) && !isFrameField(event.composedPath()[0]) && sidebarUI.shadow.querySelector("#app-settings-modal")?.hidden) {
 			event.preventDefault();
-			openBrowseSearch(sidebarUI).catch(console.error);
+			setBrowseSearchOpen(sidebarUI, true);
 			return;
 		}
 
@@ -59094,16 +62654,6 @@ ${frontPageChooserHTML()}
 
 	const READER_DATE = /\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?,?\s+\d{4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4})\b/i;
 	const READER_DATE_GLUED = new RegExp(READER_DATE.source.replace(/^\\b/, ""), "i");
-
-	function readerURL(value, base) {
-		try {
-			const url = new URL(String(value || "").trim(), base);
-
-			return url.protocol === "http:" || url.protocol === "https:" ? url : null;
-		} catch {
-			return null;
-		}
-	}
 
 	function firstSrcsetURL(srcset) {
 		return (
@@ -61974,7 +65524,14 @@ ${frontPageChooserHTML()}
 	}
 
 	function appViewRows(rows, view, seen, unreadOnly = false, retained = "") {
-		if (String(view).startsWith("source:")) {
+		if (view === "today") {
+			const day = new Date();
+			const start = day.setHours(0, 0, 0, 0) / 1000;
+			const end = day.setDate(day.getDate() + 1) / 1000;
+			rows = rows.filter(({ story }) => story.time >= start && story.time < end);
+		} else if (view === "top-stories") {
+			rows = rows.filter((row) => row.onHeadlines || [row.story, ...(row.also || [])].some((story) => !story.topic));
+		} else if (String(view).startsWith("source:")) {
 			const sourceId = view.slice("source:".length);
 			rows = rows.filter((row) => rowCarriesSource(row, sourceId));
 		} else if (String(view).startsWith("topic:")) {
@@ -62045,19 +65602,21 @@ ${frontPageChooserHTML()}
 		return next;
 	}
 
-	async function markManySeen(keys) {
-		const seen = (await load(STORAGE.seen, {})) || {};
-		const { next, previous } = markKeysSeen(seen, keys, Math.floor(Date.now() / 1000));
-
-		await save(STORAGE.seen, next);
-
-		return previous;
+	function mutateSeenTimes(change) {
+		return withSharedStorageLock("seen-times", async (lease) => {
+			const seen = (await GM.getValue(STORAGE.seen, {})) || {};
+			const { next, previous } = await change(seen);
+			if (next) await lease.commit(() => save(STORAGE.seen, next));
+			return previous;
+		});
 	}
 
-	async function restoreManySeen(previous) {
-		const seen = (await load(STORAGE.seen, {})) || {};
+	function markManySeen(keys) {
+		return mutateSeenTimes((seen) => markKeysSeen(seen, keys, Math.floor(Date.now() / 1000)));
+	}
 
-		await save(STORAGE.seen, restoreSeen(seen, previous));
+	function restoreManySeen(previous) {
+		return mutateSeenTimes((seen) => ({ next: restoreSeen(seen, previous) }));
 	}
 
 	// -------------------------
@@ -62173,6 +65732,9 @@ ${frontPageChooserHTML()}
 	// -------------------------
 
 	async function init() {
+		if (await resumeProviderSignIn()) return;
+		watchBrowserProviderAccount();
+		watchBrowserProviderSignOut();
 		if (await dispatchReadHelperCleanup()) return;
 		if (await dispatchXSearchWindow()) return;
 		if (await dispatchRedditReadWindow()) return;
@@ -62216,7 +65778,7 @@ ${frontPageChooserHTML()}
 		}
 
 		if (onStartPage()) {
-			const section = location.hash.match(/^#settings\/(account|collection|filters|sidebar)$/)?.[1];
+			const section = location.hash.match(/^#settings\/(account|general|appearance|notifications|collection|content|sources|filters|sidebar|shortcuts|disclosures)$/)?.[1];
 			const library = location.hash.match(/^#library\/(collection|queue)$/)?.[1];
 			if (section) await runSettingsWindow(section);
 			else if (library) await runSidebarLibrary(library);

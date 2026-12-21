@@ -36,7 +36,7 @@ const issue = {
 	],
 };
 
-function openReader({ catalogPages = [], catalogTopics = [], artwork, theme = "auto", responses = [{ match: (url) => url === articleURL, json: issue }], mapIndex = (index) => index, ...options } = {}) {
+function openReader({ accentColor, catalogPages = [], catalogTopics = [], artwork, theme = "auto", responses = [{ match: (url) => url === articleURL, json: issue }], mapIndex = (index) => index, ...options } = {}) {
 	const now = Date.now();
 	const index = {
 		version: 1, generatedAt: new Date(now).toISOString(), topics: [{ ...topic, image: artwork }, ...catalogTopics],
@@ -48,19 +48,23 @@ function openReader({ catalogPages = [], catalogTopics = [], artwork, theme = "a
 	}));
 	return launchApp({
 		sharedStore: true,
-		settings: { theme, updateCheck: false, sourceRefreshMinutes: 0, sources: { hn: true }, frontPageMode: "topics", frontPageTopics: ["technology"] },
+		settings: { accentColor, theme, updateCheck: false, sourceRefreshMinutes: 0, sources: { hn: true }, frontPageMode: "topics", frontPageTopics: ["technology"] },
 		values: { "HNewhere:app_panes": { list: true, discussion: true }, "HNewhere:frontpage_feed:technology/hn/front/": { timestamp: now, stories } },
 		responses: [{ match: (url) => url === catalogURL, get json() { return mapIndex(index); } }, ...responses],
 		...options,
 	});
 }
 
-for (const [theme, system, paper, scheme, background, buttonBackground] of [
-	["auto", "light", "night", "dark", "rgb(18, 18, 18)", "rgb(30, 30, 30)"],
-	["dark", "light", "sepia", "light", "rgb(244, 236, 216)", "rgb(235, 224, 198)"],
-	["light", "dark", "gray", "dark", "rgb(74, 74, 76)", "rgb(60, 60, 62)"],
+for (const [theme, system, paper, scheme, background] of [
+	["auto", "light", "night", "dark", "rgb(18, 18, 18)"],
+	["dark", "light", "sepia", "light", "rgb(244, 236, 216)"],
+	["light", "dark", "gray", "dark", "rgb(74, 74, 76)"],
 ]) test(`topic Sort and Sources keep app typography with Aa ${paper} and ${theme} app appearance`, async (t) => {
-	const { browser, page, errors } = await openReader({ theme, colorScheme: system });
+	const { browser, page, errors } = await openReader({
+		accentColor: "#6334b2", theme, colorScheme: system,
+		extraStories: [{ id: 9410, url: issue.sources[0].url, title: issue.sources[0].discussions[0].title, comments: 3 }],
+	});
+	page.setDefaultTimeout(4000);
 	t.after(() => browser.close());
 	const address = "https://backchnnl.app/?topic=" + encodeURIComponent(topic.id);
 	await page.goto(address);
@@ -72,6 +76,7 @@ for (const [theme, system, paper, scheme, background, buttonBackground] of [
 	const style = (locator, property, pseudo) => locator.evaluate((node, [key, part]) => getComputedStyle(node, part)[key], [property, pseudo]);
 	const list = page.locator("#app-list");
 	const appColor = await style(list, "backgroundColor");
+	await sort.waitFor();
 	const originalSize = parseFloat(await style(sort, "fontSize"));
 	const uiFace = await style(page.locator("#app"), "fontFamily");
 	await sources.click();
@@ -94,19 +99,23 @@ for (const [theme, system, paper, scheme, background, buttonBackground] of [
 	assert(await appearance.evaluate((node) => node.getRootNode().activeElement === node));
 	const ink = await style(article, "color");
 	const face = await style(article, "fontFamily");
-	const accent = await style(article.locator(".app-topic-cite").first(), "color");
+	const tab = article.locator('.discussion-switch [aria-pressed=true]');
+	const accent = await style(tab, "backgroundColor");
+	const contrast = await style(tab, "color");
+	const [r, g, b] = accent.match(/[\d.]+/g).map(Number);
+	assert(b > r && r > g, "Discussion retains the selected purple on each paper");
 	const secondary = await style(article.locator(".bc-reader-byline"), "color");
 	const rule = await style(article.locator(".bc-reader-head"), "borderBottomColor");
 	assert.equal(await style(page.locator(".app-topic-article-scroll"), "backgroundColor"), background);
 	assert.equal(await style(list, "backgroundColor"), appColor);
-	assert.equal(await style(sort, "backgroundColor"), buttonBackground);
-	assert.equal(await style(sort, "borderTopColor"), rule);
-	assert.equal(await style(sort.locator("[aria-hidden]"), "color"), ink);
+	assert.equal(await style(sort, "backgroundColor"), accent);
+	assert.equal(await style(sort, "borderTopStyle"), "none");
+	assert.equal(await style(sort, "color"), contrast);
 	assert.equal(await style(article.locator(".page-sort-label"), "color"), secondary);
 	assert.notEqual(face, uiFace);
 	assert.equal(await style(sort, "fontFamily"), uiFace);
 	assert.equal(parseFloat(await style(sort, "fontSize")), originalSize);
-	assert.equal(await style(sources, "color"), secondary);
+	assert.equal(await style(sources, "color"), ink);
 
 	await sort.press("ArrowDown");
 	const options = article.getByRole("menu", { name: "Sort" });
@@ -117,37 +126,47 @@ for (const [theme, system, paper, scheme, background, buttonBackground] of [
 	assert.equal(await style(selected, "color", "::before"), ink);
 	assert.notEqual(await style(selected, "fontFamily"), face);
 	assert.equal(await style(selected, "fontSize"), "12px");
-	assert.equal(await style(selected, "outlineColor"), accent);
+	const interaction = await tab.evaluate(el => {
+		const probe = document.createElement("span");
+		probe.style.color = "var(--accent)";
+		el.append(probe);
+		const color = getComputedStyle(probe).color;
+		probe.remove();
+		return color;
+	});
+	assert.equal(await style(selected, "outlineColor"), interaction);
 	assert.notEqual(await style(selected, "backgroundColor"), await style(options.getByRole("menuitemradio", { checked: false }).first(), "backgroundColor"));
 	await selected.press("Escape");
 	assert.equal(page.url(), address);
 	assert(await sort.evaluate((node) => node.getRootNode().activeElement === node));
 	await sources.press("Enter");
-	const all = menu.getByRole("checkbox", { name: "All sources" });
+	const all = menu.getByRole("checkbox", { name: /Hacker\sNews/ });
 	assert.equal(await style(menu, "backgroundColor"), background);
 	assert.equal(await style(menu, "borderTopColor"), rule);
 	assert.equal(await style(menu, "colorScheme"), scheme);
 	assert.equal(await style(article.locator(".app-drop-arrow"), "backgroundColor"), background);
 	assert.equal(await style(article.locator(".app-drop-arrow"), "borderLeftColor"), rule);
-	assert.equal(await style(sources, "color"), accent);
+	assert.equal(await style(sources, "backgroundColor"), accent);
+	assert.equal(await style(sources, "color"), contrast);
 	assert.equal(await style(menu.locator(".choice-label").first(), "color"), ink);
 	assert.equal(await style(menu.locator(".choice-label").first(), "fontFamily"), uiFace);
-	assert.equal(await style(menu.locator(".app-discussion-summary"), "color"), secondary);
-	assert.equal(await style(menu.locator(".discussion-thread-link").first(), "color"), accent);
+	assert.equal(await menu.locator(".app-discussion-summary").count(), 0);
+	const original = menu.locator('.discussion-thread-link[href="' + issue.sources[0].discussions[0].url + '"]');
+	assert.equal(await original.getAttribute("title"), issue.sources[0].discussions[0].title);
+	await original.hover();
+	assert.equal(await style(original, "color"), interaction);
 	const pill = menu.locator(".source-menu-count").first();
 	assert.equal(await style(pill, "fontFamily"), uiFace);
 	assert.equal(await style(pill, "fontSize"), "10px");
 	assert.equal(await style(pill, "borderTopRightRadius"), "999px");
-	assert.equal(await style(all, "backgroundColor"), accent);
-	assert.equal(await style(all, "borderLeftColor", "::after"), background);
-	assert.equal(await style(all, "outlineColor"), accent);
-	const thread = menu.getByRole("checkbox", { name: issue.sources[0].discussions[0].title, exact: true });
-	await thread.press("Space");
-	assert(await all.evaluate((node) => node.indeterminate));
-	assert.equal(await style(all, "backgroundColor"), accent);
-	assert.equal(await style(all, "backgroundColor", "::after"), background);
-	await thread.press("Space");
+	assert.equal(await style(all, "backgroundColor"), interaction);
+	assert.equal(await style(all, "borderLeftColor", "::after"), contrast);
+	assert.equal(await style(all, "outlineColor"), interaction);
+	const reset = menu.getByRole("button", { name: "Show all discussions" });
+	assert(await reset.isHidden());
 	await all.press("Space");
+	assert(await reset.isVisible());
+	assert.equal(await reset.locator("svg").count(), 1);
 	const sync = menu.locator(".app-sources-sync");
 	assert(await sync.isDisabled());
 	assert.equal(await style(sync, "color"), secondary);
@@ -323,6 +342,10 @@ test("the topic discussion divider fits the reading pane across resizing, text z
 		await article.getByRole("heading", { name: issue.sections[0].heading }).waitFor();
 	};
 	const zoom = async (percent) => {
+		if (page.viewportSize().width <= 700) {
+			await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
+			await page.locator('#app-bar-expand').click();
+		}
 		await page.getByRole("button", { name: "Style settings", exact: true }).click();
 		const field = page.getByRole("textbox", { name: "Font size in percent" });
 		await field.fill(String(percent));
@@ -737,7 +760,12 @@ test("background synthesis keeps keyboard focus on the same source and action", 
 			await source.focus();
 			assert.equal(await article.locator(".app-topic-brief-section").count(), 0, "pending headline-only coverage has no headline narration");
 			assert.equal(await article.getByRole("list", { name: "Timeline" }).count(), 0);
-			await article.locator(".app-topic-narrative").getByRole("status").filter({ hasText: "Loading the brief…" }).waitFor();
+			const loading = article.locator(".app-topic-narrative").getByRole("status").filter({ hasText: "Loading the brief…" });
+			await loading.waitFor();
+			assert.equal(await loading.locator(".browse-skeleton-row[aria-hidden=true]").count(), 8);
+			const bar = loading.locator(".browse-skeleton-bar").first();
+			await page.emulateMedia({ reducedMotion: inspecting ? "reduce" : "no-preference" });
+			assert.equal(await bar.evaluate((node) => getComputedStyle(node).animationName), inspecting ? "none" : "hnewhere-browse-skeleton");
 			const dialog = page.getByRole("dialog", { name: issue.sources[0].title });
 			const original = dialog.getByRole("link", { name: /Open original/ });
 			if (inspecting) {
@@ -746,6 +774,7 @@ test("background synthesis keeps keyboard focus on the same source and action", 
 			}
 			ready = true;
 			await article.locator("h2").filter({ hasText: "Commissioning the line" }).waitFor({ state: "attached" });
+			assert.equal(await loading.count(), 0);
 			if (inspecting) {
 				assert(await original.evaluate((el) => el === el.getRootNode().activeElement));
 				assert(await dialog.evaluate((el) => {
@@ -805,6 +834,7 @@ test("an open brief keeps supported paragraphs while a newer topic index refresh
 	await page.evaluate(() => window.__renderTopicReader());
 	assert(await waitFor(() => requests.filter(({ url }) => url === articleURL).length > reads), "the new index requests a new brief");
 	assert(await article.getByText(kept).isVisible(), "the still-published paragraph stays readable while the brief refreshes");
+	assert.equal(await article.locator(".browse-skeleton").count(), 0);
 	assert.equal(await article.getByText(issue.sections[0].paragraphs[0].text).count(), 0, "a claim citing withdrawn coverage disappears immediately");
 	assert.equal(await article.getByText(removedChange).count(), 0, "a change citing withdrawn coverage disappears immediately");
 

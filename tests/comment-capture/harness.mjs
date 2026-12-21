@@ -517,11 +517,44 @@ export async function waitFor(fn, timeout = 8000) {
 
 export async function showAllFrontPages(page, unread = false) {
 	await page.locator('#app-rail [data-app-view="all"]').click();
-	const filter = page.getByRole("button", { name: "Unread only", exact: true });
-	if (await filter.getAttribute("aria-pressed") !== String(unread)) await filter.click();
+	const filter = page.getByRole("button", { name: "Filter and sort", exact: true });
+	if (await filter.getAttribute("data-unread") !== String(unread)) {
+		await filter.click();
+		await page.getByRole("menuitemradio", { name: unread ? "Unread only" : "All items", exact: true }).click();
+	}
+}
+
+export async function discussionRowMetrics(node) {
+	return node.evaluate(row => {
+		const layout = row.matches(".comment-layout") ? row : row.querySelector(":scope > .comment-layout");
+		const icon = layout.querySelector(":scope > .comment-vote-slot > .thread-mark");
+		const center = element => {
+			const rect = element.getBoundingClientRect();
+			return rect.left + rect.width / 2;
+		};
+		const main = layout.querySelector(":scope > .comment-main");
+		const author = main.querySelector(":scope > .comment-attribution .comment-author");
+		const body = main.querySelector(":scope > .comment-content > .text, :scope > .app-topic-comment-body");
+		const gutter = layout.querySelector(":scope > .comment-vote-slot > .comment-gutter");
+		const glyph = icon.querySelector("svg");
+		return {
+			source: icon.dataset.source,
+			visible: glyph.getBoundingClientRect().width > 0 && glyph.querySelector("path").getTotalLength() > 0,
+			centered: Math.abs(center(glyph) - center(gutter)) < 1 && getComputedStyle(gutter, "::before").width === "1px",
+			aligned: Math.abs(author.getBoundingClientRect().left - body.getBoundingClientRect().left) < 1,
+			collapseIcons: main.querySelectorAll(":scope > .comment-attribution .toggle").length,
+		};
+	});
 }
 
 export async function openComposer(page) {
+	const reader = page.locator("#app-bar-compose:visible");
+	if (await reader.count()) {
+		if (await reader.getAttribute("aria-expanded") === "false") await reader.click();
+		const id = await reader.getAttribute("aria-controls");
+		await page.locator("#" + id).evaluate(bar => Promise.all(bar.getAnimations().map(animation => animation.finished.catch(() => {}))));
+		return;
+	}
 	const toggle = page.locator(".compose-area:not([data-open]) > .compose-toggle:visible").first();
 	if (!(await toggle.count())) return;
 	const area = await toggle.evaluate((button) => button.parentElement.id);
@@ -544,4 +577,16 @@ export async function fillComposer(field, text) {
 	await field.press("ControlOrMeta+a");
 	if (text) await field.page().keyboard.insertText(text);
 	else await field.press("Backspace");
+}
+
+// Follow the actual Sidebar link so these tests also exercise the web fallback.
+export async function openFrontPages(publisher) {
+	const [reader] = await Promise.all([
+		publisher.context().waitForEvent("page", { timeout: 6000 }),
+		publisher.locator("#browse-toggle").click({ timeout: 6000 }),
+	]);
+	reader.setDefaultTimeout(8000);
+	await reader.waitForURL(url => url.origin === "https://backchnnl.app" && url.search === "?view=front-pages");
+	await reader.locator("#app-list-body").waitFor({ state: "attached" });
+	return reader;
 }

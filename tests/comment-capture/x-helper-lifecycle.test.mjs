@@ -3,6 +3,119 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {launchApp, waitFor} from './harness.mjs';
 
+test('a confirmed empty X search clears old search results while a failed search keeps them', async t => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);', 'globalThis.discoverArticle = discoverAll;');
+  const app = await launchApp({source, sharedStore: true, tabs: true, settings: {sources: {x: true}}});
+  t.after(() => app.browser.close());
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.waitForFunction(() => typeof discoverArticle === 'function');
+  const counts = await app.page.evaluate(async () => {
+    const target = 'https://example.com/article';
+    const saved = [{source: 'x', key: 'x:old', articleURL: target, label: 'Posts on X', commentCount: 1}];
+    const counts = [];
+    for (const status of ['unavailable', 'empty']) {
+      GM.openInTab = async address => {
+        const nonce = new URLSearchParams(new URL(address).hash.slice(1)).get('nonce');
+        await GM.setValue('HNewhere:bridge_result:' + nonce, {source: 'backchannel-x-search', nonce, target, ts: Date.now(), status, posts: []});
+        return {closed: true};
+      };
+      const rows = await discoverArticle(target, {sources: {x: true}}, {force: true, recoverCached: false, saved});
+      counts.push(rows.filter(row => row.source === 'x').length);
+    }
+    return counts;
+  });
+  assert.deepEqual(counts, [1, 0]);
+});
+
+test('the Reader receives a rate-limited result from the X helper', async t => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);',
+      'if (location.hostname === "backchnnl.app") globalThis.searchArticle = xSearchWindow; else init().catch(console.error);');
+  const app = await launchApp({source, sharedStore: true, tabs: true, topHosts: ['x.com'], settings: {sources: {x: true}}});
+  t.after(() => app.browser.close());
+  await app.context.route('https://x.com/**', route => route.fulfill({contentType: 'text/html',
+    body: '<main data-testid="primaryColumn"><div role="alert">Too many requests</div></main>'}));
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.waitForFunction(() => typeof searchArticle === 'function');
+  assert.deepEqual(await app.page.evaluate(() => searchArticle('https://example.com/article')), {status: 'limited', posts: []});
+});
+
+test('X searches the quoted public article URL and skips social listing pages', async (t) => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);', 'globalThis.searchArticle = target => getSource("x").discover(target);');
+  const app = await launchApp({source, sharedStore: true, tabs: true, settings: {sources: {x: true}}});
+  t.after(() => app.browser.close());
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.waitForFunction(() => typeof searchArticle === 'function');
+  const opened = await app.page.evaluate(async () => {
+    const queries = [];
+    GM.openInTab = async (address) => {
+      const url = new URL(address);
+      const nonce = new URLSearchParams(url.hash.slice(1)).get('nonce');
+      const { target } = await GM.getValue('HNewhere:bridge_payload:' + nonce);
+      queries.push(url.searchParams.get('q'));
+      await GM.setValue('HNewhere:bridge_result:' + nonce, {source: 'backchannel-x-search', nonce, target, ts: Date.now(), status: 'empty', posts: []});
+      return { closed: true };
+    };
+    for (const page of ['https://old.reddit.com/r/popular', 'https://www.reddit.com/r/science/new/',
+      'https://x.com/home', 'https://news.ycombinator.com/newest', 'https://bsky.app/',
+      'https://old.reddit.com/r/science/comments/abc123/the_article/',
+      'https://news.example.org/A+B?edition=a%2Bb&utm_source=feed#comments']) await searchArticle(page);
+    return queries;
+  });
+  assert.deepEqual(opened, [
+    'url:"https://old.reddit.com/r/science/comments/abc123/the_article/"',
+    'url:"https://news.example.org/A+B?edition=a%2Bb"'
+  ]);
+});
+
+test('X can remove its helper fragment from the same search and still finish and close', async (t) => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);', 'globalThis.xTest = { dispatchXSearchWindow, stageBridgePayload };');
+  const nonce = '4655151532838dafa5d0f8cf36c10b5f';
+  const app = await launchApp({source, appHost: 'x.com', sharedStore: true, settings: {sources: {x: true}}});
+  t.after(() => app.browser.close());
+  await app.context.route('https://x.com/**', route => route.fulfill({contentType: 'text/html',
+    body: '<a data-testid="AppTabBar_Profile_Link"></a><h2 role="heading">No results</h2>'}));
+  await app.page.goto('https://x.com/search?q=url%3Aexample.com%2Farticle&f=live#backchannel_x_search=1&nonce=' + nonce);
+  await app.page.waitForFunction(() => Boolean(window.xTest));
+  const result = await app.page.evaluate(async nonce => {
+    const stage = {kind: 'x-search', nonce, target: 'https://example.com/article', query: 'url:example.com/article', expires: Date.now() + 10000};
+    await xTest.stageBridgePayload(nonce, stage);
+    let closed = false;
+    window.close = () => { closed = true; };
+    const work = xTest.dispatchXSearchWindow();
+    history.replaceState(null, '', location.pathname + location.search);
+    await work;
+    return {closed, status: (await GM.getValue('HNewhere:bridge_result:' + nonce))?.status};
+  }, nonce);
+  assert.deepEqual(result, {closed: true, status: 'empty'});
+});
+
+test('a helper that acknowledged closure before recording ownership does not block the next X search', async (t) => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);', 'globalThis.searchAgain = target => xSearchWindow(target);');
+  const nonce = '4655151532838dafa5d0f8cf36c10b5f';
+  const now = Date.now();
+  const app = await launchApp({source, sharedStore: true, tabs: true, settings: {sources: {x: true}}, values: {
+    'HNewhere:x_helper_index': [{nonce, ts: now - 2000}],
+    ['HNewhere:bridge_payload:' + nonce]: {kind: 'x-search', nonce, query: 'url:old.reddit.com/r/popular', ts: now - 2000, expires: now - 100, done: true},
+    ['HNewhere:bridge_result:' + nonce + ':closed']: {source: 'backchannel-x-search', nonce, ts: now - 10}
+  }});
+  t.after(() => app.browser.close());
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.waitForFunction(() => typeof searchAgain === 'function');
+  const opened = await app.page.evaluate(async () => {
+    let opened = false;
+    GM.openInTab = async () => { opened = true; return null; };
+    await searchAgain('https://example.com/fresh');
+    return opened;
+  });
+  assert.ok(opened);
+  assert.equal(app.store.has('HNewhere:bridge_payload:' + nonce), false);
+});
+
 test('X fails closed when the manager cannot coordinate recovery storage', {timeout:15000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   source=source.replace('init().catch(console.error);','globalThis.__xSearchWindow = xSearchWindow;');
@@ -100,9 +213,9 @@ test('an X helper identifies itself and keeps its animated title when X changes 
 
 test('a frozen X helper is closed in the background after its search times out', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  source=source.replace('const X_SEARCH_WAIT_MS = 10000;','const X_SEARCH_WAIT_MS = 1200;');
+  source=source.replace('const X_SEARCH_WAIT_MS = 18000;','const X_SEARCH_WAIT_MS = 1200;');
   source=source.replace('const DISCOVER_CEILING_MS = 12000;','const DISCOVER_CEILING_MS = 3000;');
-  const seam='const deadline = Date.now() + X_SEARCH_WAIT_MS - 4000;';
+  const seam='const resultKey = BRIDGE_RESULT_PREFIX + nonce;\n\t\t\tlet result = { status: "unavailable", posts: [] };';
   assert(source.includes(seam));
   source=source.replace(seam,seam+' if (globalThis.__freezeXHelper) await new Promise(resolve => { globalThis.__resumeXHelper = resolve; });');
   source=source.replace('init().catch(console.error);',`if (location.hostname === 'x.com') globalThis.__freezeXHelper = true; else { globalThis.__reloadXSettings = () => loadSettings(); } init().catch(console.error);`);
@@ -304,4 +417,36 @@ test('repeating a cleanup result does not restart its dismissal',{timeout:15000}
     await app.page.evaluate(()=>window.__repeatXCleanupNotice());
     assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false,'an identical result cannot reopen after dismissal');
   }finally{await app.browser.close()}
+});
+
+test('helper cleanup batches expired results and skips duplicate index entries', async t => {
+  const source = (await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8'))
+    .replace('init().catch(console.error);', 'window.__cleanup = {sweepBridgePayloads, clearPendingReadHelpers};');
+  const app = await launchApp({source, sharedStore: true});
+  t.after(() => app.browser.close());
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.waitForFunction(() => Boolean(window.__cleanup));
+  const index = 'HNewhere:bridge_payload:index', now = Date.now();
+  const old = Array.from({length: 40}, (_, i) => ({nonce: i.toString(16).padStart(32,'0'), ts: now - 700000}));
+  const live = {nonce: 'a'.repeat(32), ts: now};
+  const liveKey = 'HNewhere:bridge_payload:' + live.nonce;
+  app.store.set(index, [...old, live, live]);
+  app.store.set(liveKey, {kind: 'article-read', ...live, expires: now + 30000});
+  for (const {nonce} of old) app.store.set('HNewhere:bridge_result:' + nonce + ':1', {ts: now - 700000});
+  const counts = await app.page.evaluate(async liveKey => {
+    const request = window.__gmStore;
+    let deletes = 0, reads = 0;
+    window.__gmStore = (op, key, ...args) => {
+      if (op === 'delete' || op === 'deleteMany') deletes++;
+      if (op === 'get' && key === liveKey) reads++;
+      return request(op, key, ...args);
+    };
+    await window.__cleanup.sweepBridgePayloads();
+    await window.__cleanup.clearPendingReadHelpers();
+    return {deletes, reads};
+  }, liveKey);
+  assert.ok(app.store.has(liveKey));
+  assert.ok(old.every(({nonce}) => !app.store.has('HNewhere:bridge_result:' + nonce + ':1')));
+  assert.ok(counts.deletes < old.length, 'storage deletes for 40 expired requests: ' + counts.deletes);
+  assert.equal(counts.reads, 1);
 });

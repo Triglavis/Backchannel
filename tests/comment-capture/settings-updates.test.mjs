@@ -91,7 +91,7 @@ test('phone Reader opens the Settings modal on the first tap while section data 
     assert(await dialog.isVisible(), 'the first tap opens the modal');
     assert.equal(await dialog.locator('#settings-panel').count(),1);
     assert.equal(await app.page.locator('#app-settings-arrow, #settings-crumb-root').count(),0);
-    await dialog.getByRole('button',{name:'Sources',exact:true}).tap();
+    await dialog.getByRole('button',{name:'Content',exact:true}).tap();
     await dialog.locator('#setting-source-refresh-label').waitFor();
     await dialog.getByRole('button',{name:'Close settings',exact:true}).tap();
     assert.equal(await dialog.isVisible(),false);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { launchApp, STORIES, waitFor } from "./harness.mjs";
+import { launchApp, openFrontPages, STORIES, waitFor } from "./harness.mjs";
 
 const base = "https://backchnnl.app/";
 const api = "https://topics.backchnnl.app/api/topics";
@@ -42,18 +42,19 @@ function responseFor(i, more = []) {
 	};
 }
 
-async function openReader({ phone, phoneWidth = 320, hidden, more = [], responses = [], local = reports, catalogTopics = topics, byTopic = true,
+async function openReader({ sharedStore = false, accentColor, phone, phoneWidth = 320, hidden, more = [], responses = [], local = reports, catalogTopics = topics, byTopic = true,
 	redirects, sourceEnabled = true, sources = { hn: sourceEnabled }, refreshMinutes = 0, seen = {}, indexRoute = {} } = {}) {
 	const pages = reports.map(({ url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id] }));
-	for (const story of local.filter(({ topic }) => topic >= topics.length)) {
+	for (const story of local.filter(({ topic, url }) => catalogTopics[topic] && !pages.some((page) => page.key === url.slice(8)))) {
 		pages.push({ key: story.url.slice(8), topicIds: [catalogTopics[story.topic].id] });
 	}
 	for (const { url } of more) pages.push({ key: url.slice(8), topicIds: [topics[0].id] });
 	const fixture = { version: 1, generatedAt: new Date().toISOString(), topics: catalogTopics, pages, redirects };
 	const app = await launchApp({
+		sharedStore,
 		...(phone && { viewport: { width: phoneWidth, height: 720 }, hasTouch: true }),
 		settings: {
-			sources, updateCheck: false, sourceRefreshMinutes: refreshMinutes,
+			sources, accentColor, updateCheck: false, sourceRefreshMinutes: refreshMinutes,
 			frontPageMode: "topics", frontPageTopics: ["technology"],
 		},
 		values: {
@@ -90,18 +91,6 @@ async function screenshotPixels(locator) {
 	}, screenshot.toString("base64"));
 }
 
-async function assertPaintedMenuDots(trigger) {
-	const { width, height, pixels } = await screenshotPixels(trigger.locator("svg"));
-	const columns = Array.from({ length: width }, (_, column) => {
-		for (let row = 0; row < height; row++) {
-			const offset = (row * width + column) * 4;
-			if (Math.abs(pixels[offset] - pixels[0]) >= 24) return true;
-		}
-		return false;
-	});
-	assert.equal(columns.filter((ink, column) => ink && !columns[column - 1]).length, 3, "the ellipsis paints three distinct dots");
-}
-
 async function assertPaintedDivider(header, viewportWidth, color) {
 	const { width, height, pixels } = await screenshotPixels(header);
 	assert.equal(width, viewportWidth);
@@ -110,7 +99,7 @@ async function assertPaintedDivider(header, viewportWidth, color) {
 }
 
 for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its own menu and matches the article discussion header`, async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: width });
+	const app = await openReader({ phone: true, phoneWidth: width, responses: topicItemResponses() });
 	t.after(() => app.browser.close());
 	const { page } = app;
 	const verifyPaint = width === 320 && process.env.ENGINE === "webkit";
@@ -118,18 +107,13 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 	await page.goto(base);
 	const topic = card(page, 0);
 	await topic.waitFor();
-	const more = topic.locator("..").getByRole("button", { name: "More", exact: true });
-	const sizeAndInset = (button) => button.evaluate((element) => {
-		const { width, height, right } = element.getBoundingClientRect();
-		return [width, height, element.parentElement.getBoundingClientRect().right - right];
-	});
-	await more.waitFor();
-	assert.deepEqual(await sizeAndInset(more), [24, 24, 16]);
-	assert.equal(await more.getAttribute("aria-controls"), "app-row-menu");
-	if (verifyPaint) await assertPaintedMenuDots(more);
-	await more.tap({ timeout: 3000 });
+	assert.equal(await topic.locator("..").locator(".browse-more").count(), 0);
+	const touch = { pointerType:"touch", isPrimary:true, clientX:80, clientY:180, bubbles:true };
+	await topic.dispatchEvent("pointerdown", touch);
+	await topic.dispatchEvent("pointermove", { ...touch, clientX:82 });
 	const menu = page.getByRole("menu", { name: "This topic" });
-	await menu.waitFor();
+	await menu.waitFor({ timeout:3000 });
+	await topic.dispatchEvent("pointerup", touch);
 	assert.deepEqual(await menu.getByRole("menuitem").allTextContents(), ["Open", "Open in new tab", "View links", "Select links", "Copy link"]);
 	await menu.getByRole("menuitem", { name: "Open", exact: true }).tap();
 	await articlePane(page).waitFor();
@@ -151,8 +135,15 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 		const { backgroundColor, boxShadow, color } = getComputedStyle(element);
 		return { backgroundColor, boxShadow, color };
 	});
+	await topicHeader.getByRole("searchbox").waitFor();
 	const topicMetrics = await measure(topicHeader);
-	assert.deepEqual([topicMetrics.width, topicMetrics.height, topicMetrics.titleX, topicMetrics.fontSize], [width, 36, 20, "13px"]);
+	assert.equal(topicMetrics.width, width);
+	assert(topicMetrics.height >= 90 && topicMetrics.height <= 104);
+	assert.equal(await topicHeader.locator(".discussion-close").count(), 0);
+	const tabs = await topicHeader.locator(".discussion-switch").boundingBox();
+	const field = await topicHeader.getByRole("searchbox").boundingBox();
+	assert(tabs.x + tabs.width < (await sources.boundingBox()).x);
+	assert(field.y > tabs.y + tabs.height && field.x + field.width < width);
 	if (verifyPaint) await assertPaintedDivider(topicHeader, width, [220, 220, 210, 255]);
 	const idle = await iconStyle(compose);
 	await sources.tap();
@@ -173,15 +164,13 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 	await page.locator("#app-bar-discussion").tap();
 	await page.locator("#app-bar-back").tap();
 	await page.getByRole("tab", { name: "By link", exact: true }).tap();
-	const link = page.locator("#app-list-body .browse-title-link").first();
-	const linkMore = page.locator("#app-list-body .browse-row").first().getByRole("button", { name: "More", exact: true });
-	await linkMore.waitFor();
-	assert.deepEqual(await sizeAndInset(linkMore), [24, 24, 16]);
-	if (verifyPaint) await assertPaintedMenuDots(linkMore);
+	const link = member(page, 0);
+	assert.equal(await page.locator("#app-list-body .browse-more").count(), 0);
 	await link.tap();
 	await page.locator("#app-bar-discussion").tap();
 	const articleHeader = page.locator("#panel > header");
 	await articleHeader.getByRole("heading", { name: "Discussion", exact: true }).waitFor();
+	await articleHeader.getByRole("searchbox").waitFor();
 	assert.deepEqual(topicMetrics, await measure(articleHeader));
 	if (verifyPaint) await assertPaintedDivider(articleHeader, width, [221, 221, 221, 255]);
 	assert.deepEqual(app.errors, []);
@@ -198,6 +187,7 @@ test("the phone Topic Article Discussion divider follows the selected Style them
 	await articlePane(page).waitFor();
 	await page.locator("#app-bar-discussion").tap();
 	const header = page.locator(".app-topic-discussion-head");
+	await page.locator("#app-bar-expand").tap();
 	const style = page.locator("#app-bar-view");
 	for (const [theme, channels] of [
 		["Gray", [97, 97, 100]], ["Night", [44, 44, 44]], ["Sepia", [224, 211, 180]],
@@ -212,6 +202,52 @@ test("the phone Topic Article Discussion divider follows the selected Style them
 			await assertPaintedDivider(header, width, [...channels, 255]);
 		}
 	}
+	assert.deepEqual(app.errors, []);
+});
+
+test("Topic Article controls follow the reading area and Discussion uses the Appearance accent", async t => {
+	const app = await openReader({ accentColor: "#6334b2" });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(5000);
+	await page.goto(base);
+	await card(page, 0).click();
+	const discussion = page.locator(".app-topic-discussions");
+	await discussion.waitFor();
+	assert.equal(await discussion.evaluate(el => getComputedStyle(el).getPropertyValue("--accent").trim()), "#6334b2");
+	for (const width of [1600, 1040]) {
+		await page.setViewportSize({ width, height: 760 });
+		assert(await waitFor(async () => {
+			const box = await page.locator(".app-topic-reading").boundingBox();
+			const controls = await page.locator("#app-article-controls").boundingBox();
+			return controls.x >= box.x && controls.x + controls.width <= box.x + box.width &&
+				controls.y >= box.y && controls.y + controls.height <= box.y + box.height;
+		}, 2000));
+	}
+	const save = page.locator("#app-article-actions [data-item-action=save]");
+	await save.click();
+	assert(await waitFor(async () => /unsave/i.test(await save.textContent()), 2000));
+	await page.locator('[data-app-view="collection"]').click();
+	await page.locator(".reader-collection-row .browse-title-link").filter({ hasText: topics[0].label }).click();
+	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
+	assert.equal(new URL(page.url()).searchParams.get("topic"), topics[0].id);
+	assert.deepEqual(app.errors, []);
+});
+
+test("restore web Topic Article and give an explicit link priority", async t => {
+	const app = await openReader({ sharedStore: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	page.setDefaultTimeout(5000);
+	await page.goto(base);
+	await card(page, 0).click();
+	const heading = index => articlePane(page).getByRole("heading", { name: topics[index].label, exact: true });
+	await heading(0).waitFor();
+	await page.evaluate(() => history.replaceState(history.state, "", "/"));
+	await page.reload();
+	await heading(0).waitFor();
+	await page.goto(base + "?topic=" + encodeURIComponent(topics[1].id));
+	await heading(1).waitFor();
 	assert.deepEqual(app.errors, []);
 });
 
@@ -237,7 +273,7 @@ test("opening a topic keeps the Reader list in place and only marks that topic r
 	assert.equal(await article.getByRole("link", { name: reports[0].title, exact: true }).getAttribute("href"), reports[0].url);
 	assert.deepEqual(traffic(app).map(({ url, method, anonymous, data }) => [url, method, anonymous, data]),
 		[[articleURL(topics[0]), "GET", true, undefined]]);
-	assert.equal(await page.locator("#app-article-actions").isVisible(), false);
+	assert.equal(await page.locator("#app-article-actions [data-item-action=save]").getAttribute("data-save-url"), page.url());
 	assert.equal(await page.locator("#next-up").isVisible(), false);
 	assert(await page.locator("#app-view-toggle").isVisible());
 	await page.keyboard.press("Escape");
@@ -278,7 +314,11 @@ test("a direct topic link opens the phone reading stage and returns to the focus
 	await page.goto(base + "?topic=story:harbor-bridge");
 	await articlePane(page).getByText(summaries[0], { exact: false }).first().waitFor();
 	await page.locator('#app[data-stage="article"]').waitFor();
+	assert.equal(await page.locator("#app-bar-view").isVisible(), false);
+	await page.locator("#app-bar-expand").tap();
 	assert(await page.locator("#app-bar-view").isVisible());
+	await page.locator("#app-bar-expand").tap();
+	assert.equal(await page.locator("#app-bar-view").isVisible(), false);
 	assert.equal(await page.locator("#app-bar-open").isVisible(), false);
 	await page.locator("#app-bar-back").tap();
 	await page.locator('#app[data-stage="list"]:not([data-moving])').waitFor();
@@ -607,6 +647,9 @@ test("a followed interest crumb selects its rail view with By topic on", async (
 	assert.equal(await rail.getAttribute("aria-pressed"), "true");
 	assert.equal(await page.locator("#app-topics-tab").getAttribute("aria-selected"), "true");
 	assert.equal(new URL(page.url()).searchParams.has("topic"), false);
+	await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+	assert.equal(await page.getByRole("menuitemradio", { name: "Unread only" }).getAttribute("aria-checked"), "true");
+	await page.getByRole("menuitemradio", { name: "All items" }).click();
 	await card(page, 0).click();
 	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
 	await topicTrail(page).getByRole("button", { name: "Technology", exact: true }).click();
@@ -757,8 +800,59 @@ test("hidden sources are excluded from the brief, timeline and list of sources",
 });
 
 const sidebarArticle = STORIES[0].url;
-const sidebarList = (page) => page.locator("#browse-view #browse-list");
-const sidebarTabs = (page) => page.locator("#browse-view #app-list-view");
+const launchedList = (page) => page.locator("#app-list-body");
+
+for (const surface of ["desktop", "phone", "Sidebar"]) {
+	test(`changing timeline mode preserves the ${surface} scroll offset`, async (t) => {
+		const catalogTopics = Array.from({ length: 18 }, (_, i) => ({
+			id: "story:project-" + i, label: "Project " + i + " wins a local grant", curated: true, kind: "story",
+		}));
+		const local = catalogTopics.flatMap((topic, i) => [0, 1].map((j) => ({
+			...reports[j], topic: i, id: 93000 + i * 2 + j, time: now - 10 - i * 2 - j,
+			url: "https://publisher" + j + ".example/project-" + i, title: topic.label + " in district " + j,
+		})));
+		const sidebar = surface === "Sidebar";
+		const phone = surface === "phone";
+		const app = sidebar ? await openSidebarHome({ local, catalogTopics }) :
+			await openReader({ local, catalogTopics, byTopic: false, phone });
+		t.after(() => app.browser.close());
+		const page = sidebar ? await openFrontPages(app.page) : app.page;
+		if (!sidebar) await page.goto(base);
+		const list = launchedList(page);
+		const tab = (mode) => page.getByRole("tab", { name: mode, exact: true });
+		await tab("By topic").waitFor();
+		await list.getByRole("link", { name: local[0].title, exact: true }).waitFor();
+		const offset = () => list.evaluate((node, phone) => phone ? window.scrollY : node.scrollTop, phone);
+		await list.evaluate((node, phone) => {
+			if (phone) window.scrollTo(0, 30);
+			else node.scrollTop = 440;
+		}, phone);
+		const before = await offset();
+		assert.equal(before, phone ? 30 : 440);
+		await tab("By topic").click();
+		await list.locator(".app-topic-row").first().waitFor();
+		assert.equal(await offset(), before, "switching to groups keeps the viewport in place");
+		const topicsEnd = await list.evaluate((node) => node.scrollHeight - node.clientHeight);
+		await tab("By link").click();
+		await list.getByRole("link", { name: local[0].title, exact: true }).waitFor();
+		assert.equal(await offset(), before, "switching back to links keeps the viewport in place");
+		if (!phone) {
+			const linksEnd = await list.evaluate((node) => node.scrollHeight - node.clientHeight);
+			const startWithTopics = topicsEnd > linksEnd;
+			if (startWithTopics) {
+				await tab("By topic").click();
+				await list.locator(".app-topic-row").first().waitFor();
+			}
+			await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+			await tab(startWithTopics ? "By link" : "By topic").click();
+			await list.locator(startWithTopics ? ".browse-row" : ".app-topic-row").first().waitFor();
+			const end = await list.evaluate((node) => node.scrollHeight - node.clientHeight);
+			assert(end > 0);
+			assert.equal(await offset(), end, "the shorter timeline stops at its last visible row");
+		}
+		assert.deepEqual(app.errors, []);
+	});
+}
 
 const substantiveRelated = "The inspection report is worth reading in full: the crews checked every bearing on the eastern span, " +
 	"replaced two expansion joints that had been flagged in the spring survey, and ran a load test with loaded trucks before the " +
@@ -780,8 +874,8 @@ function topicItemResponses() {
 	return responses;
 }
 
-async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses = [], placement = placementRoute(), collected = null, engine, catalogTopics = topics } = {}) {
-	const pages = reports.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [topics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
+async function openSidebarHome({ byTopic = false, catalogStatus = 200, catalogGate, local = reports, values = {}, responses = [], placement = placementRoute(), collected = null, engine, catalogTopics = topics } = {}) {
+	const pages = local.map(({ id, url, topic }) => ({ key: url.slice(8), topicIds: [catalogTopics[topic].id], posts: [["hn:" + id, (topicComments[id] || []).length]] }));
 	const app = await launchApp({
 		...(engine ? { engine } : {}),
 		topHosts: [new URL(sidebarArticle).hostname], sharedStore: true,
@@ -790,9 +884,10 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 			frontPageMode: "topics", frontPageTopics: ["technology"],
 		},
 		values: {
+			...values,
 			"HNewhere:app_browse_topics": byTopic,
 			"HNewhere:frontpage_feed:technology/hn/front/": {
-				timestamp: now * 1000, stories: reports.map((story) => ({ ...story, topic: "technology" })),
+				timestamp: now * 1000, stories: local.map((story) => ({ ...story, topic: "technology" })),
 			},
 			"HNewhere:queue": [{ ...reports[2], key: reports[2].url.slice(8), addedAt: now * 1000 }],
 			"HNewhere:collection_filed": true,
@@ -800,56 +895,57 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, responses
 			"HNewhere:collected": collected || [{ ...reports[3], key: reports[3].url.slice(8), addedAt: now * 1000 }],
 		},
 		responses: [
-			{ match: (url) => url === api, status: catalogStatus, json: { version: 1, generatedAt: new Date().toISOString(), topics: catalogTopics, pages } },
+			{ match: (url) => url === api, status: catalogStatus, gate: catalogGate, json: { version: 1, generatedAt: new Date().toISOString(), topics: catalogTopics, pages } },
 			placement, ...topicItemResponses(), ...responses,
 		],
 	});
 	app.page.setDefaultTimeout(8000);
-	await showSidebarHome(app.page);
+	await app.page.goto(sidebarArticle);
+	await app.page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	return app;
 }
 
-async function showSidebarHome(page) {
-	await page.goto(sidebarArticle);
-	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
-	await page.locator("#browse-toggle .wordmark-root").click();
-	await sidebarList(page).locator(".browse-row, .app-topic-row, .browse-empty").first().waitFor();
+async function openSidebarLibrary(page) {
+	await page.locator("#sidebar-library").click();
+	await page.locator("#panel.browsing").waitFor();
+	await page.locator("#browse-tab-collection").waitFor();
 }
 
-test("the Sidebar's Front Pages show By link | By topic when a topic has two links", async (t) => {
+test("Reader launched from the Sidebar shows By link | By topic when a topic has two links", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
-	const { page } = app;
-	await sidebarTabs(page).waitFor();
-	assert.equal(await page.locator("#browse-view #app-all-links-tab").getAttribute("aria-selected"), "true");
-	await page.locator("#browse-view #app-topics-tab").click();
-	await sidebarList(page).locator(".app-topic-row").first().waitFor();
-	const names = await sidebarList(page).locator(".app-topic-name").allTextContents();
+	const page = await openFrontPages(app.page);
+	await page.locator("#app-list-view").waitFor();
+	assert.equal(await page.locator("#app-all-links-tab").getAttribute("aria-selected"), "true");
+	await page.locator("#app-topics-tab").click();
+	await launchedList(page).locator(".app-topic-row").first().waitFor();
+	const names = await launchedList(page).locator(".app-topic-name").allTextContents();
 	assert(names.includes(topics[0].label), names.join(" | "));
-	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.equal(await page.locator("#app-topics-tab").getAttribute("aria-selected"), "true");
 	assert.deepEqual(app.errors, []);
 });
 
-test("By link restores the Sidebar's rows", async (t) => {
+test("By link restores the rows in Reader launched from the Sidebar", async (t) => {
 	const app = await openSidebarHome({ byTopic: true });
 	t.after(() => app.browser.close());
-	const { page } = app;
-	await sidebarList(page).locator(".app-topic-row").first().waitFor();
-	await page.locator("#browse-view #app-all-links-tab").click();
-	await sidebarList(page).locator(".browse-row").first().waitFor();
-	assert.equal(await sidebarList(page).locator(".app-topic-row").count(), 0);
+	const page = await openFrontPages(app.page);
+	await launchedList(page).locator(".app-topic-row").first().waitFor();
+	await page.locator("#app-all-links-tab").click();
+	await launchedList(page).locator(".browse-row").first().waitFor();
+	assert.equal(await launchedList(page).locator(".app-topic-row").count(), 0);
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar keeps By topic for the next page", async (t) => {
+test("Reader remembers By topic across launches from the Sidebar", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.locator("#browse-view #app-topics-tab").click();
-	await sidebarList(page).locator(".app-topic-row").first().waitFor();
-	await showSidebarHome(page);
-	await sidebarList(page).locator(".app-topic-row").first().waitFor();
-	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
+	const first = await openFrontPages(app.page);
+	await first.locator("#app-topics-tab").click();
+	await launchedList(first).locator(".app-topic-row").first().waitFor();
+	await first.close();
+	const page = await openFrontPages(app.page);
+	await launchedList(page).locator(".app-topic-row").first().waitFor();
+	assert.equal(await page.locator("#app-topics-tab").getAttribute("aria-selected"), "true");
 	assert.deepEqual(app.errors, []);
 });
 
@@ -857,56 +953,234 @@ test("Queue and Collection never show the Sidebar's topic tabs", async (t) => {
 	const app = await openSidebarHome({ byTopic: true });
 	t.after(() => app.browser.close());
 	const { page } = app;
-	await sidebarTabs(page).waitFor();
+	await openSidebarLibrary(page);
 	for (const tab of ["queue", "collection"]) {
 		await page.locator("#browse-tab-" + tab).click();
 		await page.waitForTimeout(300);
-		assert.equal(await sidebarTabs(page).isVisible(), false, tab);
+		assert.equal(await page.locator("#app-list-view").count(), 0, tab);
 	}
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's By topic still lists the Front Pages when the index is unavailable", async (t) => {
+test("Reader launched from the Sidebar lists Front Pages when the index is unavailable", async (t) => {
 	const app = await openSidebarHome({ byTopic: true, catalogStatus: 503 });
 	t.after(() => app.browser.close());
-	const { page } = app;
-	assert(await sidebarList(page).locator(".browse-row, .app-topic-row").count() > 0);
+	const page = await openFrontPages(app.page);
+	await launchedList(page).locator(".browse-row, .app-topic-row").first().waitFor();
 	assert.deepEqual(app.errors, []);
 });
 
-test("topic cards and tabs look the same in the Sidebar and Reader", async (t) => {
-	const measure = (page) => page.evaluate(() => {
-		const find = (selector) => {
-			const walk = (root) => root.querySelector(selector) || [...root.querySelectorAll("*")].map((node) => node.shadowRoot && walk(node.shadowRoot)).find(Boolean);
-			return walk(document);
-		};
-		const pick = (node, keys) => Object.fromEntries(keys.map((key) => [key, getComputedStyle(node)[key]]));
-		return {
-			card: pick(find(".app-topic-row"), ["display", "minHeight", "columnGap", "paddingTop", "paddingLeft", "alignItems"]),
-			media: pick(find(".app-topic-media"), ["width", "height", "borderRadius"]),
-			tab: pick(find('#app-list-view button[aria-selected="true"]'), ["borderBottomWidth", "fontWeight", "fontSize"]),
-		};
-	});
-	const reader = await openReader({ responses: [placementRoute()] });
-	t.after(() => reader.browser.close());
-	await reader.page.goto(base);
-	await card(reader.page, 0).waitFor();
-	const sidebar = await openSidebarHome({ byTopic: true });
-	t.after(() => sidebar.browser.close());
-	await sidebarList(sidebar.page).locator(".app-topic-row").first().waitFor();
-	assert.deepEqual(await measure(sidebar.page), await measure(reader.page));
-	assert.deepEqual(sidebar.errors, []);
+const sidebarTopic = (page) => page.locator("#comments-content .sidebar-topic");
+
+test("Reader launched from the Sidebar retains a published topic submission when its comments are unavailable", async (t) => {
+	const article = responseFor(0);
+	const id = 89140;
+	article.sources[0].discussions.push({ source: "hn", url: "https://news.ycombinator.com/item?id=" + id,
+		title: "Harbor approaches", comments: 381 });
+	const app = await openSidebarHome({ byTopic: true, responses: [
+		{ match: (url) => url === articleURL(topics[0]), json: article },
+		{ match: (url) => url === "https://hacker-news.firebaseio.com/v0/item/" + id + ".json", status: 503 },
+	] });
+	t.after(() => app.browser.close());
+	const page = await openFrontPages(app.page);
+	await card(page, 0).click();
+	await articlePane(page).getByText(summaries[0], { exact: false }).first().waitFor();
+	await page.locator(".app-topic-discussions").getByText(topicComments[89101][0], { exact: false }).first().waitFor();
+	await page.getByRole("button", { name: "Discussion sources", exact: true }).click();
+	const row = page.locator('#app-topic-discussion-sources .source-menu-entry').filter({ has: page.locator('[data-discussion-key="hn:' + id + '"]') });
+	assert.equal(await row.count(), 1);
+	assert.equal(await row.locator(".source-menu-count").textContent(), "381");
 });
 
-const sidebarTopic = (page) => page.locator("#comments-content .sidebar-topic");
-const sidebarCard = (page, index) => sidebarList(page).locator(".app-topic-row").filter({ hasText: topics[index].label });
-
-test("a Sidebar topic card takes the tab to its Topic Article on backchnnl.app", async (t) => {
-	const app = await openSidebarHome({ byTopic: true });
+test("Sidebar opens a published topic brief, citations and sources in Reader and preserves the original discussion", async (t) => {
+	const article = responseFor(0);
+	const excerpt = "Every eastern bearing passed the final inspection.";
+	const source = article.sources[0];
+	source.excerpt = excerpt;
+	const references = { sourceIds: [source.id], citations: [{ sourceId: source.id, excerpt }] };
+	article.changes = [{ text: "The latest inspection covers both lanes.", ...references }];
+	article.timeline = [{ date: "2026-12-01", kind: "event", text: "Engineers cleared the eastern span.", ...references }];
+	const { promise: gate, resolve: deliverBrief } = Promise.withResolvers();
+	const app = await openSidebarHome({ byTopic: true, responses: [
+		{ match: (url) => url === articleURL(topics[0]), json: article, gate },
+	] });
 	t.after(() => app.browser.close());
-	const { page } = app;
-	await sidebarCard(page, 0).click();
-	await page.waitForURL("https://backchnnl.app/?topic=" + encodeURIComponent(topics[0].id));
+	const page = await openFrontPages(app.page);
+	await card(page, 0).click();
+	const brief = articlePane(page);
+	await brief.getByRole("heading", { name: topics[0].label }).waitFor();
+	const loading = brief.getByRole("status").filter({ hasText: "Loading the brief…" });
+	await loading.locator(".browse-skeleton-bar").first().waitFor();
+	deliverBrief();
+	await brief.getByText(summaries[0], { exact: false }).first().waitFor();
+	assert.equal(await loading.count(), 0);
+	await brief.getByRole("heading", { name: "What changed" }).waitFor();
+	await brief.getByText(article.changes[0].text, { exact: false }).first().waitFor();
+	const timeline = brief.getByRole("list", { name: "Timeline" });
+	assert.equal(await timeline.locator("time").getAttribute("datetime"), article.timeline[0].date);
+	await timeline.getByText(article.timeline[0].text, { exact: false }).first().waitFor();
+	await timeline.getByRole("button", { name: "Source 1, " + source.publisher }).click();
+	const inspector = brief.getByRole("dialog");
+	assert.equal(await inspector.locator("blockquote").textContent(), excerpt);
+	assert.equal(await inspector.getByRole("link", { name: "Open original in a new tab" }).getAttribute("href"), source.url);
+	await inspector.getByRole("button", { name: "Close source" }).click();
+	const sources = brief.getByRole("list", { name: "Sources" });
+	assert.equal(await sources.getByRole("listitem").count(), 2);
+	await sources.getByRole("button", { name: "Source 1, " + source.publisher }).click();
+	assert.equal(await inspector.locator(".app-topic-source-excerpt").textContent(), excerpt);
+	await inspector.getByRole("button", { name: "Close source" }).click();
+	await sources.getByRole("link", { name: source.title, exact: true }).waitFor();
+	await page.close();
+	assert.equal(app.page.url(), sidebarArticle);
+	await app.page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+for (const surface of ["Reader", "Sidebar"]) test(surface + " timeline keeps both modes usable while loading and places two sentences beside square topic art", async (t) => {
+	const photo = "https://media.example.org/bridge-deck.jpg";
+	const sentences = "Crews inspected the bearings before dawn. Inspectors reopened the span on Monday.";
+	const local = reports.map((story, i) => i ? story : { ...story, description: sentences + " Commuters returned the following morning.",
+		url: "https://harbor.example.org/bridge", site: "r/engineering", publisher: "Harbor Gazette", image: photo });
+	let release;
+	const gate = new Promise((resolve) => { release = resolve; });
+	t.after(() => release());
+	const app = surface === "Reader" ? await openReader({ byTopic: false, local, indexRoute: { gate } })
+		: await openSidebarHome({ byTopic: false, local, catalogGate: gate });
+	t.after(() => app.browser.close());
+	await app.context.route(photo, (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"><rect width="200" height="150" fill="green"/></svg>' }));
+	const page = surface === "Reader" ? app.page : await openFrontPages(app.page);
+	if (surface === "Reader") await page.goto(base);
+	const root = page.locator("#app-list");
+	const links = root.getByRole("tab", { name: "By link", exact: true });
+	const topicsTab = root.getByRole("tab", { name: "By topic", exact: true });
+	const linkRow = root.locator(".timeline-link").filter({ has: page.getByRole("link", { name: reports[0].title, exact: true }) });
+	await linkRow.locator(".timeline-publisher").getByText("Harbor Gazette").waitFor();
+	assert.equal(await linkRow.locator(".timeline-heading .item-age").count(), 1);
+	assert(await waitFor(() => linkRow.evaluate((node) => {
+		const box = node.querySelector(".browse-thumb-wrap").getBoundingClientRect();
+		const inset = box.left - node.getBoundingClientRect().left - parseFloat(getComputedStyle(node).paddingLeft);
+		return inset >= 11 && getComputedStyle(node, "::before").width === "7px" &&
+			box.width === 60 && box.height === 60 && Math.abs(box.y - node.querySelector(".timeline-heading").getBoundingClientRect().y) < 2 &&
+			node.querySelector(".browse-comments-total").getBoundingClientRect().y >= box.bottom;
+	})));
+	assert.equal(await linkRow.locator(".timeline-description").textContent(), sentences);
+	await topicsTab.click({ timeout: 3000 });
+	assert.equal(await topicsTab.getAttribute("aria-selected"), "true");
+	await links.click({ timeout: 3000 });
+	assert.equal(await links.getAttribute("aria-selected"), "true");
+	await topicsTab.click();
+	release();
+	const row = root.locator('.app-topic-row[data-shared-topic="story:harbor-bridge"]');
+	const art = row.locator(".app-topic-media:has(img[data-loaded])");
+	await art.waitFor();
+	let measure;
+	assert(await waitFor(async () => {
+		measure = await row.evaluate((node) => {
+			const media = node.querySelector(".app-topic-media");
+			const photo = media.getBoundingClientRect();
+			const summary = node.querySelector(".timeline-description");
+			return { width: photo.width, height: photo.height, right: photo.right, summaryX: summary.getBoundingClientRect().x,
+				dot: parseFloat(getComputedStyle(node, "::before").width), inset: photo.left - node.getBoundingClientRect().left - parseFloat(getComputedStyle(node).paddingLeft), text: summary.textContent };
+		});
+		return measure.width === 60 && Math.abs(measure.width - measure.height) < 1 &&
+			measure.dot === 7 && measure.inset >= measure.dot + 4 && measure.summaryX >= measure.right + 8;
+	}), JSON.stringify(measure));
+	assert.equal(measure.text, sentences);
+	assert.equal(await topicsTab.getAttribute("aria-selected"), "true");
+	await links.click();
+	await linkRow.getByRole("link", { name: /comments/ }).waitFor();
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic loads publisher photos for visible cards without first opening By link", async (t) => {
+	const local = reports.map((story, i) => ({ ...story, url: "https://media.example.org/report-" + i }));
+	const app = await openReader({ local, responses: local.map((story) => ({
+		match: (url) => url === story.url, headers: "content-type: text/html",
+		text: `<head><meta property="og:image" content="/photo-${story.topic}.jpg"></head>`,
+	})) });
+	t.after(() => app.browser.close());
+	await app.context.route("https://media.example.org/photo-*.jpg", (route) => route.fulfill({
+		contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"><rect width="200" height="150" fill="green"/></svg>',
+	}));
+	await app.page.goto(base);
+	for (const i of [0, 1]) {
+		await app.page.locator(`#app-list .app-topic-picture[data-loaded][src$="/photo-${i}.jpg"]`).first().waitFor();
+	}
+	assert.deepEqual(app.errors, []);
+});
+
+test("Reader recovers missing link and topic art and incomplete YouTube headlines", async (t) => {
+	const video = "https://youtu.be/abcdefgh_01";
+	const pageURL = "https://harbor.example.org/bridge";
+	const image = "https://harbor.example.org/front.jpg";
+	const local = reports.map((story, i) => i === 0 ? { ...story, url: pageURL }
+		: i === 2 ? { ...story, url: video, title: "YOUTUBE -" } : story);
+	const embed = "https://www.youtube.com/oembed?url=" + encodeURIComponent("https://www.youtube.com/watch?v=abcdefgh_01") + "&format=json";
+	const app = await openReader({ byTopic: false, local, responses: [
+		{ match: (url) => url === pageURL, headers: "content-type: text/html", text: '<head><link rel="image_src" href="/front.jpg"></head>' },
+		{ match: (url) => url === embed, json: { title: "A new telescope at the observatory" } },
+	] });
+	t.after(() => app.browser.close());
+	for (const url of [image, "https://i.ytimg.com/vi/abcdefgh_01/hqdefault.jpg"]) {
+		await app.context.route(url, (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"><rect width="200" height="150" fill="green"/></svg>' }));
+	}
+	await app.page.goto(base);
+	const list = app.page.locator("#app-list");
+	await list.getByRole("link", { name: "A new telescope at the observatory" }).waitFor();
+	await list.locator('.browse-thumb[src="' + image + '"]').first().waitFor();
+	await list.locator('.browse-thumb[src*="/vi/abcdefgh_01/"]').first().waitFor();
+	await list.getByRole("tab", { name: "By topic", exact: true }).click();
+	await list.locator('.app-topic-picture[src="' + image + '"]').first().waitFor();
+	assert.equal(app.requests.filter(({ url }) => url === embed).length, 1);
+	assert.deepEqual(app.errors, []);
+});
+
+test("By link uses the Mastodon provider and resolves publications for links without a provider", async (t) => {
+	const listing = [
+		{ url: "https://gazette.example.org/report", title: "Local bridge reopens", provider_name: "Harbor Gazette" },
+		{ url: "https://www.theguardian.com/world/article", title: "New international agreement" },
+		{ url: "https://archive.example.org/records", title: "The collection of letters" },
+	];
+	const app = await launchApp({
+		settings: { sources: { mastodon: true }, frontPageMode: "sources", frontPageIncludeTopLinks: false, updateCheck: false },
+		responses: [{ match: (url) => url.startsWith("https://mastodon.social/api/v1/trends/links?"), json: listing }],
+	});
+	t.after(() => app.browser.close());
+	await app.page.goto(base);
+	for (const [index, expected] of ["Harbor Gazette", "The Guardian", "Example"].entries()) {
+		const row = app.page.locator("#app-list-body .timeline-link").filter({ hasText: listing[index].title });
+		await row.locator(".timeline-publisher").getByText(expected, { exact: true }).waitFor({ timeout: 7000 });
+	}
+	assert.deepEqual(app.errors, []);
+});
+
+test("the Sidebar never mounts Front Pages previews on a publisher", async (t) => {
+	const pageURL = "https://harbor.example.org/publication";
+	const otherURL = "https://campus.example.org/publication";
+	const publicText = "The eastern span reopened after the inspections. Crews now monitor it daily.";
+	const restrictedText = "Do not show this description.";
+	const storedText = "Private browsing session preview.";
+	const privateImage = "https://media.example.org/private-visit.jpg";
+	const otherImage = "https://media.example.org/restricted.jpg";
+	const local = reports.map((story, i) => ({ ...story, url: i === 0 ? pageURL : i === 2 ? otherURL : story.url }));
+	const app = await openSidebarHome({ byTopic: true, local, values: {
+		"HNewhere:looks": { [pageURL.slice(8)]: { at: Date.now(), site: "Private subscriber view", description: storedText, image: privateImage } },
+	}, responses: [
+		{ match: (url) => url === pageURL, text: '<html lang="en"><head><meta property="og:site_name" content="Harbor Gazette"><meta name="description" content="' + publicText + ' A third sentence."></head></html>',
+			headers: "content-type: text/html" },
+		{ match: (url) => url === otherURL, text: '<head><meta name="robots" content="nosnippet, noimageindex"><meta property="og:site_name" content="Campus Observer"><meta name="description" content="' + restrictedText + '"><meta property="og:image" content="' + otherImage + '"></head>',
+			headers: "content-type: text/html" },
+	] });
+	t.after(() => app.browser.close());
+	const page = app.page;
+	await openSidebarLibrary(page);
+	const list = page.locator("#browse-view");
+	assert.equal(await list.locator(".timeline-link, .app-topic-row").count(), 0);
+	assert.equal(await list.getByText(publicText).count(), 0);
+	assert.equal(await list.getByText(restrictedText).count(), 0);
+	assert.equal(await list.getByText(storedText).count(), 0);
+	assert.equal(await list.getByText("Private subscriber view").count(), 0);
+	assert.equal(await list.locator('img[src="' + privateImage + '"],img[src="' + otherImage + '"]').count(), 0);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1035,7 +1309,7 @@ test("Extended discussion opens the page's event and Discussion returns", async 
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(await sidebarTopic(page).locator(".settings-notice").count(), 0);
 	assert.equal(await extendedLink(page).isVisible(), false);
-	await page.locator("#browse-toggle .wordmark-where").click();
+	await page.locator(".header-wordmark .wordmark-where").click();
 	await sidebarTopic(page).waitFor({ state: "detached" });
 	await waitFor(async () => (await page.locator("#comments-content .comment[data-comment-id]").count()) >= before);
 	await extendedLink(page).waitFor();
@@ -1121,7 +1395,7 @@ test("a Sources filter on the page neither blanks a topic view nor is lost on re
 	await sourcesButton(page).click();
 	await extendedLink(page).click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
-	await page.locator("#browse-toggle .wordmark-where").click();
+	await page.locator(".header-wordmark .wordmark-where").click();
 	await sidebarTopic(page).waitFor({ state: "detached" });
 	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	await page.waitForTimeout(500);
@@ -1136,17 +1410,12 @@ test("Sync inside a topic view leaves the page's own discussion as it was", asyn
 	await page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first().waitFor();
 	await extendedLink(page).click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
-	await page.locator("#browse-toggle .wordmark-root").click();
 	const sync = page.locator("#browse-home-sync");
 	await sync.click();
 	await waitFor(async () => (await sync.getAttribute("aria-busy")) !== "true", 10000);
 	await page.waitForTimeout(800);
-	await page.locator("#browse-toggle .wordmark-where").click();
-	await page.waitForTimeout(500);
-	if (await sidebarTopic(page).count()) {
-		await page.locator("#browse-toggle .wordmark-where").click();
-		await sidebarTopic(page).waitFor({ state: "detached" });
-	}
+	await page.locator(".header-wordmark .wordmark-where").click();
+	await sidebarTopic(page).waitFor({ state: "detached" });
 	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	await page.waitForTimeout(800);
 	assert.equal(await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).count(), 0, "no topic thread joins the page");
@@ -1291,16 +1560,15 @@ test("an icon button in Reader shows its name in a tooltip and keeps its title",
 	assert.deepEqual(app.errors, []);
 });
 
-test("an icon button without a title shows its label as the tooltip", async (t) => {
+test("a topic row opens its contextual menu from the keyboard without a More button", async (t) => {
 	const app = await openReader();
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.goto(base);
 	await card(page, 0).hover();
-	const more = page.locator("#app-list-body .browse-more").first();
-	await more.hover();
-	await iconTip(page).waitFor();
-	assert.equal(await iconTip(page).textContent(), "More");
+	assert.equal(await page.locator("#app-list-body .browse-more").count(), 0);
+	await card(page, 0).press("Shift+F10");
+	await page.getByRole("menu", { name: "This topic" }).waitFor();
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1347,7 +1615,7 @@ test("the desktop Sync tooltip in Reader says when the view last synced", async 
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t) => {
+test("the Sidebar Sync tooltip identifies discussion sync", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1355,7 +1623,7 @@ test("the Sidebar Sync tooltip says when its Front Pages last synced", async (t)
 	await sync.waitFor();
 	await sync.hover();
 	await iconTip(page).waitFor();
-	assert.match(await iconTip(page).textContent(), /^Sync\nLast synced (just now|\d+ minutes? ago)$/);
+	assert.match(await iconTip(page).textContent(), /^Sync/);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1661,9 +1929,9 @@ test("Discussion stays reachable after opening the Backchannel tab from a relate
 	const app = await openRelatedView();
 	t.after(() => app.browser.close());
 	const { page } = app;
-	await page.locator("#browse-toggle .wordmark-root").click();
+	await openSidebarLibrary(page);
 	await page.locator("#panel.browsing").waitFor();
-	await page.locator("#browse-toggle .wordmark-where").click({ timeout: 3000 });
+	await page.locator(".header-wordmark .wordmark-where").click({ timeout: 3000 });
 	await page.locator("#panel:not(.browsing)").waitFor();
 	assert.equal(await page.locator("#comments-content .sidebar-topic .settings-notice").textContent(), relatedNotice);
 	assert.deepEqual(app.errors, []);
@@ -1725,20 +1993,27 @@ test("the Sidebar's no-discussion message is padded like its other empty states"
 	const { page } = app;
 	await page.locator("#hn-submit-button").click();
 	const message = page.locator("#comments-content .no-discussion");
-	await message.waitFor({ state: "attached" });
+	await message.waitFor({ state: "visible" });
+	assert.equal(await page.locator("#panel.browsing").count(), 0);
+	assert.deepEqual(app.context.pages(), [page]);
+	await page.locator("#sidebar-library").click();
+	await page.locator("#panel.browsing").waitFor();
+	await page.locator("#sidebar-library").click();
+	await message.waitFor({ state: "visible" });
 	assert.equal(await message.evaluate((node) => getComputedStyle(node).paddingLeft), "12px");
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's Backchannel tab offers Interests after Front Pages and Collection, all on one row", async (t) => {
+test("the Sidebar library fits Queue and Collection on one row without a second timeline", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
+	await openSidebarLibrary(page);
 	const tabs = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.dataset.browseView));
 	const labels = await page.locator("#browse-view .browse-home-nav [data-browse-view]").evaluateAll((nodes) => nodes.filter((node) => !node.hidden).map((node) => node.textContent.replace(/\s+/g, " ").trim()));
-	assert.deepEqual(labels, ["Front Pages", "Queue", "Collection", "Interests"]);
+	assert.deepEqual(labels, ["Queue", "Collection"]);
 	assert.equal(await page.locator("#browse-home-filters").isVisible(), false);
-	for (const tab of ["all", "queue", "collection", "interests"]) {
+	for (const tab of ["queue", "collection"]) {
 		await page.locator("#browse-tab-" + tab).click();
 		await page.locator("#browse-tab-" + tab + ".is-current").waitFor();
 		const row = await page.locator("#browse-view .browse-home-nav").evaluate((nav) => {
@@ -1747,61 +2022,26 @@ test("the Sidebar's Backchannel tab offers Interests after Front Pages and Colle
 		});
 		assert(row.overflow <= 0 && row.tabsRight <= row.right, `every tab fits on the row with ${tab} selected: ` + JSON.stringify(row));
 	}
-	assert.deepEqual(tabs.slice(-1), ["interests"], tabs.join(" "));
-	assert.ok(tabs.indexOf("all") < tabs.indexOf("interests") && tabs.indexOf("collection") < tabs.indexOf("interests"), tabs.join(" "));
+	assert.deepEqual(tabs, ["queue", "collection"]);
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's Interests tab shows the row of interests and opens one", async (t) => {
-	const app = await openSidebarHome();
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.locator("#browse-tab-interests").click();
-	const row = page.locator("#browse-home-filters");
-	await row.locator('[data-browse-view="topic:technology"][aria-pressed="true"]').waitFor();
-	assert.equal(await row.isVisible(), true);
-	assert.deepEqual(await row.locator("[data-browse-view]").evaluateAll((nodes) => nodes.map((node) => node.dataset.browseView)), ["topic:technology", "source:hn"]);
-	assert.equal(await sidebarList(page).locator(".app-interest-card").count(), 0);
-	assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
-	await row.locator('[data-browse-view="source:hn"]').click();
-	await row.locator('[data-browse-view="source:hn"][aria-pressed="true"]').waitFor();
-	assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
-	await page.locator("#browse-tab-all").click();
-	await row.waitFor({ state: "hidden" });
-	await page.locator("#browse-tab-interests").click();
-	await row.locator('[data-browse-view="source:hn"][aria-pressed="true"]').waitFor();
-	assert.deepEqual(app.errors, []);
-});
-
-test("the Sidebar's Front Pages tab shows no unread count", async (t) => {
-	const app = await openSidebarHome();
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await sidebarList(page).locator(".browse-row, .app-topic-row").first().waitFor();
-	await page.waitForTimeout(300);
-	assert.equal(await page.locator("#browse-tab-all .rail-badge").textContent(), "");
-	assert.deepEqual(app.errors, []);
-});
-
-test("By topic sits left of By link in the Sidebar and in Reader", async (t) => {
+test("By topic sits left of By link in Reader launched from the Sidebar", async (t) => {
 	const app = await openSidebarHome({ byTopic: true });
 	t.after(() => app.browser.close());
-	const { page } = app;
-	const order = (root) => page.locator(root + " #app-list-view [role='tab']").evaluateAll((tabs) => tabs.map((tab) => tab.id));
-	await sidebarTabs(page).waitFor();
-	assert.deepEqual(await order("#browse-view"), ["app-topics-tab", "app-all-links-tab"]);
-	await page.locator("#browse-view #app-topics-tab").focus();
-	await page.keyboard.press("ArrowRight");
-	assert.equal(await page.locator("#browse-view #app-all-links-tab").getAttribute("aria-selected"), "true");
-	await page.keyboard.press("ArrowLeft");
-	assert.equal(await page.locator("#browse-view #app-topics-tab").getAttribute("aria-selected"), "true");
-	await page.goto(base);
+	const page = await openFrontPages(app.page);
+	const order = () => page.locator("#app-list-view [role='tab']").evaluateAll((tabs) => tabs.map((tab) => tab.id));
 	await card(page, 0).waitFor();
-	assert.deepEqual(await order("#app"), ["app-topics-tab", "app-all-links-tab"]);
+	await page.locator("#app-topics-tab").focus();
+	await page.keyboard.press("ArrowRight");
+	assert.equal(await page.locator("#app-all-links-tab").getAttribute("aria-selected"), "true");
+	await page.keyboard.press("ArrowLeft");
+	assert.equal(await page.locator("#app-topics-tab").getAttribute("aria-selected"), "true");
+	assert.deepEqual(await order(), ["app-topics-tab", "app-all-links-tab"]);
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar's Collection rows match its Front Pages rows", async (t) => {
+test("the Sidebar Collection uses the same row layout as its Queue", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1820,32 +2060,117 @@ test("the Sidebar's Collection rows match its Front Pages rows", async (t) => {
 		const { state, ...styles } = found;
 		return styles;
 	};
-	const front = await measure(sidebarList(page).locator(".browse-row.is-unread").first());
+	await openSidebarLibrary(page);
+	assert(await waitFor(() => page.frame("backchannel-saved-list")));
+	const queue = await measure(page.frame("backchannel-saved-list").locator(".browse-row").first());
 	await page.locator("#browse-tab-collection").click();
 	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
 	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
 	const row = frame.locator(".browse-row").first();
 	await row.waitFor();
 	const saved = await measure(row);
-	assert.deepEqual(saved, front);
+	assert.deepEqual(saved, queue);
 	assert.deepEqual(app.errors, []);
 });
 
-test("By topic cards show comments and discussions as icons with counts", async (t) => {
+for (const phone of [false, true]) test("Timeline filter sorts topics and links independently of unread status on " + (phone ? "phone" : "desktop"), async (t) => {
+	const indexRoute = {};
+	const app = await openReader({ phone, indexRoute });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	indexRoute.json.pages[0].publishedAt = now - 3 * 86400;
+	indexRoute.json.pages[2].publishedAt = now - 86400;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	const filter = page.getByRole("button", { name: "Filter and sort", exact: true });
+	const choose = async (name) => {
+		await filter.click();
+		await page.getByRole("menuitemradio", { name, exact: true }).click();
+		assert.equal(await filter.getAttribute("aria-expanded"), "false");
+	};
+	const first = page.locator("#app-list-body .app-topic-row").first();
+	const check = async (index) => assert(await waitFor(async () => await first.getAttribute("data-shared-topic") === topics[index].id, 4000));
+	const original = await first.getAttribute("data-shared-topic");
+	await choose("Oldest first");
+	await check(0);
+	await choose("Newest first");
+	await check(1);
+	await choose("Title A–Z");
+	await check(0);
+	await choose("Most comments");
+	await check(1);
+	assert.equal(await filter.getAttribute("data-unread"), "true");
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	const links = page.locator("#app-list-body .timeline-link .browse-title-link");
+	await links.first().waitFor();
+	assert.deepEqual(await links.allTextContents(), reports.map((row) => row.title).reverse());
+	await choose("All items");
+	await choose("Newest first");
+	assert(await waitFor(async () => await links.first().textContent() === reports[0].title, 4000));
+	assert.equal(await filter.getAttribute("data-unread"), "false");
+	await page.getByRole("tab", { name: "By topic", exact: true }).click();
+	await check(1);
+	await choose("Popular");
+	assert(await waitFor(async () => await first.getAttribute("data-shared-topic") === original, 4000));
+	assert.deepEqual(app.errors, []);
+});
+
+for (const phone of [false, true]) test("Timeline columns stay aligned with unavailable artwork and dated sources on " + (phone ? "phone" : "desktop"), async (t) => {
+	const indexRoute = {};
+	const local = reports.map((row, i) => i === 2 ? { ...row, descendants: 1711 } : row);
+	const app = await openReader({ phone, indexRoute, local });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	indexRoute.json.pages[2].publishedAt = now - 2 * 86400;
+	indexRoute.json.pages[2].publisher = "Observatory Gazette";
+	indexRoute.json.pages[3].publishedAt = now - 4 * 86400;
+	await app.context.route("**/favicon.ico", (route) => route.abort());
+	await page.goto(base);
+	const topic = card(page, 1);
+	await topic.waitFor();
+	assert.equal(await topic.locator("time").textContent(), "2 days ago");
+	assert.equal(await topic.locator(".timeline-publisher").textContent(), "Science");
+	const measure = async (row) => row.evaluate((node) => {
+		const rect = (selector) => node.querySelector(selector).getBoundingClientRect();
+		const art = rect(".browse-thumb-wrap, .app-topic-media");
+		const stats = rect(".app-topic-stat");
+		const heading = rect(".timeline-heading");
+		return [art.width, art.height, Math.abs(art.top - heading.top) < 2, stats.top >= art.bottom,
+			stats.left >= art.left && stats.right <= art.right, node.scrollWidth <= node.clientWidth + 1];
+	});
+	assert.deepEqual(await measure(topic), [60, 60, true, true, true, true]);
+	assert(await topic.locator(".app-topic-stat").evaluate((comments) => {
+		const stat = comments.getBoundingClientRect();
+		const art = comments.closest(".timeline-art").querySelector(".app-topic-media").getBoundingClientRect();
+		const count = comments.querySelector("span");
+		return count.textContent === "1.7K" && Math.abs(stat.left + stat.width / 2 - art.left - art.width / 2) < 1 &&
+			count.getBoundingClientRect().left - comments.querySelector("svg").getBoundingClientRect().right <= 3;
+	}));
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	const row = page.locator("#app-list-body .timeline-link").filter({ hasText: reports[2].title });
+	const fallback = row.locator(".browse-thumb-wrap");
+	await fallback.waitFor();
+	assert(await fallback.evaluate((node) => {
+		const style = getComputedStyle(node, "::before");
+		return style.display === "grid" && style.content !== "none" && style.opacity !== "0";
+	}));
+	assert.deepEqual(await measure(row), [60, 60, true, true, true, true]);
+	assert.equal(await row.locator(".timeline-publisher").textContent(), "Observatory Gazette");
+	assert.equal(await fallback.getAttribute("data-initials"), "OG");
+	assert.deepEqual(app.errors, []);
+});
+
+test("By topic cards show only the comment count under the preview", async (t) => {
 	const app = await openReader();
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.goto(base);
 	await card(page, 0).waitFor();
-	const meta = page.locator("#app-list-body .app-topic-row").first().locator(".app-topic-meta");
-	assert.match(await meta.textContent(), /^\d+ comments? · \d+ discussions? in \d+ links?$/);
-	const stats = await meta.locator(".app-topic-stat").evaluateAll((nodes) => nodes.map((node) => ({
-		icon: Boolean(node.querySelector("svg, .app-people")),
-		visible: [...node.childNodes].filter((child) => child.nodeType === 1 && !child.matches("svg, .app-people") && child.getBoundingClientRect().width > 1).map((child) => child.textContent).join(""),
-	})));
-	assert.equal(stats.length, 2);
-	assert.equal(await meta.locator(".app-topic-stat-unit").last().evaluate((node) => node.getBoundingClientRect().width <= 1), true);
-	assert.ok(stats.every(({ icon, visible }) => icon && /^\d+$/.test(visible)), JSON.stringify(stats));
+	const meta = card(page, 0).locator(".timeline-art .app-topic-meta");
+	assert.equal(await meta.textContent(), "7 comments");
+	assert.equal(await meta.locator(".app-topic-stat").count(), 1);
+	assert(await meta.locator("svg").isVisible());
+	assert.equal(await meta.locator(".app-topic-stat-unit").evaluate((node) => node.getBoundingClientRect().width <= 1), true);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1856,6 +2181,7 @@ test("the Sidebar's Collection groups new discussion activity above saved pages"
 	] });
 	t.after(() => app.browser.close());
 	const { page } = app;
+	await openSidebarLibrary(page);
 	await page.locator("#browse-tab-collection").click();
 	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
 	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
@@ -1869,6 +2195,7 @@ test("the Sidebar's Collection frame lays out at its final size while it loads",
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
+	await openSidebarLibrary(page);
 	await page.evaluate(() => {
 		window.savedListSizes = [];
 		const root = document.querySelector("[data-hnewhere-sidebar]").shadowRoot;
@@ -1905,6 +2232,7 @@ for (const engine of ["webkit", "chromium"]) {
 		const app = await openSidebarHome({ engine });
 		t.after(() => app.browser.close());
 		const { page } = app;
+		await openSidebarLibrary(page);
 		const collectionFrame = async () => {
 			let found = null;
 			await waitFor(async () => {
@@ -1968,7 +2296,7 @@ test("By topic shows one card for a topic that spans two events", async (t) => {
 	assert.equal(await card(page, 0).count(), 0);
 	assert.equal(await card(page, 1).count(), 0);
 	assert.match(await sagaCard.textContent(), new RegExp(saga.name));
-	assert.match(await sagaCard.textContent(), /in 4 links/);
+	assert.equal(await sagaCard.locator(".app-topic-meta").textContent(), "18 comments");
 	await sagaCard.click();
 	await articlePane(page).getByRole("heading", { name: saga.name, exact: true }).waitFor();
 	assert.equal(new URL(page.url()).searchParams.get("topic"), saga.id, "the card opens the topic's own article");
@@ -2021,7 +2349,26 @@ test("By topic folds a story into its topic's card when one copy of its links is
 	const sagaCard = page.locator('#app-list-body [data-shared-topic="' + saga.id + '"]');
 	await sagaCard.waitFor();
 	assert.equal(await page.locator("#app-list-body [data-shared-topic]").count(), 1, "the story with an unplaced copy joins the topic card");
-	assert.match(await sagaCard.textContent(), /in 5 links/);
+	await sagaCard.click({ button: "right" });
+	await page.getByRole("menuitem", { name: "View links", exact: true }).click();
+	const links = page.locator("#app-list-body .browse-title-link");
+	await links.nth(4).waitFor();
+	assert.deepEqual(new Set(await links.allTextContents()), new Set([...reports, copy].map((row) => row.title)));
+	assert.deepEqual(app.errors, []);
+});
+
+test("Front Pages prioritizes topics with a report from the Sidebar publisher", async t => {
+	const local = reports.map(story => ({ ...story, url: story.url.replace(".example/", ".example.org/") }));
+	const app = await openReader({ local });
+	t.after(() => app.browser.close());
+	for (const index of [1, 0]) {
+		const site = new URL(local[index * 2].url).hostname;
+		await app.page.goto(base + "?view=front-pages#site=" + site);
+		await card(app.page, 0).waitFor();
+		await card(app.page, 1).waitFor();
+		assert.equal(await app.page.locator("#app-list-body [data-shared-topic]").first().getAttribute("data-shared-topic"), topics[index].id);
+		await app.page.goto("about:blank");
+	}
 	assert.deepEqual(app.errors, []);
 });
 
@@ -2041,21 +2388,29 @@ test("By topic keeps separate cards for stories whose events have no shared topi
 	assert.deepEqual(app.errors, []);
 });
 
-test("a Sidebar card for a topic spanning two events takes the tab to that topic", async (t) => {
+test("Front Pages launched from the Sidebar opens the parent topic of two events in Reader", async (t) => {
 	const saga = { id: "theme:harbor-and-dome", name: "Harbor bridge and observatory openings" };
-	const app = await openSidebarHome({ byTopic: true, catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), placement: placementRoute({
+	const app = await openSidebarHome({ byTopic: true, responses: [
+		{ match: (url) => url === articleURL(saga), json: eventArticle(saga) },
+	], catalogTopics: topics.map((topic) => ({ ...topic, curated: false })), placement: placementRoute({
 		nodes: [[saga.id, "theme", saga.name, -1, 3, 1], [harborWeek.id, "storyline", harborWeek.name, 0, 3, 1],
 			["storyline:dome-week", "storyline", "Observatory dome week", 0, 3, 1]],
 		stories: [[topics[0].id, topics[0].label, 1, 3, 1, "harbor bridge"], [topics[1].id, topics[1].label, 2, 3, 1, "telescope dome"]],
 		pages: reports.filter(({ topic }) => topic === 1).map(({ url }) => [url.slice(8), 1]),
 	}) });
 	t.after(() => app.browser.close());
-	const { page } = app;
-	const row = sidebarList(page).locator('.app-topic-row[data-shared-topic="' + saga.id + '"]');
+	const page = await openFrontPages(app.page);
+	const row = launchedList(page).locator('.app-topic-row[data-shared-topic="' + saga.id + '"]');
 	await row.waitFor();
-	assert.equal(await sidebarList(page).locator(".app-topic-row").count(), 1);
+	assert.equal(await launchedList(page).locator(".app-topic-row").count(), 1);
 	await row.click();
-	await page.waitForURL("https://backchnnl.app/?topic=" + encodeURIComponent(saga.id));
+	const brief = articlePane(page);
+	await brief.getByRole("heading", { name: saga.name, exact: true }).waitFor();
+	await brief.getByText(summaries[0]).first().waitFor();
+	assert(traffic(app).some(({ url }) => url === articleURL(saga)));
+	await page.close();
+	assert.equal(app.page.url(), sidebarArticle);
+	assert.equal(await app.page.locator("#panel.browsing").count(), 0);
 	assert.deepEqual(app.errors, []);
 });
 
@@ -2090,5 +2445,136 @@ test("a story alone in its event keeps its own Topic Article", async (t) => {
 	await page.goto(base + "?topic=" + encodeURIComponent(topics[0].id));
 	await articlePane(page).getByRole("heading", { name: topics[0].label, exact: true }).waitFor();
 	assert.equal(new URL(page.url()).searchParams.get("topic"), topics[0].id);
+	assert.deepEqual(app.errors, []);
+});
+
+test("Unread only defaults on and remembers a Front Pages override across reloads", async (t) => {
+	const app = await openReader({ sharedStore: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	const filter = page.getByRole("button", { name: "Filter and sort", exact: true });
+	const choice = name => page.getByRole("menuitemradio", { name, exact: true });
+	await filter.click();
+	assert.equal(await choice("Unread only").getAttribute("aria-checked"), "true");
+	await choice("All items").click();
+	assert(await waitFor(() => app.store.get("HNewhere:app_unread_filters")?.all === false));
+	await page.reload();
+	await card(page, 1).waitFor();
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	await member(page, 0).waitFor();
+	await filter.click();
+	assert.equal(await choice("All items").getAttribute("aria-checked"), "true");
+	await choice("Unread only").click();
+	assert(await waitFor(() => app.store.get("HNewhere:app_unread_filters")?.all === true));
+	assert.deepEqual(app.errors, []);
+});
+
+test("Front Pages counts unread articles across Timeline modes and filters", async (t) => {
+	const app = await openReader();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	const badge = page.locator('[data-app-badge="all"]').first();
+	const list = page.locator("#app-list-body");
+	const check = async (selector, unreadRows, unreadArticles = unreadRows) => {
+		assert(await waitFor(async () => await list.locator(selector + ".is-unread").count() === unreadRows &&
+			await badge.textContent() === String(unreadArticles)));
+	};
+	await check(".app-topic-row", 2, 4);
+	await card(page, 1).click();
+	await check(".app-topic-row", 1, 4);
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	await check(".timeline-link", 4);
+	await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+	await page.getByRole("menuitemradio", { name: "All items", exact: true }).click();
+	await member(page, 0).click();
+	await check(".timeline-link", 3);
+	assert.equal(await list.locator(".timeline-link").count(), 4);
+	await page.getByRole("tab", { name: "By topic", exact: true }).click();
+	await check(".app-topic-row", 1, 3);
+	assert.equal(await list.locator(".app-topic-row").count(), 2);
+	assert.deepEqual(app.errors, []);
+});
+
+test("Popular ranks public feeds by fresh discussion and distinct topic coverage", async (t) => {
+	const local = reports.map((row, i) => ({ ...row, time: now - 60, descendants: [4, 5, 6, 2][i] }));
+	local.push({ ...local[2], title: "A third report on the observatory", id: 89105, url: "https://new.example/third", descendants: 0 });
+	local.push({ ...local[0], title: "A very old busy link", id: 89106, url: "https://old.example/past", topic: -1, time: now - 864000, descendants: 5000 });
+	const app = await openReader({ local });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	const list = page.locator("#app-list-body");
+	assert.equal(await list.locator(".app-topic-row").first().getAttribute("data-shared-topic"), topics[1].id);
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	await member(page, 0).waitFor();
+	const titles = list.locator(".timeline-link .browse-title-link");
+	assert.equal(await titles.first().textContent(), local[2].title);
+	assert.equal(await titles.last().textContent(), local[5].title);
+	await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+	assert.equal(await page.getByRole("menuitemradio", { name: "Popular", exact: true }).getAttribute("aria-checked"), "true");
+	await page.getByRole("menuitemradio", { name: "Most comments", exact: true }).click();
+	assert(await waitFor(async () => await titles.first().textContent() === local[5].title));
+	assert.deepEqual(app.errors, []);
+});
+
+test("Mark all as read in By topic clears topic badges without reading the links", async (t) => {
+	const app = await openReader({ sharedStore: true });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(base);
+	await card(page, 1).waitFor();
+	const badges = async (expected) => {
+		assert.equal(await page.locator('[data-app-badge="all"]').first().textContent(), "4");
+		for (const view of ["source:hn", "topic:technology"]) {
+			const badge = page.locator(`[data-app-badge="${view}"]`).first();
+			await badge.waitFor({ state: "attached" });
+			assert(await waitFor(async () => await badge.textContent() === expected), view);
+		}
+	};
+	await badges("2");
+	await page.locator("#app-mark-read").click();
+	await page.getByText("All caught up.", { exact: true }).waitFor();
+	await badges("");
+	await page.reload();
+	await page.getByText("All caught up.", { exact: true }).waitFor();
+	await badges("");
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	await member(page, 1).waitFor();
+	await badges("4");
+	assert.deepEqual(app.errors, []);
+});
+
+for (const mode of ["dark", "light"]) test("Selected Timeline placeholders keep contrasting artwork in " + mode, async t => {
+	const app = await openReader({ accentColor: mode === "dark" ? "#ffd245" : "#703ad4" });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.emulateMedia({ colorScheme: mode, reducedMotion: "reduce" });
+	await app.context.route("**/favicon.ico", route => route.abort());
+	await page.goto(base);
+	const contrast = (icon, pseudo = null) => icon.evaluate((element, pseudo) => {
+		const style = getComputedStyle(element, pseudo);
+		const luminance = color => {
+			const channels = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(value => value / 255)
+				.map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4);
+			return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+		};
+		const a = luminance(style.backgroundColor), b = luminance(style.color);
+		return !style.backgroundColor.startsWith("rgba") && style.opacity === "1" &&
+			(Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 4.5;
+	}, pseudo);
+	await card(page, 0).click();
+	const topicIcon = page.locator("#app-list-body .app-topic-row[aria-current] .app-topic-icon").first();
+	await topicIcon.waitFor({ state: "attached" });
+	assert(await contrast(topicIcon));
+	await page.getByRole("tab", { name: "By link", exact: true }).click();
+	await member(page, 0).click();
+	const initials = page.locator("#app-list-body .app-row.is-open .browse-thumb-wrap[data-initials]").first();
+	await initials.waitFor({ state: "attached" });
+	assert(await contrast(initials, "::before"));
 	assert.deepEqual(app.errors, []);
 });

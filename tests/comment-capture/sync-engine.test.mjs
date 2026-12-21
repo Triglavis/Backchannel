@@ -8,6 +8,33 @@ const seam='init().catch(console.error);';
 assert.equal(original.split(seam).length,2);
 const instrument=setup=>original.replace(seam,`${setup}\n${seam}`);
 
+for (const sort of ['best', 'newest']) test(`Reader waits for another known source before displaying the first ${sort} comments`, {timeout:20000}, async t => {
+  const source=instrument(`{
+    const slow=getSource('bsky');
+    slow.discover=async target=>[{source:'bsky',id:'fixture',key:'bsky:fixture',label:'Bluesky',title:'Another discussion',articleURL:target,commentCount:1,collective:true,rootKeys:['bsky:slow'],rootTimes:[]}];
+    const held=new Promise(resolve=>window.__releaseSource=resolve);
+    slow.loadThread=async()=>({rootKeys:['bsky:slow'],rootTimes:new Map(),getComment:async key=>{
+      window.__secondStarted=true;
+      await held;
+      return {key,source:'bsky',id:'slow',author:'fixture',bodyHTML:'<p>Second source reply</p>',replyKeys:[],createdAt:1};
+    }});
+    const hn=getSource('hn'), original=hn.loadThread.bind(hn);
+    hn.loadThread=async(...args)=>{const reader=await original(...args);window.__firstReady=true;return reader};
+  }`);
+  const app=await launchApp({source,sharedStore:true,settings:{sources:{hn:true,bsky:true},commentSort:sort,frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
+  await page.waitForFunction(()=>window.__firstReady && window.__secondStarted);
+  const comments=page.locator('#comments-content .comment[data-comment-id]');
+  await page.waitForTimeout(550);
+  assert.equal(await comments.count(),0,'the first source must not paint alone');
+  await page.evaluate(()=>window.__releaseSource());
+  assert(await waitFor(async()=>await comments.count()===31,900),'the mixed batch appears without waiting out the deadline');
+  assert.deepEqual(app.errors,[]);
+});
+
 for(const phase of ['root','reply'])test(`a slow lazy ${phase} cannot block another ready source`,{timeout:20000},async()=>{
   const setup=`{
     const hn=getSource('hn');for(const name of ['discover','recover']){const original=hn[name].bind(hn);hn[name]=async(...args)=>{await new Promise(resolve=>setTimeout(resolve,300));const rows=await original(...args);window.__hnReady=true;return rows}};

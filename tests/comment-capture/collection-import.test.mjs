@@ -217,7 +217,7 @@ test("the empty Collection opens a local import preview and includes confirmed l
 			const box = node.getBoundingClientRect();
 			const glyph = getComputedStyle(node, "::before");
 			return [box.width, box.height, glyph.top, glyph.right, glyph.bottom, glyph.left];
-		}), [30, 30, "0px", "0px", "0px", "0px"]);
+		}), [60, 60, "0px", "0px", "0px", "0px"]);
 		assert.equal(app.requests.some(({ url }) => url.includes("imported.example.com")), false);
 		assert.equal(requested.some((url) => url.includes("imported.example.com")), false);
 
@@ -383,12 +383,12 @@ test("Collection uses standard Reader row spacing and shows saved and retrieved 
 				const box = node.getBoundingClientRect();
 				const style = getComputedStyle(node);
 				return [box.width, box.height, style.margin, style.objectFit];
-			}), [30, 30, "0px", "cover"]);
+			}), [60, 60, "0px", "cover"]);
 		};
 		await page.goto(readerURL);
 		await page.locator("#app-list-sync").click();
 		const { height: standardHeight, ...standard } = await dimensions(rowFor(story.title));
-		assert.deepEqual(standard.thumb, [30, 30]);
+		assert.deepEqual(standard.thumb, [60, 60]);
 		await page.locator('#app-rail [data-app-view="collection"]').click();
 		const collection = rowFor(story.title).and(page.locator(".reader-collection-row"));
 		const { height, ...collectionStyle } = await dimensions(collection);

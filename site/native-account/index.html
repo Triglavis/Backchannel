@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="referrer" content="no-referrer">
+    <title>Backchannel Account</title>
+    <link rel="stylesheet" href="./account.css">
+    <script type="module" src="./authorize.js"></script>
+</head>
+<body>
+    <main>
+        <h1>Backchannel Account</h1>
+        <p id="message" role="status">Opening the passkey request…</p>
+        <form hidden>
+            <label id="recovery" hidden>Recovery key
+                <input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="43" maxlength="43" pattern="[A-Za-z0-9_-]{43}">
+            </label>
+            <button type="submit">Use passkey</button>
+        </form>
+    </main>
+</body>
+</html>

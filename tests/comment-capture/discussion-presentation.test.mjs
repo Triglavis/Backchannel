@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {articleFor, launchApp, STORIES, NOW, waitFor} from './harness.mjs';
 import {discussionFixture} from './fixtures.mjs';
 
@@ -10,7 +11,30 @@ async function settled(app){
   assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id]').count()>0&&await app.page.locator('#comments-content .discussion-loading').count()===0&&await app.page.locator('.discussion-progress-strip:not([aria-hidden="true"])').count()===0,15000),'the discussion finishes rendering');
 }
 
-test('Sidebar aligns Sort and Sources on the right and uses the Reader Sources menu', {timeout:20000}, async(t)=>{
+test('a partial source search retains earlier submissions for the same page until a complete answer arrives', async t => {
+  const script = await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
+  const source = script.replace('init().catch(console.error);', `globalThis.checkPartialDiscovery = async (page, fail) => {
+    const row = (id, count, articleURL = page) => ({
+      id, key: sourceKey("hn", id), source: "hn", articleURL, label: "Hacker News", commentCount: count,
+    });
+    getSource("hn").discover = async (_, {onPartial}) => {
+      if (!fail) return [];
+      onPartial([row("1", 12)]);
+      throw new Error("Second lookup unavailable");
+    };
+    const saved = [row("1", 8), row("2", 37), row("3", 40, page + "/other")];
+    return (await discoverAll([page], {sources: {hn: true}}, {saved, recoverCached: false}))
+      .map(story => [story.id, story.commentCount]).sort();
+  };`);
+  const app = await launchApp({source, topHosts: [new URL(url).hostname]});
+  t.after(() => app.browser.close());
+  await app.page.goto(url);
+  await app.page.waitForFunction(() => typeof checkPartialDiscovery === 'function');
+  assert.deepEqual(await app.page.evaluate(page => checkPartialDiscovery(page, true), url), [['1', 12], ['2', 37]]);
+  assert.deepEqual(await app.page.evaluate(page => checkPartialDiscovery(page, false), url), []);
+});
+
+test('Sidebar places Sources opposite Close and uses the Reader Sources menu', {timeout:20000}, async(t)=>{
   const app = await launchApp({topHosts:[new URL(url).hostname], sharedStore:true, settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false}});
   t.after(()=>app.browser.close());
   const {page}=app;
@@ -22,12 +46,22 @@ test('Sidebar aligns Sort and Sources on the right and uses the Reader Sources m
   assert(await trigger.isVisible(),'even one discussion has a Sources button');
   assert.equal(await header.locator('.wordmark-where').textContent(),'Discussion');
   assert.equal(await page.locator('#comments-content .submission-details, #comments-content .page-header-title').count(),0);
-  const [sort, sources, bounds]=await Promise.all([panel.locator('#comment-sort').boundingBox(),trigger.boundingBox(),panel.boundingBox()]);
-  assert(Math.abs(sort.y+sort.height/2-sources.y-sources.height/2)<2,'Sort and Sources share a row');
-  assert(sources.x>=sort.x+sort.width && bounds.x+bounds.width-sources.x-sources.width<16,'Sources follows Sort at the right edge');
+  await panel.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
+  const [sort, sources, bounds, close, tabs]=await Promise.all([panel.locator('#comment-sort').boundingBox(),trigger.boundingBox(),panel.boundingBox(),panel.locator('#minimize').boundingBox(),panel.locator('.discussion-switch').boundingBox()]);
+  assert(Math.abs(close.y+close.height/2-sources.y-sources.height/2)<2,'Close and Sources share a row');
+  assert(sources.x>=tabs.x+tabs.width && close.x+close.width<=tabs.x);
+  assert(sort.y>=tabs.y+tabs.height && Math.abs(sort.x-close.x)<2);
+  assert(bounds.x>0 && bounds.y>0 && bounds.x+bounds.width<page.viewportSize().width);
+  const handle=panel.locator('#resize-handle');
+  const grip=await handle.boundingBox();
+  await page.mouse.move(grip.x+4,grip.y+100);
+  await page.mouse.down();
+  await page.mouse.move(grip.x-76,grip.y+100);
+  await page.mouse.up();
+  assert.equal(Math.round((await panel.boundingBox()).width-bounds.width),80);
   await trigger.press('Enter');
   const menu=panel.locator('#source-menu');
-  assert.equal(await menu.locator('.app-discussion-summary').textContent(),'30 comments');
+  assert.equal(await trigger.getAttribute('title'),'30 comments');
   assert.equal(await menu.locator('.app-sources-sync').count(),1);
   assert.equal(await menu.locator('+ .app-drop-arrow').count(),1);
   const source=menu.getByRole('link',{name:STORIES[0].title,exact:false});
@@ -38,14 +72,14 @@ test('Sidebar aligns Sort and Sources on the right and uses the Reader Sources m
   assert(await source.isHidden());
   assert(await trigger.evaluate(button=>button.matches(':focus')));
   await trigger.click();
-  await header.locator('#browse-toggle .wordmark-root').click();
+  await header.locator('#sidebar-library').click();
   await page.locator('#panel.browsing').waitFor();
   assert(await trigger.isHidden());
   assert(await source.isHidden());
   assert.deepEqual(app.errors,[]);
 });
 
-test('a narrow phone Sidebar keeps Sources compact and clips the wordmark within the header', {timeout:20000}, async(t)=>{
+test('a phone sheet keeps Sources compact and the wordmark visible', {timeout:20000}, async(t)=>{
   const fixture=discussionFixture(url,{rootCount:2,replyRoots:0});
   fixture.posts.splice(2);
   const article=articleFor(url);
@@ -62,20 +96,12 @@ test('a narrow phone Sidebar keeps Sources compact and clips the wordmark within
   await page.locator('#comments-content [data-comment-id="reddit:root1"]').waitFor();
   await settled(app);
 
-  const handle=await page.locator('#resize-handle').boundingBox();
-  const x=handle.x+handle.width/2;
-  const y=handle.y+72;
-  await page.mouse.move(x,y);
-  await page.mouse.down();
-  await page.mouse.move(x+200,y);
-  await page.mouse.up();
-  const wordmark=page.locator('#panel > header .wordmark-root');
-  assert(await wordmark.evaluate(node=>{
-    const button=node.closest('button');
-    return node.scrollWidth>node.clientWidth &&
-      getComputedStyle(node).textOverflow==='ellipsis' &&
-      node.getBoundingClientRect().right<=button.getBoundingClientRect().right;
-  }),'Backchannel ellipsizes inside its button at the minimum Sidebar width');
+  await page.locator('#panel').evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
+  assert(await page.locator('#resize-handle').isHidden());
+  assert(await page.locator('#panel > header .wordmark-root').evaluate(node=>node.scrollWidth<=node.clientWidth));
+  const sheet=await page.locator('#panel').boundingBox();
+  assert.equal(Math.round(sheet.width),393);
+  assert(Math.abs(sheet.y+sheet.height-852)<2 && sheet.height>400 && sheet.height<500);
 
   await page.getByRole('button',{name:'Sources',exact:true}).tap();
   const menu=page.locator('#source-menu');
@@ -94,10 +120,99 @@ test('a narrow phone Sidebar keeps Sources compact and clips the wordmark within
   await first.uncheck();
   assert(await menu.isVisible());
   await page.keyboard.press('Escape');
-  await wordmark.tap();
+  await page.locator('#sidebar-library').tap();
   await page.locator('#panel.browsing').waitFor();
-  await wordmark.tap();
+  await page.locator('#sidebar-library').tap();
   await page.locator('#sidebar-discussion-tools').waitFor();
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Sidebar sheet snaps, preserves discussion position through Notes and dismisses to the article', async t => {
+  const article=articleFor(url);
+  const app=await launchApp({topHosts:[new URL(url).hostname], sharedStore:true, viewport:{width:390,height:844},
+    hasTouch:true, isMobile:true, settings:{sources:{hn:true},autoOpenSidebar:true,notepad:true,accentColor:'#6334b2',updateCheck:false},
+    pages:{[url]:{...article,html:article.html.replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1">')}}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(6000);
+  await page.goto(url);
+  await settled(app);
+  const panel=page.locator('#panel'), grab=panel.locator('#sheet-grabber');
+  const finish=()=>panel.evaluate(node=>Promise.all(node.getAnimations().map(a=>a.finished.catch(()=>{}))));
+  await finish();
+  const drag=async delta=>{
+    const {x,y,width,height}=await grab.boundingBox();
+    await page.mouse.move(x+width/2,y+height/2);
+    await page.mouse.down();
+    await page.mouse.move(x+width/2,y+height/2+delta,{steps:8});
+    await page.mouse.up();
+  };
+  const height=async()=>(await panel.boundingBox()).height;
+  const medium=await height();
+  assert(medium>400 && medium<500);
+  await drag(-270);
+  assert(await waitFor(async()=>await height()>820));
+  await grab.press('ArrowDown');
+  assert(await waitFor(async()=>Math.abs(await height()-medium)<1));
+  const comments=panel.locator('#comments');
+  const top=await comments.evaluate(node=>{node.scrollTop=180;return node.scrollTop});
+  assert(top>0);
+  const selected=()=>panel.locator('.discussion-switch [aria-pressed=true]').evaluate(n=>[n.id,getComputedStyle(n).backgroundColor]);
+  assert.deepEqual(await selected(),['discussion-comments','rgb(99, 52, 178)']);
+  await panel.locator('#discussion-notes').click();
+  assert.deepEqual(await selected(),['discussion-notes','rgb(99, 52, 178)']);
+  assert(await waitFor(async()=>await height()>820));
+  assert(await comments.isHidden());
+  assert(await waitFor(()=>page.frame("backchannel-sidebar-composer")));
+  const editor=page.frame("backchannel-sidebar-composer").getByRole("textbox",{name:"Formatted article notes"});
+  await editor.waitFor();
+  assert(await waitFor(async()=>await editor.evaluate(node=>node.matches(':focus'))));
+  assert((await editor.boundingBox()).height>450);
+  await panel.locator('#discussion-comments').click();
+  await comments.waitFor();
+  assert.equal(await comments.evaluate(node=>node.scrollTop),top);
+  assert.equal(await panel.locator('.compact-actions .toggle:visible').count(),0);
+  for(const name of ['Collapse','Expand']){
+    await panel.locator('.comment-more').first().click();
+    await panel.getByRole('menuitem',{name,exact:true}).click();
+  }
+  await grab.click();
+  assert(await waitFor(async()=>Math.abs(await height()-medium)<1));
+  await drag(210);
+  await panel.waitFor({state:'hidden'});
+  await page.locator('#hn-restore-button').click();
+  await grab.waitFor();
+  await finish();
+  assert(Math.abs(await height()-medium)<1);
+  assert.equal(page.url(),url);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Tablet Sidebar adapts to a narrow window without changing the publisher or discussion', async t => {
+  const article=articleFor(url);
+  const app=await launchApp({topHosts:[new URL(url).hostname], sharedStore:true, viewport:{width:820,height:960},
+    hasTouch:true,isMobile:true,colorScheme:'dark',settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    pages:{[url]:{...article,html:article.html.replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1">')}}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.goto(url);
+  await settled(app);
+  const panel=page.locator('#panel'), grab=panel.locator('#sheet-grabber');
+  const initial=await panel.boundingBox();
+  assert(initial.x>0 && initial.x+initial.width<820 && initial.y>0 && initial.height<960);
+  const first=page.locator('#comments-content .comment').first();
+  const id=await first.getAttribute('data-comment-id');
+  await page.setViewportSize({width:500,height:960});
+  await grab.waitFor();
+  assert(await waitFor(async()=>Math.round((await panel.boundingBox()).width)===500));
+  await grab.click();
+  assert(await waitFor(async()=>(await panel.boundingBox()).height>900));
+  await page.setViewportSize({width:820,height:960});
+  await grab.waitFor({state:'hidden'});
+  assert(await waitFor(async()=>Math.round((await panel.boundingBox()).width)===Math.round(initial.width)));
+  assert.equal(await first.getAttribute('data-comment-id'),id);
+  assert.equal(page.url(),url);
   assert.deepEqual(app.errors,[]);
 });
 
@@ -171,8 +286,8 @@ test('Reader keeps the unfiltered byline hidden as sources arrive',{timeout:3000
     await app.page.locator('#app-discussion-meta .page-header-disclosure').click();
     assert.equal(await app.page.locator('#app-discussion-meta .source-menu').isVisible(),true);
     const menu = app.page.locator('#app-discussion-meta .source-menu');
-    assert.equal(await menu.getByRole('link',{name:STORIES[0].title,exact:true}).getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
-    assert.equal(await menu.locator('.app-discussion-summary').textContent(),'30 comments');
+    assert.equal(await menu.getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true}).getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
+    assert.equal(await app.page.locator('#app-discussion-meta .page-header-disclosure').getAttribute('title'),'30 comments');
     const hnDiscussions = menu.locator('[data-discussion-key="hn:9001"] input');
     assert(await hnDiscussions.isVisible(),'the Hacker News filter is visible directly in Sources');
     assert.equal(await menu.getByRole('button',{name:/Hacker\sNews discussions/i}).count(),0);
@@ -181,17 +296,21 @@ test('Reader keeps the unfiltered byline hidden as sources arrive',{timeout:3000
     await app.page.evaluate(()=>window.__releaseRedditDiscovery());
     await app.page.locator('#comments-content .comment[data-comment-id="reddit:root0"]').waitFor();
     await settled(app);
-    assert.equal(await app.page.locator('#app-discussion-meta [data-select-all] input').isChecked(),true,'newly discovered sources are included');
+    assert.equal(await menu.locator('[data-discussion-key] input:not(:checked)').count(),0,'newly discovered sources are included');
     assert(await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]:not(.comment-filter-hidden)').count()>0);
     assert.equal(await app.page.locator('#filter-banner:not(.hidden)').count(),0,'an unfiltered discussion with multiple sources has no focus banner');
     assert(await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').count()>0);
     assert.equal(await app.page.locator('#app-discussion-meta .source-menu').isVisible(),true,'the open Sources menu stays open when the discussion choices update');
     assert(await hnDiscussions.isChecked(),'the selected source remains checked as the source list grows');
     assert(await hnDiscussions.evaluate(input=>input.matches(':focus')),'keyboard focus stays on the source checkbox during discovery');
-    const all = menu.getByRole('checkbox', {name:'All sources',exact:true});
-    await all.uncheck();
+    const all = menu.getByRole('button',{name:'Show all discussions',exact:true});
+    assert(await all.isHidden());
+    await hnDiscussions.uncheck();
+    await menu.locator('[data-source-group] input').uncheck();
     const empty = app.page.locator('#comments-content .app-discussion-empty').getByText('No discussions selected.', {exact:true});
     assert(await empty.isVisible(), 'unchecking all sources shows the discussion empty state');
+    const tools = app.page.locator('#panel .app-discussion-sort');
+    assert(await tools.isHidden(), 'the empty discussion has no Sort button');
     assert.equal(await app.page.locator('#filter-banner').isVisible(), false);
     assert.equal(await app.page.locator('#comments-content .comment[data-comment-id]:not(.comment-filter-hidden)').count(), 0);
     assert.equal(await empty.evaluate(node => getComputedStyle(node).justifyContent), 'center');
@@ -199,6 +318,7 @@ test('Reader keeps the unfiltered byline hidden as sources arrive',{timeout:3000
     await menu.getByRole('button',{name:/Reddit discussions/i}).click();
     await first.check();
     assert.equal(await empty.isVisible(), false);
+    assert(await tools.isVisible(), 'selecting a source with comments restores the tools');
     assert(await waitFor(async()=>await app.page.locator('#filter-banner:not(.hidden)').count()===1,3000),'choosing a discussion deliberately still shows focus');
     const source = byline.getByRole('link',{name:'r/community0',exact:true});
     const clear = byline.getByRole('button',{name:'Show all discussions',exact:true});
@@ -207,17 +327,17 @@ test('Reader keeps the unfiltered byline hidden as sources arrive',{timeout:3000
     assert.equal(await clear.textContent(),'','the clear button has no visible text');
     assert.equal(await clear.locator('svg').count(),1,'the clear button displays the close icon');
     const [titleBox, clearBox, sourceBox, checkboxBox] = await Promise.all([
-      app.page.locator('#panel .header-static-title').boundingBox(),
+      app.page.locator('#panel').boundingBox(),
       clear.boundingBox(), source.boundingBox(), first.boundingBox(),
     ]);
     assert.equal(clearBox.width,checkboxBox.width,'the close button is as wide as a Sources checkbox');
     assert.equal(clearBox.height,checkboxBox.height,'the close button is as tall as a Sources checkbox');
-    assert(Math.abs(clearBox.x - titleBox.x) < 1,'the filtered byline starts at the Discussion title inset');
+    assert(clearBox.x >= titleBox.x && clearBox.x - titleBox.x < 24,'the filter starts at the leading edge of the panel');
     assert(clearBox.x + clearBox.width <= sourceBox.x,'the close icon precedes the source');
     assert(clearBox.y + clearBox.height > sourceBox.y && sourceBox.y + sourceBox.height > clearBox.y,'the source and close icon are on the same line');
     assert.equal(await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]:not(.comment-filter-hidden)').count(),0,'a focused discussion actually filters the other source');
     const group = menu.locator('.choice-sub').filter({has:app.page.locator('[data-discussion-key="reddit:fixture0"]')}).locator('[data-source-group] input');
-    assert(await all.evaluate(input=>input.indeterminate),'All sources marks a partial selection');
+    assert(await all.isVisible(),'Show all discussions is offered for a partial selection');
     assert(await group.evaluate(input=>input.indeterminate),'the Reddit group marks a partial selection');
     await group.click();
     assert(await group.isChecked(),'checking a group selects its discussions');
@@ -230,7 +350,7 @@ test('Reader keeps the unfiltered byline hidden as sources arrive',{timeout:3000
     await clear.click();
     assert(await waitFor(async()=>await app.page.locator('#filter-banner:not(.hidden)').count()===0,3000),'the close icon clears the discussion filter');
     await app.page.locator('#app-discussion-meta .page-header-disclosure').click();
-    assert(await all.isChecked());
+    assert(await all.isHidden());
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });
@@ -250,7 +370,7 @@ test('the phone Reader opens a single discussion from Sources',{timeout:20000},a
     await settled(app);
     assert(await page.locator('#filter-banner').isHidden());
     await page.locator('#app-discussion-meta .page-header-disclosure').click();
-    const source=page.locator('#source-menu').getByRole('link',{name:STORIES[0].title,exact:true});
+    const source=page.locator('#source-menu').getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true});
     const permalink='https://news.ycombinator.com/item?id='+STORIES[0].id;
     assert(await source.isVisible());
     assert.equal(await source.getAttribute('href'),permalink);
@@ -282,18 +402,22 @@ for (const sidebar of [true, false]) {
     }
     await settled(app);
     const banner = page.locator('#filter-banner');
-    const focus = page.locator(`#comments-content .comment[data-comment-id="hn:${sidebar ? 900119 : 900100}"] .focus-link`);
+    const focus = page.locator(`#comments-content .comment[data-comment-id="hn:${sidebar ? 900119 : 900100}"] .comment-more`).first();
     if (sidebar) {
       await focus.scrollIntoViewIfNeeded();
       assert(await page.locator('#comments').evaluate(node => node.scrollTop > 0), 'the focused comment starts below the title');
     }
     await focus.press('Enter');
-    const close = banner.getByRole('button', {name: 'Show all comments', exact: true});
+    await page.getByRole('menuitem',{name:'Focus comment'}).click();
+    const controls = page.locator(sidebar ? '#sidebar-discussion-tools' : '#panel .reader-discussion-head');
+    const close = controls.getByRole('button', {name: 'Show all comments', exact: true});
     await close.waitFor();
     const source = banner.getByRole('link', {name: 'Hacker News', exact: true});
     assert.equal(await source.count(), 1, 'the discussion source is linked in the byline');
     assert.equal(await source.getAttribute('target'), '_blank');
-    assert(await banner.getByText('Focused comment', {exact: true}).isVisible());
+    assert.equal(await close.textContent(), 'Focus mode');
+    assert(await controls.locator('.app-discussion-sort').isHidden());
+    assert.equal(await controls.locator('.comment-search:visible').count(),0);
     const layout = await banner.evaluate(node=>{
       const comments = node.closest('#comments');
       const {left, right, top, bottom} = node.getBoundingClientRect();
@@ -369,13 +493,13 @@ test('Reader source groups can fold and reopen independently of their selection'
   const menu = page.getByRole('group',{name:'Filter discussions by source'});
   const thread = menu.locator('[data-discussion-key="reddit:fixture0"] input');
   const platform = menu.getByRole('checkbox',{name:'Reddit',exact:true});
-  const all = menu.getByRole('checkbox',{name:'All sources',exact:true});
+  const all = menu.getByRole('button',{name:'Show all discussions',exact:true});
   const toggle = menu.getByRole('button',{name:/Reddit discussions/i});
   assert(await thread.isHidden(),'large source lists open at their platform headings');
   assert(await platform.isChecked());
   await platform.uncheck();
   assert(await thread.isHidden(),'selecting a platform does not expand it');
-  assert(await all.evaluate(box=>box.indeterminate));
+  assert(await all.isVisible());
   await toggle.press('Enter');
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
   assert(await thread.isVisible());
@@ -390,7 +514,7 @@ test('Reader source groups can fold and reopen independently of their selection'
   await trigger.press('Enter');
   assert.equal(await toggle.getAttribute('aria-expanded'),'false');
   assert(await toggle.evaluate(button=>button.matches(':focus')),'keyboard reopening returns to the last platform');
-  await all.check();
+  await all.click();
   assert(await platform.isChecked(),'All includes hidden discussions');
   assert(await thread.isHidden());
   await toggle.click();
@@ -405,10 +529,12 @@ for(const pendingFocus of [false,true])test(`Reader clears ${pendingFocus?'a pen
     await app.page.goto('https://backchnnl.app/');
     await app.page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
     await settled(app);
-    const focus=app.page.locator('#comments-content .focus-link').first();
+    const focus=app.page.locator('#comments-content .comment-more').first();
+    await focus.click();
+    const action=app.page.getByRole('menuitem',{name:'Focus comment'});
     if (!pendingFocus) {
-      await focus.click();
-      await app.page.locator('#filter-banner').getByText('Focused comment',{exact:true}).waitFor();
+      await action.click();
+      await app.page.locator('#panel .reader-discussion-tools .focus-mode-badge').waitFor();
     }
     await app.page.evaluate(()=>{
       const request=window.__gmXHR;
@@ -418,9 +544,10 @@ for(const pendingFocus of [false,true])test(`Reader clears ${pendingFocus?'a pen
       };
     });
     if(pendingFocus){
-      await focus.evaluate((element,title)=>{
+      await action.evaluate((element,title)=>{
+        const next = [...element.getRootNode().querySelectorAll('#app-list-body .browse-title-link')].find(link=>link.textContent.trim()===title);
         element.click();
-        [...element.getRootNode().querySelectorAll('#app-list-body .browse-title-link')].find(link=>link.textContent.trim()===title).click();
+        next.click();
       },STORIES[1].title);
     }else await app.page.locator('#app-list-body .browse-title-link',{hasText:STORIES[1].title}).first().click();
     await app.page.waitForFunction(()=>window.__releaseNextRequests?.length>0);
@@ -453,13 +580,13 @@ for(const mode of ['Sidebar','Reader'])test(`${mode} Sources shows a single repo
     const menu=app.page.locator('#source-menu');
     await menu.getByRole('button',{name:/Reddit discussions/i}).click();
     const entry=menu.locator('.source-menu-entry').filter({has:app.page.locator('[data-discussion-key="reddit:fixture0"]')});
-    assert.match(await menu.locator('.app-discussion-summary').textContent(),/^\d+ comments across \d+ discussions$/);
+    assert.match(await disclosure.getAttribute('title'),/^\d+ comments across \d+ discussions$/);
     assert.equal(await app.page.locator('#comments-content .page-header-meta').count(),0);
     const link=entry.locator('.discussion-thread-link');
-    assert.equal(await link.textContent(),title);
-    const size=await link.evaluate(element=>({height:element.getBoundingClientRect().height,line:parseFloat(getComputedStyle(element).lineHeight),clamp:getComputedStyle(element).webkitLineClamp}));
-    assert.equal(size.clamp,'2');
-    assert(Math.abs(size.height-2*size.line)<1,'long titles are clipped to two lines');
+    assert.equal(await link.getAttribute('title'),title);
+    assert.equal(await link.locator('svg').count(),1);
+    assert.equal(await entry.locator('.choice-label').evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
+    assert(!(await entry.innerText()).includes(title),'long titles are available on the original link without crowding the menu');
     assert.equal(await entry.locator('.source-menu-row .source-menu-count').textContent(),'2156','the count is on the same row as the community');
     assert.doesNotMatch(await entry.innerText(),/\b2156 comments\b/);
     assert.equal(await menu.locator('.discussion-source-status').count(),0,'partial load diagnostics are not displayed');
@@ -471,7 +598,7 @@ for(const mode of ['Sidebar','Reader'])test(`${mode} Sources shows a single repo
     assert.equal(await app.page.locator('#comments-content .comment[data-comment-id="reddit:root1"]').count(),1,'comments omitted by the partial refresh stay available');
     await disclosure.click();
     assert.equal(await menu.locator('.discussion-source-status').count(),0,'retaining saved comments does not add a partial-refresh announcement');
-    assert.doesNotMatch(await menu.innerText(),/loaded|refresh|retry/i);
+    assert.doesNotMatch(await menu.innerText(),/loaded|retry/i);
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });
@@ -493,15 +620,15 @@ for(const commentsAvailable of [false,true])test(`Sources ${commentsAvailable?'k
     assert.equal(await entry.count(),commentsAvailable?1:0,'only a discussion that can contribute comments is selectable');
     if(commentsAvailable){
       assert.equal(await app.page.locator('#comments-content .comment[data-comment-id="lemmy:72"]').count(),1);
-      assert.equal((await entry.locator('.source-menu-hint').innerText()).trim(),'A matching article');
+      assert.equal(await entry.locator('.discussion-thread-link').getAttribute('title'),'A matching article');
       assert.equal(await entry.locator('.source-menu-count').textContent(),'1');
-      await app.page.locator('#app-discussion-meta [data-select-all] input').uncheck();
+      await app.page.locator('[data-discussion-key="hn:9001"] input').uncheck();
       await entry.locator('input').check();
       assert(await waitFor(async()=>await app.page.locator('#filter-banner:not(.hidden)').count()===1,3000));
       assert.match(await app.page.locator('#filter-banner .app-discussion-byline').textContent(),/^Only showing 1 discussion: /);
     }else{
       assert(await app.page.locator('#filter-banner').isHidden());
-      const source = app.page.locator('#source-menu').getByRole('link',{name:STORIES[0].title,exact:true});
+      const source = app.page.locator('#source-menu').getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true});
       assert.equal(await source.isVisible(),true,'the single remaining discussion can still be opened at its source');
       assert.equal(await source.getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
     }
@@ -522,7 +649,7 @@ test('Sidebar shows comments and the Sources link when an empty source is omitte
     assert.equal(await app.page.locator('#comments-content .submission-details').count(),0);
     assert(await app.page.locator('#comments-content .comment[data-story-id="9001"]').first().isVisible());
     await app.page.getByRole('button',{name:'Sources',exact:true}).click();
-    const source=app.page.locator('#source-menu').getByRole('link',{name:STORIES[0].title,exact:true});
+    const source=app.page.locator('#source-menu').getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true});
     assert(await source.isVisible());
     assert.equal(await source.getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
     assert.equal(await app.page.locator('#source-menu [data-discussion-key="lemmy:71"]').count(),0);
@@ -632,5 +759,176 @@ test('Best lets substantive comments lead over low-content ones near the top', {
   const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
   assert(await waitFor(async()=>await roots.count()===4,15000));
   assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:920002','hn:920004','hn:920001','hn:920003']);
+  assert.deepEqual(app.errors,[]);
+});
+
+for (const sidebar of [false,true]) test((sidebar?'Sidebar':'Reader')+' rounded branches meet the two Hacker News marks', async t => {
+  const story=STORIES[0];
+  const comments=[
+    [story.id,'First root',[940001,940004]],
+    [940000,'First reply',[940002]],
+    [940001,'Second level',[940003]],
+    [940002,'Third level',[]],
+    [940000,'Last reply',[]],
+    [story.id,'Next root',[]],
+  ];
+  const items=[{...story,type:'story',kids:[940000,940005]},...comments.map(([parent,text,kids],i)=>({
+    id:940000+i,parent,text,kids,time:story.time+50,type:'comment',by:'writer'+i,
+  }))];
+  const app=await launchApp({
+    sharedStore:true,topHosts:[new URL(story.url).hostname],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    responses:items.map(json=>({match:url=>url.includes('/v0/item/'+json.id+'.json'),json})),
+  });
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(6000);
+  await page.goto(sidebar?story.url:'https://backchnnl.app/');
+  if(!sidebar)await page.locator('#app-list-body .browse-title-link',{hasText:story.title}).first().click();
+  const list=page.locator('#comments-content .top-level-comments');
+  await list.locator('[data-comment-id="hn:940003"]').waitFor();
+  await settled(app);
+  const stem = id => list.locator(`[data-comment-id="hn:${id}"] > .comment-layout > .comment-vote-slot` + (sidebar ? '' : ' > .comment-gutter'));
+  const ink = node => node.evaluate(el=>getComputedStyle(el,el.matches('.comment-gutter')?'::before':'::after').content);
+  const leaf=stem(940004);
+  await leaf.hover();
+  assert.equal(await ink(leaf),'none','hovering a leaf cannot extend the branch below its icon');
+  assert.notEqual(await ink(stem(940000)),'none','the parent still connects to its replies');
+  if(!sidebar){
+    await leaf.focus();
+    assert.equal(await ink(leaf),'none');
+  }
+  for(const width of [350,260]){
+    await list.evaluate((el,width)=>el.style.width=width+'px',width);
+    await list.locator('[data-branch="3"]').first().evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const shape=await list.evaluate(el=>{
+      const row=i=>el.querySelector('[data-comment-id="hn:'+(940000+i)+'"]');
+      const layout=i=>row(i).querySelector(':scope > .comment-layout');
+      const mark=i=>layout(i).querySelector('.thread-mark svg').getBoundingClientRect();
+      const gutter=layout(0).querySelector('.comment-gutter') || layout(0).querySelector('.comment-vote-slot');
+      const stem=getComputedStyle(gutter,gutter.classList.contains('comment-gutter')?'::before':'::after');
+      const start=layout(1).getBoundingClientRect();
+      const bend=getComputedStyle(layout(1),'::before');
+      return {
+        bottom:Math.abs(layout(0).querySelector(".thread-mark").getBoundingClientRect().bottom+parseFloat(stem.marginTop)-mark(0).bottom)<1,
+        left:Math.abs(start.left+parseFloat(bend.left)+parseFloat(bend.width)-mark(1).left)<1,
+        center:Math.abs(start.top+parseFloat(bend.height)-mark(1).top-mark(1).height/2)<1,
+        radius:parseFloat(bend.borderBottomLeftRadius),
+        joins:Math.abs(layout(0).getBoundingClientRect().bottom-start.top)<1,
+        continues:getComputedStyle(row(1),'::after').content!=='none',
+        fork:parseFloat(getComputedStyle(row(1),'::after').top),
+        singleInk:!getComputedStyle(row(1),'::after').borderColor.includes('/'),
+        ends:getComputedStyle(row(4),'::after').content==='none',
+        divider:getComputedStyle(row(5)).borderTopWidth,
+        indent:mark(3).left-mark(0).left,
+      };
+    });
+    assert.deepEqual(shape,{bottom:true,left:true,center:true,radius:9,joins:true,continues:true,fork:13,singleInk:true,ends:true,divider:'0px',indent:width===350?60:40});
+  }
+  const jump=list.getByRole('button',{name:'Show parent comment by writer2'});
+  await jump.click();
+  assert(await list.locator('[data-comment-id="hn:940002"] > .comment-layout .thread-mark').evaluate(el=>el.matches(':focus')));
+  const comment=list.locator('[data-comment-id="hn:940001"] > .comment-layout');
+  const menu=page.getByRole('menu',{name:'Comment actions'});
+  const more=comment.getByRole('button',{name:'Comment actions'});
+  await more.click();
+  await menu.waitFor();
+  assert.deepEqual(await menu.locator(':scope > *').evaluateAll(items=>items.map(el=>el.textContent||el.getAttribute('role'))),
+    ['Collapse','Focus comment','Save comment',sidebar?'Reply at source':'Reply','separator','Open in original source']);
+  assert.equal(await menu.locator('[role=menuitem] > svg').count(),5);
+  assert.equal(await menu.getByRole('menuitem',{name:'Open in original source'}).getAttribute('href'),await comment.locator('a.item-age').getAttribute('href'));
+  await menu.getByText('Save comment',{exact:true}).click();
+  const bookmark=comment.locator('[data-item-action=save].item-action-on');
+  await bookmark.waitFor({state:'attached'});
+  assert(await bookmark.isHidden());
+  assert(await comment.locator('.focus-link').isHidden());
+  assert(await bookmark.evaluate(el=>{
+    const next=el.closest('.comment-attribution').querySelector('.comment-more').getBoundingClientRect();
+    const actions=el.closest('.compact-actions');
+    const box=actions.getBoundingClientRect();
+    const icon=getComputedStyle(actions,'::after');
+    return next.left>=box.right-1 && next.left-box.right<12 && icon.clipPath!=='none' && icon.width==='10px';
+  }));
+  await comment.locator('.text').first().click({button:'right'});
+  await menu.getByText('Unsave comment',{exact:true}).click();
+  await comment.locator('.item-action-on').waitFor({state:'detached'});
+  await more.click();
+  await menu.getByText('Collapse',{exact:true}).click();
+  await jump.waitFor({state:'hidden'});
+  const checkFoldedGap=async layout=>{
+    const gap=await layout.evaluate(el=>{
+      const row=el.parentElement;
+      const mark=node=>node.querySelector('.thread-mark svg').getBoundingClientRect();
+      return mark(row.nextElementSibling).y-mark(el).bottom;
+    });
+    assert(gap>=0 && gap<=16, 'Folded comments sit close to the next byline: '+gap);
+  };
+  await checkFoldedGap(comment);
+  await more.click();
+  await menu.getByText('Expand',{exact:true}).click();
+  await jump.waitFor();
+  const root=list.locator('[data-comment-id="hn:940000"] > .comment-layout');
+  await root.getByRole('button',{name:'Comment actions'}).click();
+  await menu.getByText('Collapse',{exact:true}).click();
+  await comment.waitFor({state:'hidden'});
+  await checkFoldedGap(root);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Reader fades between Notes and comments and restores the discussion position', async t => {
+  const app=await launchApp({sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
+  await settled(app);
+  const panel=page.locator('#panel');
+  assert.equal(await panel.locator('input[type=search]').count(),0);
+  const rows=panel.locator('.comment[data-comment-id]:visible');
+  const all=await rows.count();
+  assert(all>3);
+  await panel.locator('#comments').evaluate(el=>el.scrollTop=180);
+  await panel.evaluate(n=>{
+    const animate=Element.prototype.animate;
+    window.tabFades=[];
+    Element.prototype.animate=function(frames,timing){
+      if(this.matches('#comments,.article-notepad') && frames.opacity) window.tabFades.push(frames.opacity);
+      return animate.call(this,frames,timing);
+    };
+  });
+  await panel.getByRole('button',{name:'Notes',exact:true}).click();
+  await panel.getByRole('textbox',{name:'Formatted article notes'}).waitFor();
+  await panel.getByRole('button',{name:'Discussion',exact:true}).click();
+  await rows.first().waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.tabFades),[[1,0],[0,1],[1,0],[0,1]]);
+  assert.equal(await rows.count(),all);
+  assert.equal(await panel.locator('#comments').evaluate(el=>el.scrollTop),180);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Reader keeps folded replies collapsed across changes to the source filter',async t=>{
+  const fixture=discussionFixture(url,{rootCount:2,replyRoots:1});
+  const app=await launchApp({sharedStore:true,handler:'Tampermonkey',settings:{sources:{hn:true,reddit:true},frontPageMode:'sources',updateCheck:false},values:redditValues,responses:fixture.responses});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
+  const reply=page.locator('[data-comment-id="reddit:reply0x1"]');
+  await reply.waitFor();
+  await settled(app);
+  const root=page.locator('[data-comment-id="reddit:root0"]');
+  await root.getByRole('button',{name:'Collapse comment'}).first().click();
+  await reply.waitFor({state:'hidden'});
+  await page.locator('#app-discussion-meta .page-header-disclosure').click();
+  const source=page.locator('#source-menu [data-discussion-key="reddit:fixture0"] input');
+  await page.locator('#source-menu').getByRole('button',{name:/Reddit discussions/i}).click();
+  await source.uncheck();
+  await root.waitFor({state:"hidden"});
+  await source.check();
+  await root.waitFor();
+  assert(await reply.isHidden());
+  assert(await root.getByRole('button',{name:'Expand comment'}).isVisible());
+  assert(await root.locator('.text').first().isHidden());
   assert.deepEqual(app.errors,[]);
 });

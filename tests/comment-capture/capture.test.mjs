@@ -219,13 +219,13 @@ test('recent search queries are reusable in Reader and private from Sidebar host
 
     const article = await app.context.newPage();
     await article.goto(url);
-    assert(await waitFor(async () => await article.locator('#browse-toggle .wordmark-root').count() === 1, 15000));
-    await article.locator('#browse-toggle .wordmark-root').click();
+    assert(await waitFor(async () => await article.locator('#sidebar-library').count() === 1, 15000));
+    await article.locator('#sidebar-library').click();
     await article.locator('#browse-home-search-toggle').click();
     const sidebarRecent = recent(article, '#browse-home-search-results');
     const sidebarInput = article.locator('#browse-home-search');
-    await sidebarInput.fill('Fixture Story 8');
-    assert(await waitFor(async () => await article.locator('#browse-home-search-results .app-search-item-title', { hasText: /^Fixture story 8$/ }).count() > 0, 10000), 'Sidebar still searches public links');
+    await sidebarInput.fill('Front Pages');
+    await article.locator('#browse-home-search-results .app-search-item-title', { hasText: /^Front\sPages$/ }).first().waitFor();
     await sidebarInput.fill('');
     assert.equal(await sidebarRecent.count(), 0);
     await sidebarInput.fill('sidebar fixture query');
@@ -262,8 +262,8 @@ test('mobile Reader syncs the discussion from the Sources menu', { timeout: 4500
     await disclosure.click();
     const menu = app.page.locator('#app-discussion-meta .source-menu');
     const sync = menu.locator('.app-sources-sync');
-    assert(await sync.isVisible(), 'Sync is available beside the Sources title');
-    assert.equal(await sync.getAttribute('aria-label'), 'Sync', 'the icon has an accessible name');
+    assert(await sync.isVisible(), 'Refresh discussions is available in Sources');
+    assert.equal(await sync.textContent(), 'Refresh discussions');
     assert.equal(await sync.locator('svg').count(), 1, 'Sync uses the existing icon');
     const updated = structuredClone(tree.json);
     updated.data[0].data.body = 'A refreshed mobile discussion';
@@ -282,7 +282,7 @@ test('mobile Reader syncs the discussion from the Sources menu', { timeout: 4500
     await app.page.setViewportSize({ width: 1100, height: 844 });
     const desktopMenu = app.page.locator('#app-discussion-meta .source-menu');
     if (await desktopMenu.isHidden()) await disclosure.click();
-    assert(await desktopMenu.getByRole('button', { name: 'Sync' }).isHidden(), 'desktop keeps its existing Sync control');
+    assert(await desktopMenu.getByRole('button', { name: 'Refresh discussions' }).isVisible());
     assert.deepEqual(app.errors, []);
   } finally { await app.browser.close(); }
 });
@@ -314,10 +314,15 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     await root.evaluate((element) => { window.__syncOriginal = element; });
     const draft = root.locator('.reply-composer textarea').first();
     if (sidebar) {
-      await root.getByRole('link', { name: 'reply at source' }).first().waitFor();
+      assert.equal(await root.locator('.compact-actions .reply-at-source:visible').count(), 0);
+      await root.locator('.comment-more').first().click();
+      const reply = app.page.getByRole('menuitem', {name:'Reply at source', exact:true});
+      assert.match(await reply.getAttribute('href'), /^https:\/\/(?:www\.)?reddit\.com\//);
+      await reply.press('Escape');
       assert.equal(await draft.count(), 0);
     } else {
-      await root.locator('.reply-link').first().click();
+      await root.locator('.comment-more').first().click();
+      await app.page.getByRole('menuitem', {name:'Reply',exact:true}).click();
       await draft.fill('A reply drafted before syncing');
     }
     const updated = structuredClone(fixture.trees.get('fixture0'));
@@ -361,7 +366,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     const menu = app.page.locator('#source-menu');
     assert.equal(await menu.locator('[data-discussion-key="reddit:newdiscussion"]').count(), 1, 'the new discussion appears in the Sources menu');
     const status = menu.locator('.source-menu-entry').filter({ has: app.page.locator('[data-discussion-key="reddit:fixture0"]') });
-    if (sidebar) assert.match(await status.locator('.discussion-thread-link').textContent(), /Updated discussion title/, 'the refreshed post title is available in Sources');
+    if (sidebar) assert.match(await status.locator('.discussion-thread-link').getAttribute('title'), /Updated discussion title/, 'the refreshed post title is available in Sources');
     assert.equal(await status.locator('.discussion-source-status').count(), 0, 'retaining saved comments does not add a refresh diagnostic');
     await sourceMenu.click();
     await app.page.locator('#comment-sort').click();
@@ -483,7 +488,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync preserves the selec
     const disclosure = app.page.locator(sidebar ? '#sidebar-discussion-meta .page-header-disclosure' : '#app-discussion-meta .page-header-disclosure');
     await disclosure.click();
     const menu = app.page.locator('#source-menu');
-    await menu.getByRole('checkbox', {name:'All sources',exact:true}).uncheck();
+    await menu.locator('[data-source-group] input').uncheck();
     await menu.getByRole('button', {name:/Reddit discussions/i}).click();
     await menu.locator('[data-discussion-key="reddit:fixture1"] input').check();
     assert(await waitFor(async () => await other.evaluate((element) => element.classList.contains('comment-filter-hidden')), 5000));
@@ -556,6 +561,8 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps its writing c
     if (!sidebar) await app.page.locator('#app-list-body .browse-title-link', { hasText: story.title }).first().click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .top-level-comments').count() === 1 && await app.page.locator('#comments-content .discussion-loading').count() === 0, 15000));
     const composer = app.page.locator('#panel .compose-box');
+    assert(await app.page.locator('#comment-sort').isHidden());
+    if (!sidebar) assert(await app.page.locator('#panel .reader-discussion-tools').isHidden());
     const write = sidebar ? (await sidebarComposer(app.page)).getByRole('textbox') : null;
     if (sidebar) {
       await fillComposer(write, 'Draft in an empty discussion');

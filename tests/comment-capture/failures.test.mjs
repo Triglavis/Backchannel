@@ -32,7 +32,7 @@ for (const mode of ["partial", "empty", "rate-limit"]) {
       assert.doesNotMatch(await disclosure.getAttribute('aria-label') || '', /could not be loaded/i, "internal load diagnostics are not announced to screen readers");
       await disclosure.click();
       const sources = app.page.locator('#source-menu');
-      assert.equal(Math.round((await sources.boundingBox()).width), 300, 'the Sources menu is 300px wide in Sidebar');
+      assert.equal(Math.round((await sources.boundingBox()).width), 280, 'the Sources menu is 280px wide in Sidebar');
       assert(await waitFor(async () => {
         const menu = await sources.boundingBox();
         const panel = await app.page.locator('#panel').boundingBox();
@@ -113,6 +113,7 @@ test("the bird loader reports completed discussions while slower sources are pen
       });
       observer.observe(element, { subtree: true, attributes: true, attributeFilter: ['class'] });
     });
+    await app.page.locator('#panel').evaluate(panel => Promise.all(panel.getAnimations().map(a => a.finished)));
     const birds = loading.locator('.discussion-bird');
     assert.equal(await birds.count(), 6, 'the three birds take a turn from each side');
     assert.equal(await birds.locator('.discussion-bird-body').count(), 6, 'each bird has a stationary body layer');
@@ -288,13 +289,13 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     await story.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-loading .discussion-bird').count() > 0, 3000), "the bird loader appears during discovery");
     assert.match(await app.page.locator('#panel.app-docked > .discussion-progress-strip').textContent(), /checking sources/i, 'the loading hint appears during discovery');
-    assert(await app.page.locator('#app-compose-toggle').isVisible(), 'the composer toggle is available while discovery is still pending');
+    assert(await app.page.locator('#panel > header #app-bar-compose').isVisible(), 'the composer toggle is available while discovery is still pending');
     const sources = app.page.locator('#app-discussion-meta .page-header-disclosure');
     assert(await sources.isVisible(), 'the Sources control is visible while discovery is still pending');
     await sources.click();
     const menu = app.page.locator('#app-discussion-meta .source-menu');
     await menu.waitFor();
-    assert.equal(Math.round((await menu.boundingBox()).width), 300, 'the Sources menu is 300px wide');
+    assert.equal(Math.round((await menu.boundingBox()).width), 280, 'the Sources menu is 280px wide');
     await sources.click();
     await menu.waitFor({ state: 'hidden' });
     assert(await app.page.locator('#app-discussion-compose .compose-send-comment').isDisabled(), 'submitting remains disabled while discovering discussions');
@@ -305,17 +306,17 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     assert(await waitFor(async () => (await strip.boundingBox())?.height >= 35, 3000));
     const head = await app.page.locator('#panel.app-docked > header').boundingBox();
     const progress = await strip.boundingBox();
-    assert(Math.abs(progress.height - head.height) <= 2, "progress and header have the same height");
+    assert.equal(progress.height, 36, "progress stays one line tall below the two-row header");
     assert(Math.abs(progress.y - (head.y + head.height)) <= 2, "progress is attached to the header");
     const font = await strip.evaluate((element) => getComputedStyle(element).fontSize);
     assert.equal(font, '11px', "the hint uses the smaller hint text size");
     assert.equal(await strip.locator('.discussion-progress-track, [role="progressbar"]').count(), 0, "there is no visual progress bar");
     const hintOffset = await strip.evaluate((element) => {
-      const title = element.parentElement.querySelector('header .header-static-title').getBoundingClientRect();
+      const title = element.getBoundingClientRect();
       const label = element.querySelector('.discussion-progress-label').getBoundingClientRect();
-      return Math.abs(title.x - label.x);
+      return Math.abs(title.x + 12 - label.x);
     });
-    assert(hintOffset <= 2, "the hint aligns with the Discussion title");
+    assert(hintOffset <= 2, "the hint aligns with the header controls");
     assert.notEqual(await strip.locator('.discussion-progress-label').evaluate((element) => getComputedStyle(element).animationName), 'none', 'the Reader loading hint glimmers');
     const composer = app.page.locator('#panel .compose-box');
     assert.equal(await composer.count(), 1);
@@ -333,33 +334,6 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     assert(await waitFor(async () => await strip.count() === 0, 20000), "progress slides away when requests finish");
     assert(await waitFor(async () => !(await composer.locator('.compose-send-comment').isDisabled()), 15000));
     assert.equal(await composer.locator('.composer-text').innerText(), 'Reader draft while loading');
-    assert.deepEqual(app.errors, []);
-  } finally {
-    await app.browser.close();
-  }
-});
-
-test("Sidebar shows sync in the header while browsing without a duplicate toast", { timeout: 30000 }, async () => {
-  const slowGets = { key: "HNewhere:settings", ms: 1500, armed: false };
-  const app = await launchApp({ appHost: new URL(url).hostname, sharedStore: true, slowGets, settings: { sources: { hn: true }, autoOpenSidebar: true, frontPageMode: "sources", updateCheck: false } });
-  try {
-    await app.page.goto(url);
-    assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id]').count() > 0, 15000));
-    assert(await waitFor(async () => /updated/i.test(await app.page.locator('#header-subtitle').textContent()), 10000));
-    assert(await waitFor(async () => !(await app.page.locator('#header-subtitle').evaluate((element) => element.classList.contains('header-subtitle-visible'))), 3500), "the updated status auto-collapses");
-    await app.page.locator('#browse-toggle .wordmark-root').click();
-    assert(await waitFor(async () => await app.page.locator('#panel.browsing').count() === 1, 10000));
-    const button = app.page.locator('#browse-home-sync');
-    assert(await waitFor(async () => await button.isVisible(), 10000));
-    slowGets.armed = true;
-    await button.click();
-    assert(await waitFor(async () => /syncing/i.test(await app.page.locator('#header-subtitle').textContent()), 3000), "the header reports the active sync");
-    assert.doesNotMatch(await app.page.locator('#toast').textContent(), /syncing/i, "sync is not announced twice");
-    assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 10000), "sync completes");
-    assert.doesNotMatch(await app.page.locator('#header-subtitle').textContent(), /syncing/i, "the status clears after sync");
-    assert.match(await app.page.locator('#header-subtitle').textContent(), /synced/i, 'successful browsing sync ends in the header');
-    assert.doesNotMatch(await app.page.locator('#toast').textContent(), /^synced$/i, 'there is no duplicate Synced toast');
-    assert(await waitFor(async () => !(await app.page.locator('#header-subtitle').evaluate((element) => element.classList.contains('header-subtitle-visible'))), 3500), 'the synced header status dismisses itself');
     assert.deepEqual(app.errors, []);
   } finally {
     await app.browser.close();
@@ -537,35 +511,6 @@ test("Reader retains more than twenty saved discussions while rechecking an arti
     assert(await waitFor(async()=>await app.page.locator('#app-discussion-meta .app-sources-sync').getAttribute('aria-busy')!=='true',15000));
     assert.equal(await comments.count(),25,'new checks preserve every saved discussion');
     assert.equal(treeRequests(), before+25, 'revisiting checks each discussion once while saved comments remain available');
-    assert.deepEqual(app.errors, []);
-  } finally {
-    await app.browser.close();
-  }
-});
-
-test("background discussion rendering cannot replace the browsing Sync status", { timeout: 45000 }, async () => {
-  const original = await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
-  const seam = 'setSidebarLoadingLabel(ui, "rendering comments…");';
-  assert(original.includes(seam));
-  const source = original.replace(seam, `await new Promise((resolve) => setTimeout(resolve, 1500));\n\t\t${seam}`);
-  const slowGets = { key: 'HNewhere:settings', ms: 1800, armed: false };
-  const app = await launchApp({ source, appHost: new URL(url).hostname, sharedStore: true, slowGets, settings: { sources: { hn: true }, autoOpenSidebar: true, frontPageMode: 'sources', updateCheck: false } });
-  try {
-    await app.page.goto(url);
-    assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-loading').count() === 1, 10000));
-    await app.page.locator('#browse-toggle .wordmark-root').click();
-    assert(await waitFor(async () => await app.page.locator('#panel.browsing').count() === 1, 5000));
-    const subtitle = app.page.locator('#header-subtitle');
-    await subtitle.evaluate((element) => {
-      window.__browseStatuses = [];
-      new MutationObserver(() => window.__browseStatuses.push(element.textContent)).observe(element, { childList: true, characterData: true, subtree: true });
-    });
-    slowGets.armed = true;
-    const button = app.page.locator('#browse-home-sync');
-    await button.click();
-    assert(await waitFor(async () => /syncing/i.test(await subtitle.textContent()), 3000));
-    assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 12000));
-    assert(!(await app.page.evaluate(() => window.__browseStatuses)).some((text) => /rendering comments|annotating link|loading discussions/i.test(text)), 'background discussion statuses stay hidden while browsing');
     assert.deepEqual(app.errors, []);
   } finally {
     await app.browser.close();

@@ -24,7 +24,7 @@ for (const reader of [true, false]) {
     try {
       await app.page.goto(reader ? 'https://backchnnl.app/' : STORIES[0].url);
       await app.page.locator('#settings-toggle').click();
-      await app.page.locator('[data-settings-section="sources"]').click();
+      await app.page.locator('[data-settings-section="content"]').click();
       const toggle = app.page.locator('#setting-source-refresh');
       const list = app.page.locator('#setting-source-refresh-options');
       assert.equal(await list.isVisible(), false, 'the menu starts closed');

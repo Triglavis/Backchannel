@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version in `HNewhere.user.js`'s `@version` header is what userscript managers
 use to detect updates, so every release bumps it.
 
+## 2.0.0 — Unreleased
+
+### Added
+
+- Open Search from the Sidebar or press ⌘K on Mac or Ctrl+K elsewhere to
+  find an article, topic, source or setting without losing your place.
+- Follow replies along curved lines, focus one branch of a conversation
+  or save a comment to revisit later.
+- Each article has a private notepad with formatted text and Markdown editing.
+- Choose an article language and a refresh schedule in Settings → Content.
+  Settings → Notifications controls alerts for watched items.
+
+### Changed
+
+- Front Pages keeps stories for 30 days after they last appear in a feed.
+  Turn off the unread filter to revisit articles you’ve already read.
+- The Timeline shows publisher names for links and interest groups for topics.
+  Popular sorting takes discussion activity and recent coverage into account.
+- The Sidebar keeps discussions alongside the page you’re reading. Select
+  Backchannel to explore related stories in Reader.
+
 ## [1.6.21] — 2026-12-04
 
 ### Added

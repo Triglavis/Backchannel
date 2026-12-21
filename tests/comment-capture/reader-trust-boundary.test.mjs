@@ -2,12 +2,132 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor, openComposer } from "./harness.mjs";
+import { articleFor, fillComposer, launchApp, sidebarComposer, STORIES, waitFor, openComposer, showAllFrontPages } from "./harness.mjs";
 
 const article = STORIES[0];
 const privateNote = "Private fixture note for the Reader";
 const privateTopic = "Private fixture topic";
 const articleKey = new URL(article.url).host + new URL(article.url).pathname;
+
+for (const surface of ["Sidebar", "Reader"]) {
+	test(`${surface} opens all nine Settings panes and returns to the article`, { timeout: 25000 }, async (t) => {
+		const sidebar = surface === "Sidebar";
+		const shell = "https://backchnnl.app/sidebar-settings";
+		const app = await launchApp({
+			topHosts: [new URL(article.url).hostname], sharedStore: true, contentPages: [shell],
+			settings: { autoOpenSidebar: true, updateCheck: false },
+		});
+		t.after(() => app.browser.close());
+		const { context, page } = app;
+		context.setDefaultTimeout(5000);
+		await context.route(shell, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Sidebar Settings</title>" }));
+		await context.route("https://backchnnl.app/account/status", (route) => route.fulfill({ json: { available: true } }));
+		const issues = "https://github.com/twalichiewicz/Backchannel/issues";
+		await context.route(issues, (route) => route.fulfill({ contentType: "text/html", body: "<title>Fixture issue tracker</title>" }));
+		await page.goto(sidebar ? article.url : "https://backchnnl.app/");
+		if (!sidebar) await page.locator(`#app-list-body .browse-title-link[href="${article.url}"]`).first().click();
+		const articleContent = sidebar ? page.locator(".comment[data-comment-id]").first() : page.locator(`.app-article-frame[src="${article.url}"]`);
+		await articleContent.waitFor();
+		const url = page.url();
+		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		const modal = page.getByRole("dialog", { name: "Settings" });
+		assert.equal(await modal.locator("[data-settings-section]").count(), 9);
+		assert.equal(await modal.locator(".app-settings-nav a, .app-settings-top a").count(), 0);
+		assert.equal(await modal.locator("#app-settings-heading").count(), 0);
+		for (const [section, selector, privatePanel] of [
+			["General", "#settings-cache-clear"],
+			["Account", "#account-entry-email", true],
+			["Collection", "#settings-notes-export", true],
+			["Appearance", "#button-size-input"],
+			["Content", "#setting-source-refresh"],
+			["Content", "#settings-hidden-list", true],
+			["Notifications", "#setting-watch-updates"],
+			["Disclosures", "#settings-privacy"],
+			["Sidebar", "#settings-blocked-list", true],
+			["Shortcuts", "#setting-shortcuts-enabled"],
+		]) {
+			const tab = modal.getByRole("button", { name: section, exact: true });
+			await tab.click();
+			assert.equal(await tab.getAttribute("aria-current"), "page", section);
+			assert.equal(await modal.locator("#app-settings-content").getAttribute("aria-label"), section);
+			const frame = () => page.frame("backchannel-sidebar-settings");
+			if (sidebar && privatePanel) assert(await waitFor(frame), section);
+			const panel = sidebar && privatePanel ? frame() : modal;
+			await panel.locator(selector).waitFor();
+		}
+		assert.deepEqual(context.pages(), [page]);
+		await modal.getByRole("button", { name: "Disclosures" }).click();
+		const support = modal.locator("#app-settings-content").getByRole("link", { name: "Report an issue", exact: true });
+		const [tracker] = await Promise.all([context.waitForEvent("page"), support.click()]);
+		await tracker.waitForURL(issues);
+		await tracker.close();
+		await modal.getByRole("button", { name: "Close settings" }).click();
+		await modal.waitFor({ state: "hidden" });
+		assert.equal(page.url(), url);
+		assert(await articleContent.isVisible());
+		assert.deepEqual(app.errors, []);
+	});
+}
+
+test("Reader can change the global publisher Sidebar preference across reloads", async (t) => {
+	const app = await launchApp({ sharedStore: true, settings: { sidebarEnabled: true, autoOpenSidebar: true, updateCheck: false },
+		values: { "HNewhere:blocked_sites": ["private.example.org"] } });
+	t.after(() => app.browser.close());
+	const { page, store } = app;
+	page.setDefaultTimeout(5000);
+	await page.goto("https://backchnnl.app/");
+	const openSidebarSettings = async () => {
+		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		await page.getByRole("button", { name: "Sidebar", exact: true }).click();
+		return page.getByRole("checkbox", { name: "Enable the Sidebar", exact: true });
+	};
+	const toggle = await openSidebarSettings();
+	assert(await toggle.isChecked());
+	await toggle.uncheck();
+	assert(await waitFor(() => store.get("HNewhere:settings")?.sidebarEnabled === false));
+	await page.locator("#setting-auto-open-sidebar").waitFor({ state: "hidden" });
+	await page.locator("#settings-blocked-section").waitFor({ state: "hidden" });
+	await page.locator("#settings-sidebar-hint").waitFor({ state: "visible" });
+	await page.reload();
+	assert.equal(await (await openSidebarSettings()).isChecked(), false);
+	await toggle.check();
+	assert(await waitFor(() => store.get("HNewhere:settings")?.sidebarEnabled === true));
+	assert(await page.locator("#setting-auto-open-sidebar").isChecked());
+	await page.getByRole("option", { name: /private.example.org/ }).waitFor();
+});
+
+test("A publisher Sidebar can change the global Sidebar preference in its own Settings", async (t) => {
+	const app = await launchApp({ sharedStore: true, topHosts: [new URL(article.url).hostname],
+		settings: { sidebarEnabled: true, autoOpenSidebar: true, updateCheck: false } });
+	t.after(() => app.browser.close());
+	const { page, store } = app;
+	await page.goto(article.url);
+	await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+	const modal = page.getByRole("dialog", { name: "Settings" });
+	await modal.getByRole("button", { name: "Sidebar", exact: true }).click();
+	await modal.getByRole("checkbox", { name: "Enable the Sidebar", exact: true }).uncheck();
+	assert(await waitFor(() => store.get("HNewhere:settings")?.sidebarEnabled === false));
+	await modal.locator("#settings-blocked-section").waitFor({ state: "hidden" });
+	await modal.getByRole("button", { name: "Close settings" }).click();
+	await page.locator("#panel").waitFor({ state: "detached" });
+	assert.deepEqual(app.context.pages(), [page]);
+});
+
+test("A disabled publisher Sidebar still allows the same article and discussion in Reader", async (t) => {
+	const host = new URL(article.url).hostname;
+	const app = await launchApp({ sharedStore: true, topHosts: [host], settings: { autoOpenSidebar: true, updateCheck: false },
+		values: { "HNewhere:blocked_sites": [host] } });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.goto(article.url);
+	await page.waitForLoadState("load");
+	assert.equal(await page.getByRole("button", { name: "Open Backchannel settings" }).count(), 0);
+	await page.goto("https://backchnnl.app/");
+	await page.locator(`#app-list-body .browse-title-link[href="${article.url}"]`).first().click();
+	await page.locator(`.app-article-frame[src="${article.url}"]`).waitFor();
+	await page.locator(".comment[data-comment-id]").first().waitFor();
+	assert.deepEqual(app.errors, []);
+});
 
 test("Reader keeps its notes and private settings on the Reader origin", async () => {
 	const app = await launchApp({ sharedStore: true, settings: { annotations: true, hiddenTopics: [privateTopic], updateCheck: false } });
@@ -81,7 +201,7 @@ test("The publisher cannot read private Sidebar settings, drafts or notes", asyn
 			window.settingsKeys = [];
 			document.addEventListener("keydown", ({ key }) => window.settingsKeys.push(key), true);
 		});
-		await sites.getByRole("button", { name: "Disable Backchannel on a site or page" }).click();
+		await sites.getByRole("button", { name: "Disable the Sidebar on a site or page" }).click();
 		const address = sites.getByRole("textbox", { name: "A site, like example.com, or a page's address" });
 		const site = "private.example.org";
 		await address.pressSequentially(site);
@@ -99,7 +219,7 @@ test("The publisher cannot read private Sidebar settings, drafts or notes", asyn
 				return false;
 			}
 		}), false);
-		await sites.getByRole("button", { name: "Turn Backchannel back on for the chosen site" }).click();
+		await sites.getByRole("button", { name: "Turn the Sidebar back on for the chosen site" }).click();
 		await sites.getByText("No sites disabled yet.").waitFor();
 		assert.deepEqual(app.store.get("HNewhere:blocked_sites"), []);
 		assert.deepEqual(app.context.pages(), [app.page]);
@@ -141,7 +261,7 @@ test("Phone Sidebar Settings follows the Keep the Sidebar size preference", asyn
 	for (const [section, selector, list] of [
 		["Collection", ".settings-subheading, .settings-action-row button"],
 		["Sidebar", ".manage-table, .manage-row", "Disabled sites"],
-		["Filters", "#settings-topic-search, #settings-hidden-section .sources-subhead, .manage-table, .manage-row", "Hidden links"],
+		["Content", "#settings-topic-search, #settings-hidden-section .sources-subhead, .manage-table, .manage-row", "Hidden topics and links"],
 	]) {
 		await modal.getByRole("button", { name: section, exact: true }).click();
 		const getFrame = () => page.frame("backchannel-sidebar-settings");
@@ -177,7 +297,9 @@ test("Phone Sidebar Settings follows the Keep the Sidebar size preference", asyn
 	}
 	const filterFrame = () => page.frame("backchannel-sidebar-settings");
 	assert(await waitFor(filterFrame));
-	const search = filterFrame().getByRole("searchbox", { name: "Search topics" });
+	// Activate by keyboard inside the zoom-compensated frame.
+	await filterFrame().getByRole("button", {name:"Add filter"}).press("Enter");
+	const search = filterFrame().getByRole("searchbox", { name: "Topic or URL" });
 	const size = await search.evaluate((field) => ({
 		placeholder: getComputedStyle(field, "::placeholder").fontSize,
 		input: getComputedStyle(field).fontSize,
@@ -220,7 +342,7 @@ test("Phone Sidebar Settings loads private sections when the publisher blocks in
 	const sidebar = page.getByRole("dialog", { name: "Settings" });
 	for (const [section, control] of [
 		["Sidebar", (frame) => frame.getByRole("option", { name: /private.example.org/ })],
-		["Filters", (frame) => frame.getByRole("button", { name: `Show again, ${privateTopic}` })],
+		["Content", (frame) => frame.getByRole("button", { name: `Show again, ${privateTopic}` })],
 		["Collection", (frame) => frame.getByRole("button", { name: "Download JSON" })],
 	]) {
 		await sidebar.getByRole("button", { name: section, exact: true }).click();
@@ -251,17 +373,17 @@ test("A publisher that blocks both Settings frames leaves an empty Filters table
 		page.setDefaultTimeout(6000);
 		await page.goto(article.url);
 		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
-		await page.getByRole("button", { name: "Filters", exact: true }).click();
+		await page.getByRole("button", { name: "Content", exact: true }).click();
 		const modal = page.getByRole("dialog", { name: "Settings" });
-		const list = modal.getByRole("listbox", { name: "Hidden links" });
+		const list = modal.getByRole("listbox", { name: "Hidden topics and links" });
 		await list.waitFor();
 		assert.equal(await list.getByRole("option").count(), 0);
-		assert(await modal.getByRole("button", { name: "Hide a link", exact: true }).isDisabled());
+		assert(await modal.getByRole("button", { name: "Add filter", exact: true }).isDisabled());
 		const [settings] = await Promise.all([
 			app.context.waitForEvent("page"),
 			page.getByRole("link", { name: "Open Filters settings", exact: true }).click(),
 		]);
-		await settings.getByRole("searchbox", { name: "Search topics" }).waitFor({ timeout: 5000 });
+		await settings.getByRole("button", { name: "Add filter" }).waitFor({ timeout: 5000 });
 		assert.equal(settings.url(), "https://backchnnl.app/#settings/filters");
 		assert.equal(await settings.locator("#app-rail").count(), 0);
 		assert.equal(page.url(), article.url);
@@ -292,7 +414,7 @@ test("A publisher that blocks the saved-list frame opens Collection directly in 
 		const { page, context } = app;
 		page.setDefaultTimeout(5000);
 		await page.goto(article.url);
-		await page.locator("#browse-toggle .wordmark-root").click();
+		await page.locator("#sidebar-library").click();
 		await page.getByRole("tab", { name: "Collection", exact: true }).click();
 		const [library] = await Promise.all([
 			context.waitForEvent("page", { timeout: 5500 }),
@@ -472,7 +594,7 @@ test("The docked Sidebar saves a note without sending the draft to the publisher
 		await app.page.locator("#app-list-body .browse-title-link").first().click({ timeout: 6000 });
 		const readerComposer = app.page.locator("#app-discussion-compose");
 		const readerField = readerComposer.locator(".composer-text");
-		await app.page.locator("#app-compose-toggle").waitFor({ timeout: 6000 });
+		await app.page.locator("#panel > header #app-bar-compose").waitFor({ timeout: 6000 });
 		await openComposer(app.page);
 		await readerField.waitFor({ timeout: 6000 });
 		await readerField.evaluate((node) => node.blur());
@@ -634,6 +756,17 @@ for (const blocksFrames of [false, true]) test(blocksFrames ?
 		assert.equal(await page.getByText(privateNote).count(), 0);
 		assert.deepEqual(await page.evaluate(() => window.composerKeys), []);
 		assert.equal(page.url(), article.url);
+		await editor.close();
+		await page.getByRole("button", {name:"Notes", exact:true}).click();
+		const [notesWindow] = await Promise.all([app.context.waitForEvent("page"), bar.getByRole("button", {name:"Open notes in Backchannel"}).click()]);
+		await notesWindow.waitForURL(url => url.origin + url.pathname === editorURL);
+		const pad = notesWindow.getByRole("region", {name:"Article notes"});
+		await pad.getByRole("textbox", {name:"Formatted article notes"}).getByText(privateNote).waitFor();
+		assert.equal(await notesWindow.evaluate(() => window.opener), null);
+		await pad.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+		await pad.getByRole("textbox", {name:"Markdown article notes"}).fill(privateNote + " updated");
+		await pad.getByRole("status").getByText("Saved", {exact:true}).waitFor();
+		assert.equal(app.store.get(`HNewhere:notes:url:${articleKey}`).notes[0].text, privateNote + " updated");
 		assert(await page.locator("#panel").isVisible());
 		return;
 	}
@@ -779,28 +912,30 @@ test("Reader shortcuts require keyboard focus outside the publisher frame", asyn
 	}
 });
 
-test("Selecting text on a publisher opens the note composer in Reader for that article", async () => {
+test("A private note retains the selected publisher text and original article", async () => {
 	const app = await launchApp({ topHosts: [new URL(article.url).hostname], sharedStore: true, settings: { autoOpenSidebar: true, updateCheck: false } });
 	try {
 		await app.page.goto(article.url);
 		await app.page.locator(".comment[data-comment-id]").first().waitFor();
-		await app.page.locator("article p").first().evaluate((paragraph) => {
+		const quote = await app.page.locator("article p").first().evaluate((paragraph) => {
 			const range = document.createRange();
 			range.selectNodeContents(paragraph);
 			window.getSelection().removeAllRanges();
 			window.getSelection().addRange(range);
+			return range.toString().trim();
 		});
 		await app.page.keyboard.press("Shift");
-		const [reader] = await Promise.all([
-			app.context.waitForEvent("page"),
-			app.page.getByRole("button", { name: "Add note in Reader" }).click(),
-		]);
-		const composer = reader.locator("[data-hnewhere-note-composer]");
-		await composer.getByRole("textbox", { name: "Your note" }).fill(privateNote);
-		await composer.getByRole("button", { name: "Save note" }).click();
-		assert(await waitFor(() => app.store.get(`HNewhere:notes:url:${articleKey}`)?.notes[0]?.text === privateNote));
+		await app.page.getByRole("button", { name: "Add note", exact: true }).click();
+		const frame = await sidebarComposer(app.page);
+		const field = frame.getByRole("textbox");
+		await frame.waitForFunction(() => document.querySelector(".composer-text").innerText.startsWith("> "));
+		await fillComposer(field, "> " + quote + "\n\n" + privateNote);
+		await frame.getByRole("button", { name: "Keep a note" }).click();
+		assert.deepEqual(app.context.pages(), [app.page]);
+		const saved = () => app.store.get(`HNewhere:notes:url:${articleKey}`)?.notes[0];
+		assert(await waitFor(() => saved()?.text === privateNote));
+		assert.equal(saved().exact, quote);
 		assert.equal(await app.page.getByText(privateNote).count(), 0);
-		assert.equal(new URL(reader.url()).origin, "https://backchnnl.app");
 	} finally {
 		await app.browser.close();
 	}
@@ -850,7 +985,7 @@ test("A Reader note stays with its original article when the selected row change
 	}
 });
 
-test("A PDF note handed off to Reader keeps its page and joins existing notes for that document", async () => {
+test("A PDF selection saved in the Sidebar keeps its page and joins existing notes in Reader", async () => {
 	const url = "https://edition.example.org/research.pdf";
 	const title = "Fixture paper";
 	const key = "HNewhere:notes:pdf:edition-archive-test";
@@ -897,19 +1032,24 @@ test("A PDF note handed off to Reader keeps its page and joins existing notes fo
 			window.getSelection().addRange(range);
 		});
 		await app.page.keyboard.press("Shift");
-		const [reader] = await Promise.all([
-			app.context.waitForEvent("page"),
-			app.page.getByRole("button", { name: "Add note in Reader" }).click(),
-		]);
-		const composer = reader.locator("[data-hnewhere-note-composer]");
-		await composer.getByRole("textbox", { name: "Your note" }).fill(privateNote);
-		assert(await waitFor(() => initialRenderWaiting, 6000), "initial Discussion rendering is still in progress");
-		await composer.getByRole("button", { name: "Save note" }).click();
+		await app.page.getByRole("button", { name: "Add note", exact: true }).click();
+		const frame = await sidebarComposer(app.page);
+		const field = frame.getByRole("textbox");
+		await frame.waitForFunction(() => document.querySelector(".composer-text").innerText.startsWith("> "));
+		await fillComposer(field, "> A long passage in the seventh page of the paper.\n\n" + privateNote);
+		await frame.getByRole("button", { name: "Keep a note" }).click();
+		await frame.getByText("Note saved.", { exact: true }).waitFor();
+		assert.deepEqual(app.context.pages(), [app.page]);
+		const reader = await app.context.newPage();
+		await reader.goto("https://backchnnl.app/");
+		await reader.locator('#app-rail [data-app-view="collection"]').click();
+		await reader.locator("#app-list-body").getByRole("link", { name: title, exact:true }).first().click({timeout: 6000});
+		assert(await waitFor(() => initialRenderWaiting, 6000));
 		const notepad = reader.locator("[data-notes-section]");
-		await notepad.getByText(privateNote, { exact: true }).waitFor({ timeout: 6000 });
 		discussion.resolve();
 		await reader.locator('#comments-content .comment[data-comment-id^="hn:"]').first().waitFor();
-		assert.equal(await notepad.count(), 1, "initial rendering reuses the Notepad populated by the save");
+		await notepad.getByText(privateNote, { exact: true }).waitFor();
+		assert.equal(await notepad.count(), 1);
 		assert.equal(await notepad.getByText(privateNote, { exact: true }).count(), 1);
 		const notes = app.store.get(key).notes;
 		assert.deepEqual(notes.map(({ text, page }) => [text, page]), [[previousNote, 6], [privateNote, 7]]);
@@ -934,6 +1074,7 @@ test("The Sidebar composer opens from a toggle at the column's bottom right and 
 		await toggle.waitFor();
 		const bar = page.locator("#sidebar-discussion-compose");
 		assert.equal(await bar.isVisible(), false);
+		await page.locator("#panel").evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
 		const column = await page.locator("#panel").boundingBox();
 		const button = await toggle.boundingBox();
 		assert(column.x + column.width - (button.x + button.width) <= 24 && column.y + column.height - (button.y + button.height) <= 24, JSON.stringify({ column, button }));
@@ -986,3 +1127,125 @@ for (const engine of ["webkit", "chromium"]) {
 	});
 }
 
+
+for (const surface of ["Sidebar", "Reader"]) {
+	test(`${surface} article Notes switches Markdown and formatted editing, autosaves and retries privately`, async t => {
+		const sidebar = surface === "Sidebar";
+		const key = "HNewhere:notes:url:" + articleKey;
+		const anchor = { id: "quoted", text: "Earlier thought", exact: "A selected passage", prefix: "before ", suffix: " after", page: 4, created: 2, custom: 19 };
+		const app = await launchApp({
+			topHosts: [new URL(article.url).hostname], sharedStore: true,
+			settings: { autoOpenSidebar: true, notepad: true, updateCheck: false },
+			values: { [key]: { version: 1, extensionField: 3, notes: [
+				{ id: "legacy", text: "Old text", rich: "<strong>Old text</strong>", created: 1 }, anchor,
+			] } },
+		});
+		t.after(() => app.browser.close());
+		app.context.setDefaultTimeout(7000);
+		const { page, store } = app;
+		const open = async () => {
+			await page.goto(sidebar ? article.url : "https://backchnnl.app/");
+			if (!sidebar) {
+				await showAllFrontPages(page);
+				await page.locator(`#app-list-body .browse-title-link[href="${article.url}"]`).first().click();
+			}
+			await page.getByRole("button", { name: "Notes", exact: true }).click();
+			if (sidebar) assert(await waitFor(() => page.frame("backchannel-sidebar-composer")));
+			return (sidebar ? page.frame("backchannel-sidebar-composer") : page).getByRole("region", { name: "Article notes" });
+		};
+		let pad = await open();
+		const editor = pad.getByRole("textbox", { name: "Formatted article notes" });
+		await editor.locator("strong").getByText("Old text").waitFor();
+		await pad.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+		const field = pad.getByRole("textbox", { name: "Markdown article notes" });
+		const before = "**Old text**\n\n> A selected passage\n\nEarlier thought";
+		assert.equal(await field.inputValue(), before);
+		const changed = before.replace("**Old text**", "# Heading\n\n**Bold** and [link](https://example.org/)\n\n- item");
+		await field.fill(changed);
+		await pad.getByRole("combobox", { name: "Note format" }).selectOption("formatted");
+		await editor.getByRole("heading", {name: "Heading"}).waitFor();
+		assert.equal(await editor.getByRole("link", { name: "link" }).getAttribute("href"), "https://example.org/");
+		assert.equal(await editor.locator("li").textContent(), "item");
+		assert(await waitFor(() => store.get(key).notes[0]?.text.startsWith("# Heading")));
+		assert.deepEqual(store.get(key).notes[1], { ...anchor });
+		assert.equal(store.get(key).extensionField, 3);
+		await pad.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+		assert.equal(await field.inputValue(), changed);
+		await page.evaluate(key => {
+			const write = GM.setValue.bind(GM);
+			let fail = true;
+			GM.setValue = async (id, value) => {
+				if (fail && id === key) { fail = false; throw new Error("Fixture write failure"); }
+				return write(id, value);
+			};
+		}, sidebar ? key : "HNewhere:notes_index");
+		await field.fill(changed.replace("Earlier thought", "Private revised thought"));
+		await pad.getByRole("status").getByText("Couldn’t save your notes.", {exact: false}).waitFor();
+		assert.match(await field.inputValue(), /Private revised thought/);
+		await pad.getByRole("button", {name: "Retry"}).click();
+		await pad.getByRole("status").getByText("Saved", {exact:true}).waitFor();
+		assert.equal(store.get(key).notes[1].exact, anchor.exact);
+		assert.equal(store.get(key).notes[1].custom, 19);
+		assert.equal(store.get(key).notes[1].page, 4);
+		assert.match(store.get(key).notes[1].rich, /^<div data-backchannel-markdown>/);
+		if (sidebar) {
+			assert.equal(await page.getByText("Private revised thought").count(), 0);
+			assert.equal(await page.evaluate(() => {
+				try { return !!window.frames["backchannel-sidebar-composer"].document; } catch { return false; }
+			}), false);
+		}
+		pad = await open();
+		await pad.getByRole("textbox", {name: "Formatted article notes"}).getByText("Private revised thought").waitFor();
+		await pad.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+		await pad.getByRole("textbox", {name:"Markdown article notes"}).fill("> A selected passage\n\nPrivate revised thought");
+		await pad.getByRole("status").getByText("Saved", {exact:true}).waitFor();
+		assert.deepEqual(store.get(key).notes.map(note => note.id), ["quoted"]);
+		assert.deepEqual(app.errors, []);
+	});
+}
+
+test("Two Reader notepads merge formatted edits and preserve a concurrent quotation", async t => {
+	const key = "HNewhere:notes:url:" + articleKey;
+	const alias = "archive.example.org/gc";
+	const aliasKey = "HNewhere:notes:url:" + alias;
+	const app = await launchApp({ sharedStore:true, settings:{updateCheck:false},
+		values:{
+			[key]: {version:1, notes:[{id:"backchannel-notepad",text:"one two three",created:1}]},
+			"HNewhere:notes_index": [{kind:"url", id:alias, key:aliasKey, page:articleKey, url:"https://" + alias}],
+		} });
+	t.after(() => app.browser.close());
+	app.context.setDefaultTimeout(6000);
+	const open = async page => {
+		await page.goto("https://backchnnl.app/");
+		await showAllFrontPages(page);
+		await page.locator(`#app-list-body .browse-title-link[href="${article.url}"]`).first().click();
+		await page.getByRole("button",{name:"Notes",exact:true}).click();
+		const pad = page.getByRole("region",{name:"Article notes"});
+		await pad.getByRole("textbox",{name:"Formatted article notes"}).getByText("one two three").waitFor();
+		return pad;
+	};
+	const first = await open(app.page);
+	const second = await open(await app.context.newPage());
+	const quote = {id:"newquote", exact:"A separate quotation", text:"From a third device", page:3, created:2};
+	app.store.set(aliasKey, {version:1, notes:[quote]});
+	const formatted = first.getByRole("textbox",{name:"Formatted article notes"});
+	await formatted.focus();
+	// Select through the editor. WebKit scopes document selections at the shadow host.
+	await formatted.press("ControlOrMeta+a");
+	await formatted.press("ArrowLeft");
+	for (let i = 0; i < 3; i++) await formatted.press("Shift+ArrowRight");
+	await first.getByRole("button",{name:"Bold", exact:true}).click();
+	await first.getByRole("status").getByText("Saved",{exact:true}).waitFor();
+	assert.equal(app.store.get(key).notes[0].text, "**one** two three");
+	await second.getByRole("combobox", { name: "Note format" }).selectOption("markdown");
+	await second.getByRole("textbox",{name:"Markdown article notes"}).fill("one two four");
+	await second.getByRole("status").getByText("Saved",{exact:true}).waitFor();
+	assert.equal(app.store.get(key).notes[0].text, "**one** two four");
+	assert.deepEqual(app.store.get(aliasKey).notes[0], quote);
+	assert.equal(app.store.get(key).notes.length, 1);
+	assert.equal(await second.getByRole("textbox",{name:"Markdown article notes"}).inputValue(),
+		"**one** two four\n\n> A separate quotation\n\nFrom a third device");
+	await second.getByRole("textbox",{name:"Markdown article notes"}).fill("**one** two four\n\n> A separate quotation\n\nChanged from Reader");
+	assert(await waitFor(() => app.store.get(aliasKey).notes[0]?.text.includes("Changed from Reader")));
+	assert.equal(app.store.get(aliasKey).notes[0].page, 3);
+});

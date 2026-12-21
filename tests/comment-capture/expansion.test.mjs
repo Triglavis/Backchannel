@@ -226,7 +226,7 @@ test("partial archive expansions show available replies and retry only the missi
   expanded.push(comment("missing", "t3_fixture0", "Missing reply now available"));
   await page.keyboard.press("Enter");
   await more.waitFor({ state: "detached" });
-  const focus = page.locator('[data-comment-id="reddit:missing"] .focus-link');
+  const focus = page.locator('[data-comment-id="reddit:missing"] .comment-more');
   assert(await focus.evaluate(node => node.matches(":focus")), "focus moves to a nearby reply when the button is exhausted");
   assert.deepEqual(await roots.evaluateAll(nodes => nodes.map(node => node.dataset.commentId)),
     ["reddit:root", "reddit:availablea", "reddit:availableb", "reddit:missing"]);

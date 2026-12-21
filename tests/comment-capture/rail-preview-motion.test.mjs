@@ -24,12 +24,12 @@ async function ready(app,{collapsed=true}={}){
   assert(await waitFor(async()=>await rail(app,'queue').isEnabled()&&await rail(app,'collection').isEnabled(),2000),'Queue and Collection fixtures enable their real rail controls');
   assert(await settled(app));
 }
-async function openPreview(app,view='source:hn',{keyboard=false}={}){
+async function openTimeline(app,view='source:hn',{keyboard=false}={}){
   const control=rail(app,view);
   if(keyboard){await control.focus();await control.press('Enter')}
   else await control.click();
   assert(await waitFor(()=>panelVisible(app),1200),`${view} reveals the collapsed Front Pages panel`);
-  assert(await settled(app),'the preview entrance settles');
+  assert(await settled(app),'the Timeline entrance settles');
 }
 async function hoverPanel(app){
   const box=await app.page.locator('#app-list').boundingBox();
@@ -40,10 +40,6 @@ async function leavePanel(app){
   const box=await app.page.locator('#app-article-body').boundingBox();
   await app.page.mouse.move(box.x+Math.max(20,box.width-30),box.y+Math.min(200,box.height/2));
 }
-async function expectClosed(app,message='the temporary panel closes after both hover and focus leave'){
-  assert(await waitFor(async()=>!await panelVisible(app),1800),message);
-  assert.equal(app.store.get(PANES).list,false,'temporary visibility never changes the stored collapsed preference');
-}
 async function recordToggleFrames(app){
   return app.page.locator('#app').evaluate(root=>new Promise(resolve=>{
     const shadow=root.getRootNode(),list=shadow.querySelector('#app-list');
@@ -52,7 +48,7 @@ async function recordToggleFrames(app){
       return {t,left:r.left,right:r.right,width:r.width,visible:getComputedStyle(list).display!=='none',moving:root.classList.contains('list-moving')};
     };
     const frames=[sample(-1)],start=performance.now();
-    shadow.querySelector('#app-toggle-list').click();
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'[',code:'BracketLeft',bubbles:true,cancelable:true}));
     frames.push(sample(0));
     function frame(now){
       frames.push(sample(now-start));
@@ -63,119 +59,31 @@ async function recordToggleFrames(app){
 }
 
 for(const view of ['source:hn','all','queue','collection']){
-  test(`collapsed Front Pages temporarily opens for ${view} rail navigation`,{timeout:15000},async()=>{
+  test(`Sidebar navigation keeps the Timeline open for ${view}`,{timeout:15000},async()=>{
     const app=await launchApp({sharedStore:true,viewport:{width:1600,height:900},settings,values});
     try{
       await ready(app);
-      await openPreview(app,view);
-      assert.equal(await rail(app,view).getAttribute('aria-pressed'),'true','navigation selects the clicked real view');
-      if(view==='all'){
-        assert(await app.page.getByRole('button',{name:'Unread only',exact:true}).isVisible());
-        assert.equal(await rail(app,'unread').count(),0);
-      }
+      await openTimeline(app,view,{keyboard:view==='all'});
+      assert.equal(await rail(app,view).getAttribute('aria-pressed'),'true');
       await app.page.locator('#app-list-body .browse-title-link').first().waitFor({timeout:3000});
-      assert.equal(app.store.get(PANES).list,false,'opening a preview does not persist a pinned panel');
       await hoverPanel(app);
+      if(view==='source:hn') await app.page.locator('#app-list-body .browse-title-link').first().click();
       await leavePanel(app);
-      await expectClosed(app);
+      await app.page.locator('#app-toggle-sidebar').focus();
+      await app.page.keyboard.press('Escape');
+      await app.page.waitForTimeout(600);
+      assert(await panelVisible(app));
+      assert.equal(app.store.get(PANES).list,true);
       await app.page.reload();
-      await app.page.locator('#app').waitFor();
-      assert(await waitFor(async()=>!await panelVisible(app),2000),'reload restores the user\'s collapsed pane');
+      await app.page.locator('#app-list-body .browse-title-link').first().waitFor();
+      assert(await panelVisible(app));
+      await app.page.keyboard.press('[');
+      assert(await waitFor(async()=>!await panelVisible(app),1500));
+      assert.equal(app.store.get(PANES).list,false);
       assert.deepEqual(app.errors,[]);
     }finally{await app.browser.close()}
   });
 }
-
-test('preview survives crossing from the rail to the panel',{timeout:15000},async()=>{
-  const app=await launchApp({sharedStore:true,viewport:{width:1100,height:900},settings,values});
-  try{
-    await ready(app);
-    await openPreview(app);
-    const button=await rail(app,'source:hn').boundingBox(),list=await app.page.locator('#app-list').boundingBox();
-    const x=(button.x+button.width+list.x)/2;
-    await app.page.mouse.move(x,button.y+button.height/2);
-    await app.page.waitForTimeout(60);
-    await hoverPanel(app);
-    await app.page.waitForTimeout(350);
-    assert(await panelVisible(app),'the gap between the rail button and panel does not cancel entry');
-    await leavePanel(app);
-    await expectClosed(app);
-    assert.deepEqual(app.errors,[]);
-  }finally{await app.browser.close()}
-});
-
-test('hover and keyboard focus independently keep a preview open',{timeout:15000},async()=>{
-  const app=await launchApp({sharedStore:true,viewport:{width:1100,height:900},settings,values});
-  try{
-    await ready(app);
-    await openPreview(app);
-    await hoverPanel(app);
-    await app.page.locator('#app-list-sync').focus();
-    await leavePanel(app);
-    await app.page.waitForTimeout(450);
-    assert(await panelVisible(app),'focus inside the panel keeps it open after pointer leave');
-    await hoverPanel(app);
-    await app.page.locator('#app-toggle-list').focus();
-    await app.page.waitForTimeout(450);
-    assert(await panelVisible(app),'hover keeps it open after focus leaves');
-    await leavePanel(app);
-    await expectClosed(app);
-    assert.deepEqual(app.errors,[]);
-  }finally{await app.browser.close()}
-});
-
-test('keyboard rail activation previews until panel focus leaves',{timeout:15000},async()=>{
-  const app=await launchApp({sharedStore:true,viewport:{width:1600,height:900},settings,values});
-  try{
-    await ready(app);
-    await leavePanel(app);
-    await openPreview(app,'source:hn',{keyboard:true});
-    await app.page.locator('#app-list-sync').focus();
-    await app.page.waitForTimeout(450);
-    assert(await panelVisible(app),'a keyboard user can keep the panel open through focus');
-    await app.page.locator('#app-toggle-list').focus();
-    await expectClosed(app);
-    assert.deepEqual(app.errors,[]);
-  }finally{await app.browser.close()}
-});
-
-test('the explicit Front Pages toggle pins an open preview',{timeout:15000},async()=>{
-  const app=await launchApp({sharedStore:true,viewport:{width:1600,height:900},settings,values});
-  try{
-    await ready(app);
-    await openPreview(app);
-    await app.page.locator('#app-toggle-list').click();
-    assert(await waitFor(()=>app.store.get(PANES)?.list===true,1500),'the explicit toggle saves the panel as open');
-    await leavePanel(app);
-    await rail(app,'all').focus();
-    await app.page.waitForTimeout(600);
-    assert(await panelVisible(app),'a pinned panel stays open after hover and focus leave');
-    await app.page.reload();
-    await app.page.locator('#app-list-body .browse-title-link').first().waitFor();
-    assert(await panelVisible(app),'reload keeps the explicit open preference');
-    assert.deepEqual(app.errors,[]);
-  }finally{await app.browser.close()}
-});
-
-test('opening a story from a preview allows the panel to close and reopen',{timeout:20000},async()=>{
-  const app=await launchApp({sharedStore:true,viewport:{width:1100,height:900},settings,values});
-  try{
-    await ready(app);
-    await openPreview(app);
-    await app.page.locator('#app-list-body .browse-title-link').first().click();
-    await app.page.locator('#app-article-body iframe').waitFor();
-    await leavePanel(app);
-    await app.page.locator('#app-toggle-list').focus();
-    await expectClosed(app,'the story remains readable while its temporary list closes');
-    assert(await app.page.locator('#app-article-body iframe').isVisible(),'the selected story remains open');
-    await openPreview(app);
-    assert(await app.page.locator('#app-list-body .app-row.is-open').count()>0,'returning to the source preserves the open story selection');
-    await hoverPanel(app);
-    await leavePanel(app);
-    await expectClosed(app);
-    assert.deepEqual(app.errors,[]);
-  }finally{await app.browser.close()}
-});
 
 for(const {width,saved} of [{width:1600,saved:null},{width:1100,saved:null},{width:701,saved:480}]){
   test(`${width}px list motion stays within its settled border box${saved?' when its saved width is clamped':''}`,{timeout:15000},async()=>{
