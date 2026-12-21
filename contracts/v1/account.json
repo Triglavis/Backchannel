@@ -1,0 +1,15 @@
+{
+  "unavailable": {
+    "available": false
+  },
+  "passkeys": {
+    "available": true,
+    "deviceStepUp": true
+  },
+  "email": {
+    "available": true,
+    "emailAvailable": true,
+    "emailContinuation": true,
+    "deviceStepUp": true
+  }
+}

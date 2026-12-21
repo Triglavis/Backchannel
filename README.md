@@ -167,7 +167,7 @@ preferences all carry over untouched.
 
 Bug reports and pull requests are welcome. Please report anything security-sensitive privately via [SECURITY.md](SECURITY.md). The userscript is a single file with no
 build step or dependencies. Edit `HNewhere.user.js` and load it in your userscript
-manager. The Cloudflare account Worker has its own dependencies in `account/`.
+manager.
 Release history is in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -186,25 +186,13 @@ in Chromium, Firefox, and WebKit on pull requests and pushes to `main`.
 Additional local HTML tests run when present. Use `npm run test:slow` to include
 the slow tests or `npm run test:capture` to run only the browser regression tests.
 
-The Account Worker job uses a local D1 database, test email delivery, and a
-virtual Chromium passkey. After the setup above, run it locally from `tests/`.
+The Account Worker check tests how the Reader handles account capabilities
+and encrypted snapshot sync using [versioned API examples](contracts/README.md).
+Run it with `npm run test:account` in `tests/`. The hosted services, database
+migrations and deployment checks are maintained separately.
 
-```sh
-npm ci --prefix ../account --ignore-scripts
-npm run test:account
-```
-
-To preview the site locally, run `npx --yes wrangler@4.164.0 dev` from the
-repository root. The default `wrangler.jsonc` has local assets and no production
-bindings. Use the Account Worker tests above for sign-in and sync.
-
-CI checks that the production Worker builds. Deploy Worker releases separately
-with Wrangler and `wrangler.production.jsonc`. To run the same dry run, use the
-repository root.
-
-```sh
-npx --yes wrangler@4.164.0 versions upload --config wrangler.production.jsonc --dry-run
-```
+To preview the public site locally, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site`
+from the repository root. This serves static files only.
 
 ### What's the license on this bad boy?
 

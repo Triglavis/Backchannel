@@ -60,15 +60,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            tests/package-lock.json
-            account/package-lock.json
+          cache-dependency-path: tests/package-lock.json
       - run: npm ci
-      - run: npm ci --prefix ../account --ignore-scripts
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:account
-      - name: Build the production Worker without uploading
-        working-directory: .
-        run: npx --yes wrangler@4.164.0 versions upload --config wrangler.production.jsonc --dry-run
-        env:
-          WRANGLER_SEND_METRICS: false
+      - name: Verify the public Account contract and cross-profile sync
+        run: npm run test:account
