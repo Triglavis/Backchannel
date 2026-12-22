@@ -62,7 +62,7 @@ async function openReader({ sharedStore = false, accentColor, phone, phoneWidth 
 			"HNewhere:seen_comments": seen,
 			"HNewhere:app_panes": { list: true, discussion: true },
 			"HNewhere:frontpage_feed:technology/hn/front/": {
-				timestamp: now * 1000, stories: local.map((story) => ({ ...story, topic: "technology" })),
+				timestamp: Date.now(), stories: local.map((story) => ({ ...story, topic: "technology" })),
 			},
 			...(hidden && { "HNewhere:hidden_stories": [{ key: hidden.url.slice(8), url: hidden.url, title: hidden.title }] }),
 		},
@@ -891,7 +891,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, catalogGa
 			...values,
 			"HNewhere:app_browse_topics": byTopic,
 			"HNewhere:frontpage_feed:technology/hn/front/": {
-				timestamp: now * 1000, stories: local.map((story) => ({ ...story, topic: "technology" })),
+				timestamp: Date.now(), stories: local.map((story) => ({ ...story, topic: "technology" })),
 			},
 			"HNewhere:queue": [{ ...reports[2], key: reports[2].url.slice(8), addedAt: now * 1000 }],
 			"HNewhere:collection_filed": true,

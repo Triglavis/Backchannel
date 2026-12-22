@@ -271,7 +271,9 @@ for (const [surface, commentSort, expected] of [
     const initial = [timed("old", 1000), timed("recent", 100)];
     if (commentSort === "oldest") initial[1].data.body = "A long comment with enough text to scroll. ".repeat(140);
     const additional = [timed("earliest", 1500), timed("latest", 50), timed("middle", 500)];
-    const app = await openArchive([...initial, rootMore(additional.map(node => node.data.id))], [...initial, ...additional],
+    const {promise: gate, resolve: release} = Promise.withResolvers();
+    t.after(release);
+    const app = await openArchive([...initial, rootMore(additional.map(node => node.data.id))], {json: {data: [...initial, ...additional]}, gate},
       { handler: "Tampermonkey", reader: surface === "Reader", commentSort });
     t.after(() => app.browser.close());
     const { page } = app;
@@ -293,6 +295,10 @@ for (const [surface, commentSort, expected] of [
       });
     }
     await more.click();
+    if (commentSort === "oldest") {
+      await page.locator("#comments-content .discussion-loading").waitFor({state: "detached"});
+    }
+    release();
     await more.waitFor({ state: "detached" });
     if (commentSort === "oldest") {
       const { before, after } = await recentText.evaluate(text => ({

@@ -22584,7 +22584,7 @@ header {
 	line-height:1.5;
 }
 
-#comments > #comments-content:has(.discussion-loading) {
+#comments > #comments-content:has(> .discussion-loading, > .top-level-comments) {
 	display:flex;
 	flex:1 0 auto;
 	flex-direction:column;
@@ -22740,7 +22740,7 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 }
 
 .top-level-comments { position:relative; }
-.top-level-comments:has(> .discussion-loading) { min-height:124px; flex:1 0 124px; }
+.top-level-comments:has(> .discussion-loading) { min-height:124px; flex:1 0 auto; }
 .top-level-comments > .discussion-loading { position:absolute; inset:0; z-index:1; background:var(--bg); overflow-anchor:none; pointer-events:none; clip-path:inset(0 0 0 0); transition:clip-path .45s ease; }
 .top-level-comments > .discussion-loading.is-wiping { clip-path:inset(100% 0 0 0); }
 
@@ -28460,7 +28460,8 @@ ${components.map((component) => component.toString()).join("\n")}
 	border:0;
 }
 :is(#panel,#app) [data-branch="0"] {--level:0;--branch-gap:12px;--bend:none;}
-:is(#panel,#app) [data-branch="0"]:first-child {--branch-gap:6px;}
+:is(#panel,#app) [data-branch="0"]:first-child,
+:is(#panel,#app) .discussion-loading:first-child + [data-branch="0"] {--branch-gap:6px;}
 :is(#panel,#app) .branch-folded {--branch-gap:7px;}
 :is(#panel,#app) .branch-folded + [data-branch] {--branch-gap:4px;}
 :is(#panel,#app) .branch-folded > .comment-layout .comment-gutter,
