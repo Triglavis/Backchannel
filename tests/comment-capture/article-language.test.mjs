@@ -150,7 +150,19 @@ test("By link applies language declarations when the topic index arrives after t
 	const { promise: gate, resolve: deliverIndex } = Promise.withResolvers();
 	t.after(deliverIndex);
 	const feed = stories.slice(0, 2).map((s, i) => ({ ...s, title: i ? "XYZ" : "ABC" }));
-	const app = await launchApp({ sharedStore: true,
+	// Hold the first Sidebar count read after the Timeline appears.
+	const script = await readFile(new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+	const source = `
+		const read = GM.getValue;
+		GM.getValue = async (...args) => {
+			const list = document.querySelector("[data-hnewhere-app]")?.shadowRoot?.getElementById("app-list-body");
+			if (args[0] === "HNewhere:queue" && !window.releaseCount && list?.querySelector(".app-row")) {
+				await new Promise(resolve => { window.releaseCount = resolve; });
+			}
+			return read(...args);
+		};
+	` + script;
+	const app = await launchApp({ source, sharedStore: true,
 		settings: { sources: { hn:true }, frontPageMode: "sources", sourceRefreshMinutes: 0, updateCheck: false, articleLanguage: "en" },
 		values: { "HNewhere:frontpage_feed:/hn/front/": { timestamp: Date.now(), stories: feed } },
 		responses: [{ match: (url) => url === "https://topics.backchnnl.app/api/topics", gate, json: {
@@ -161,7 +173,16 @@ test("By link applies language declarations when the topic index arrives after t
 	await app.page.goto("https://backchnnl.app/");
 	const list = app.page.locator("#app-list-body");
 	await list.getByRole("link", { name: "ABC", exact: true }).waitFor({ timeout: 6000 });
+	await app.page.waitForFunction(() => !!window.releaseCount, null, { timeout: 6000 });
+	await list.evaluate(el => {
+		window.timelineGaps = 0;
+		new MutationObserver(() => {
+			if (!el.querySelector(".browse-title-link")) window.timelineGaps++;
+		}).observe(el, { childList: true });
+	});
 	deliverIndex();
 	await list.getByRole("link", { name: "ABC", exact: true }).waitFor({ state: "detached", timeout: 6000 });
+	await list.getByRole("link", { name: "XYZ", exact: true }).waitFor({ timeout: 6000 });
+	assert.equal(await app.page.evaluate(() => { window.releaseCount(); return window.timelineGaps; }), 0);
 	assert.deepEqual(await list.locator(".browse-title-link").allTextContents(), ["XYZ"]);
 });

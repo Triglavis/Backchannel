@@ -58024,6 +58024,7 @@ ${frontPageChooserHTML()}
 				const topicsCaughtUp = hasTopics && !topics.length;
 				state.rows = rows;
 				state.rowsView = view;
+				state.listView = view;
 				state.frontPageRows = defaultList?.rows || rows;
 				state.seen = seenRows;
 				state.railTopics = sidebarTopics(state, state.frontPageRows, defaultList ? defaultList.groups : groups, projection.active ? null : view);
