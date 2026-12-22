@@ -2,6 +2,8 @@
 
 On pull requests and pushes to main, **Equivalency coverage** publishes a GitHub Actions summary and an **equivalency-report** artifact. Open `coverage.md` to compare surfaces and inspect the assertions for a workflow. `coverage.json` contains the same inventory and observed case results for tooling.
 
+The protection rules for `main` require `regression (chromium)`, `regression (firefox)`, `regression (webkit)` and `Account Worker`. Each browser check requires every shard for that browser to pass. The Account check verifies the public contract and cross-profile sync. The private Services project runs the server tests. Keep these check names stable when updating the matrix.
+
 `inventory.json` is the CI copy of the Backchannel equivalency workbook. It includes Features, Settings, Sources, Editions, State sharing and QA. The two status columns describe the userscript Sidebar and web Reader. CI evidence records what ran on the current revision. A fixture can prove one part of a workflow while the rest still needs a device or a live account.
 
 ## Updating coverage

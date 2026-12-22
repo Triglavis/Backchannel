@@ -17,18 +17,19 @@ env:
   EQUIVALENCY_SHARDS: 4
 
 jobs:
-  regression:
+  chromium:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.browser == 'webkit' && 60 || 45 }}
-    strategy:
+    timeout-minutes: 45
+    env:
+      BROWSER: chromium
+    strategy: &shards
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
         shard: [1, 2, 3, 4]
-    defaults:
+    defaults: &test-directory
       run:
         working-directory: tests
-    steps:
+    steps: &browser-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -39,28 +40,63 @@ jobs:
           cache-dependency-path: tests/package-lock.json
       - run: npm ci
       - id: browser
-        run: npx playwright install --with-deps ${{ matrix.browser }}
-      - if: matrix.browser == 'chromium' && matrix.shard == 1
+        run: npx playwright install --with-deps ${{ env.BROWSER }}
+      - if: env.BROWSER == 'chromium' && matrix.shard == 1
         run: npm run test:core
       - name: Run browser fixtures and record individual results
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: npm run test:capture
         env:
-          CAPTURE_ENGINES: ${{ matrix.browser }}
+          CAPTURE_ENGINES: ${{ env.BROWSER }}
           CAPTURE_SHARD: ${{ matrix.shard }}
           EQUIVALENCY_RESULTS: ${{ runner.temp }}/equivalency
       - name: Upload observed test results
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: equivalency-events-${{ matrix.browser }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/equivalency/${{ matrix.browser }}-${{ matrix.shard }}.jsonl
+          name: equivalency-events-${{ env.BROWSER }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/equivalency/${{ env.BROWSER }}-${{ matrix.shard }}.jsonl
           if-no-files-found: error
           overwrite: true
           retention-days: 7
 
+  firefox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BROWSER: firefox
+    strategy: *shards
+    defaults: *test-directory
+    steps: *browser-tests
+
+  webkit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BROWSER: webkit
+    strategy: *shards
+    defaults: *test-directory
+    steps: *browser-tests
+
+  # Keep main's required check names independent of the number of shards.
+  regression:
+    name: regression (${{ matrix.browser }})
+    needs: [chromium, firefox, webkit]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - name: Require every browser shard to pass
+        env:
+          RESULT: ${{ needs[matrix.browser].result }}
+        run: test "$RESULT" = success
+
   account:
-    name: Account contract
+    name: Account Worker
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
