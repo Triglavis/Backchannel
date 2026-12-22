@@ -27,7 +27,7 @@ let api;
 try {
 	api = window.eval(`(() => {
 		${closure}
-		return { extractReaderArticle, READER_MAX_BYTES, readerIsCaption, readerClassWords, markReaderRoles, readerTakeMarks, readerIsDateLine, readerFromStored, paintReaderLook, readerFontInstalled, readerDateText, readerUpdatedText };
+		return { extractReaderArticle, readerPrepareSource, READER_MAX_BYTES, readerIsCaption, readerClassWords, markReaderRoles, readerTakeMarks, readerIsDateLine, readerFromStored, paintReaderLook, readerFontInstalled, readerDateText, readerUpdatedText };
 	})()`);
 } catch (error) {
 	summary.textContent = "harness is broken, not the source: " + error.message;
@@ -976,6 +976,19 @@ await test("F5 a 30,000-item section under a label reads out in well under a few
 
 	api.extractReaderArticle(html, "https://x.example.com/a");
 	assert(performance.now() - start < 3000, "took " + Math.round(performance.now() - start) + " ms");
+});
+
+await test("F5 early tag cleanup keeps prose, author links, footnotes and ordinary lists", () => {
+	const tag = '<li class="tag"><a href="/t/a">Alpha</a></li>';
+	const doc = new DOMParser().parseFromString(fx(`
+		<ul class="tag-list"> ${tag} ${tag} </ul>
+		<ul class="tags"><li class="tag">Read <a href="/t/a">Alpha</a> first</li></ul>
+		<ul class="tags"><li class="tag"><a rel="author" href="/a">Ada</a></li></ul>
+		<ol class="references tag-list">${tag}</ol>
+		<ul>${tag}</ul>
+	`), "text/html");
+	api.readerPrepareSource(doc);
+	assertEqual([...doc.querySelectorAll("ul,ol")].map(list => list.textContent).join("|"), "Read Alpha first|Ada|Alpha|Alpha");
 });
 
 await test("F5 ten thousand tag items are removed in a fraction of a second", () => {

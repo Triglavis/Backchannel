@@ -62876,6 +62876,21 @@ ${frontPageChooserHTML()}
 	}
 
 	function readerPrepareSource(doc) {
+		for (const list of doc.querySelectorAll("ul.tag-list, ol.tag-list, ul.tags, ol.tags")) {
+			if (!list.childElementCount || list.closest("pre, code") ||
+				list.closest(READER_FOOTNOTE_LISTS) || list.querySelector(READER_FOOTNOTE_LISTS)) continue;
+
+			const tagsOnly = [...list.childNodes].every((item) => {
+				if (item.nodeType === Node.TEXT_NODE) return !item.nodeValue.trim();
+				if (item.nodeType !== Node.ELEMENT_NODE || !item.matches("li.tag") || item.childElementCount !== 1) return false;
+				const link = item.firstElementChild;
+				return link.matches('a[href]:not([rel~="author"])') && !link.childElementCount &&
+					item.textContent.trim() === link.textContent.trim();
+			});
+
+			if (tagsOnly) list.remove();
+		}
+
 		for (const marked of doc.querySelectorAll("[data-reader]")) {
 			marked.removeAttribute("data-reader");
 		}
