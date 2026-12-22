@@ -403,6 +403,46 @@ test("an old topic address opens the topic or event that now holds it", async (t
 	assert.deepEqual(app.errors, []);
 });
 
+async function waitForTopicCache(page, names) {
+	assert(await waitFor(() => page.evaluate(async (names) => {
+		for (const name of names) {
+			const record = await new Promise((resolve, reject) => {
+				const open = indexedDB.open("backchannel-topic-" + name);
+				open.onupgradeneeded = () => open.transaction.abort();
+				open.onerror = () => resolve(null);
+				open.onsuccess = () => {
+					const db = open.result;
+					const read = db.transaction(name).objectStore(name).get("current");
+					read.onsuccess = () => resolve(read.result);
+					read.onerror = () => reject(read.error);
+					db.close();
+				};
+			});
+			if (!record?.etag || !record.text || record.fetchedAt < performance.timeOrigin) return false;
+		}
+		return true;
+	}, names)), "topic data and ETags are committed before navigating away");
+}
+
+async function ageTopicCache(page, names, shift) {
+	await page.evaluate(({ names, shift }) => Promise.all(names.map(name =>
+		new Promise((resolve, reject) => {
+			const open = indexedDB.open("backchannel-topic-" + name);
+			open.onerror = () => reject(open.error);
+			open.onsuccess = () => {
+				const db = open.result;
+				const transaction = db.transaction(name, "readwrite");
+				const store = transaction.objectStore(name);
+				const read = store.get("current");
+				read.onsuccess = () => store.put({ ...read.result, fetchedAt: read.result.fetchedAt - shift,
+					...(read.result.until ? { until: read.result.until - shift } : {}) }, "current");
+				transaction.oncomplete = () => resolve();
+				transaction.onabort = () => reject(transaction.error);
+				db.close();
+			};
+		}))), { names, shift });
+}
+
 test("the placement file is kept with its ETag and revalidated after three hours", async (t) => {
 	const route = { match: (url) => url === placementURL, json: placementFixture(), headers: 'content-type: application/json\r\netag: W/"placement-v1-1"' };
 	const app = await openReader({
@@ -415,23 +455,14 @@ test("the placement file is kept with its ETag and revalidated after three hours
 		await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
 	};
 	await openEvent();
+	await waitForTopicCache(page, ["placement"]);
 	assert.equal(placementTraffic(app).length, 1);
 	await openEvent();
 	assert.equal(placementTraffic(app).length, 1, "a fresh stored copy is used without a request");
-	await page.evaluate(() => new Promise((resolve, reject) => {
-		const open = indexedDB.open("backchannel-topic-placement");
-		open.onerror = () => reject(open.error);
-		open.onsuccess = () => {
-			const transaction = open.result.transaction("placement", "readwrite");
-			const store = transaction.objectStore("placement");
-			const read = store.get("current");
-			read.onsuccess = () => store.put({ ...read.result, fetchedAt: Date.now() - 4 * 60 * 60 * 1000 }, "current");
-			transaction.oncomplete = () => { open.result.close(); resolve(); };
-			transaction.onerror = () => reject(transaction.error);
-		};
-	}));
+	await ageTopicCache(page, ["placement"], 4 * 60 * 60 * 1000);
 	Object.assign(route, { status: 304, text: "", json: undefined });
 	await openEvent();
+	await waitForTopicCache(page, ["placement"]);
 	const requests = placementTraffic(app);
 	assert.equal(requests.length, 2);
 	assert.equal(requests[1].headers["If-None-Match"], 'W/"placement-v1-1"');
@@ -452,25 +483,16 @@ test("the topics index and placement file are kept until the time the Worker nam
 		await page.goto(base + "?topic=" + encodeURIComponent(harborWeek.id));
 		await articlePane(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
 	};
+	const stores = ["index", "placement"];
 	await openEvent();
+	await waitForTopicCache(page, stores);
 	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [1, 1]);
 	await openEvent();
 	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [1, 1], "fresh stored copies are used without a request");
-	await page.evaluate((shift) => Promise.all([["backchannel-topic-index", "index"], ["backchannel-topic-placement", "placement"]].map(([name, storeName]) =>
-		new Promise((resolve, reject) => {
-			const open = indexedDB.open(name);
-			open.onerror = () => reject(open.error);
-			open.onsuccess = () => {
-				const transaction = open.result.transaction(storeName, "readwrite");
-				const store = transaction.objectStore(storeName);
-				const read = store.get("current");
-				read.onsuccess = () => store.put({ ...read.result, fetchedAt: read.result.fetchedAt - shift, ...(read.result.until ? { until: read.result.until - shift } : {}) }, "current");
-				transaction.oncomplete = () => { open.result.close(); resolve(); };
-				transaction.onerror = () => reject(transaction.error);
-			};
-		}))), 70 * 60 * 1000);
+	await ageTopicCache(page, stores, 70 * 60 * 1000);
 	for (const route of [index, placement]) Object.assign(route, { status: 304, text: "", json: undefined });
 	await openEvent();
+	await waitForTopicCache(page, stores);
 	assert.deepEqual([indexTraffic().length, placementTraffic(app).length], [2, 2], "copies past the named time are revalidated, though fetched under three hours ago");
 	assert.equal(indexTraffic()[1].headers["If-None-Match"], 'W/"topics-v1-1"');
 	assert.equal(placementTraffic(app)[1].headers["If-None-Match"], 'W/"placement-v1-1"');
