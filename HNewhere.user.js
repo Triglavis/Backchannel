@@ -63185,6 +63185,7 @@ ${frontPageChooserHTML()}
 
 	function dropReaderChrome(root, loose) {
 		const total = readerTextLength(root);
+		let removedChrome = false;
 
 		for (const element of [...root.querySelectorAll("*")]) {
 			if (!root.contains(element)) {
@@ -63211,8 +63212,11 @@ ${frontPageChooserHTML()}
 
 			if (chrome && readerTextLength(element) < total * (READER_CONTENT_NAMES.test(names) ? 0.3 : 0.5)) {
 				element.remove();
+				removedChrome = true;
 			}
 		}
+
+		return removedChrome;
 	}
 
 	// Adapted from Defuddle 0.19.5, https://github.com/kepano/defuddle
@@ -64344,17 +64348,8 @@ ${frontPageChooserHTML()}
 		for (const [mark, element] of marks) {
 			mark.replaceWith(element);
 		}
-	}
 
-	function readerRoot(doc, loose) {
-		const root = readerEntryRoot(doc);
-
-		if (root) {
-			dropReaderListed(doc, root, loose);
-			dropReaderChrome(root, loose);
-		}
-
-		return root;
+		return named.size > 0;
 	}
 
 	function tidyReaderContent(content) {
@@ -65453,15 +65448,15 @@ ${frontPageChooserHTML()}
 	}
 
 	function readerFromFresh(fresh, url) {
-		const first = readerFromDocument(fresh(), url);
+		const { article: first, canRetry } = readerFromDocument(fresh(), url);
 
-		if (first && first.chars >= 1200) {
+		if (!canRetry || first.chars >= 1200) {
 			return first;
 		}
 
-		const retry = readerFromDocument(fresh(), url, true);
+		const { article: retry } = readerFromDocument(fresh(), url, true);
 
-		return retry && (!first || retry.chars > first.chars * 2) ? retry : first;
+		return retry && retry.chars > first.chars * 2 ? retry : first;
 	}
 
 	function readerFromDocument(doc, url, loose) {
@@ -65480,12 +65475,14 @@ ${frontPageChooserHTML()}
 			picked.chosen !== picked.headings[0] && readerKey(picked.chosen?.textContent) === readerKey(title)
 				? readerKey(picked.headings[0].textContent)
 				: "";
-		const root = readerRoot(doc, loose);
+		const root = readerEntryRoot(doc);
 
 		if (!root) {
-			return null;
+			return { article: null, canRetry: false };
 		}
 
+		const named = dropReaderListed(doc, root, loose);
+		const chrome = dropReaderChrome(root, loose);
 		const content = doc.createElement("div");
 
 		content.append(...root.childNodes);
@@ -65522,7 +65519,7 @@ ${frontPageChooserHTML()}
 		const authors = declared.authors.length ? declared.authors : fallback ? [fallback] : [];
 		const body = (content.textContent || "").replace(/\s+/g, " ").trim();
 
-		return {
+		const article = {
 			title,
 			byline: authors.join(", "),
 			site: hostLabel(url),
@@ -65535,6 +65532,8 @@ ${frontPageChooserHTML()}
 			metaLines: header.metaLines,
 			avatar: authors.length ? lead.avatar : "",
 		};
+
+		return { article, canRetry: named || chrome };
 	}
 
 	function rowDiscussionKeys(row) {

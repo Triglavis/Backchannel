@@ -355,9 +355,16 @@ for(const width of [390])test(`${width}px Reader expands article actions beside 
   try{
     await app.page.goto('https://backchnnl.app/');
     const row = app.page.locator('#app-list-body .app-row').filter({hasText: story.title});
-    await row.waitFor();
-    assert.equal(await row.locator('.browse-more').count(), 0);
-    assert.equal(await row.evaluate(el => getComputedStyle(el).paddingRight), '16px');
+    let layout;
+    assert(await waitFor(async () => {
+      layout = await row.evaluateAll(rows => {
+        const el = rows[0];
+        if (rows.length !== 1 || !el.isConnected || !el.getClientRects().length) return null;
+        return {more: el.querySelectorAll('.browse-more').length, padding: getComputedStyle(el).paddingRight};
+      });
+      return layout?.padding;
+    }), 'the visible Timeline row has computed styles');
+    assert.deepEqual(layout, {more: 0, padding: '16px'});
     await row.locator('.browse-title-link').click();
     const like=app.page.locator('#app-bar-like');
     const expand = app.page.locator('#app-bar-expand');

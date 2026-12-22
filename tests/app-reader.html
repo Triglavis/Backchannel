@@ -27,7 +27,7 @@ let api;
 try {
 	api = window.eval(`(() => {
 		${closure}
-		return { extractReaderArticle, readerPrepareSource, READER_MAX_BYTES, readerIsCaption, readerClassWords, markReaderRoles, readerTakeMarks, readerIsDateLine, readerFromStored, paintReaderLook, readerFontInstalled, readerDateText, readerUpdatedText };
+		return { extractReaderArticle, readerFromFresh, readerPrepareSource, READER_MAX_BYTES, readerIsCaption, readerClassWords, markReaderRoles, readerTakeMarks, readerIsDateLine, readerFromStored, paintReaderLook, readerFontInstalled, readerDateText, readerUpdatedText };
 	})()`);
 } catch (error) {
 	summary.textContent = "harness is broken, not the source: " + error.message;
@@ -962,6 +962,23 @@ await test("F5m the date-line strip eats whole words only", () => {
 	assert(api.readerIsDateLine("Posted Thursday, Oct 21, 2026 10:30 AM PST"), "posted line");
 	assert(api.readerIsDateLine("Last Updated: THURSDAY, FEBRUARY 22, 2024"), "updated line");
 	assert(api.readerIsDateLine("Published on Tue 2026-10-01 at 09:00 UTC"), "utc line");
+});
+
+await test("Short articles retry extraction only when relaxed filtering can recover content", () => {
+	function read(extra, expectedPasses) {
+		let passes = 0;
+		const article = api.readerFromFresh(() => {
+			passes++;
+			return new DOMParser().parseFromString(fx(PR("Alpha.") + extra), "text/html");
+		}, "https://x.example.com/a");
+		assertEqual(passes, expectedPasses, extra);
+		assert(flat(article).includes("Alpha."), "keeps the main paragraph");
+		return flat(article);
+	}
+	read('<div hidden>Hidden in both passes</div>', 1);
+	read('<div role="toolbar">Skip to next</div>', 2);
+	const recovered = read(`<div class="yarpp-related"><a href="/a">Reference</a>${PR("Beta.")}${PR("Gamma.")}</div>`, 2);
+	assert(recovered.includes("Gamma."), "recovers a long passage removed by name");
 });
 
 await test("F5 a 30,000-item section under a label reads out in well under a few seconds", () => {
