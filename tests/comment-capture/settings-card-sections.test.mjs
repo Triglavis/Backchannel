@@ -11,7 +11,7 @@ const newerVersion = `${Number(installedVersion.split('.')[0]) + 1}.0.0`;
 const release = {
   version: newerVersion,
   body: `# v${newerVersion}\n\n## Fixes\n\n- A release with useful changes.`,
-  url: `https://github.com/twalichiewicz/Backchannel/releases/tag/v${newerVersion}`,
+  url: `https://github.com/Triglavis/Backchannel/releases/tag/v${newerVersion}`,
 };
 
 const cases = [

@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel Collection view and storage tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { userscriptFixture } from "./userscript-fixture.mjs";
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+function extractRegions(src) {
+	const parts = [];
+	let cursor = 0;
+	for (;;) {
+		const open = src.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = src.indexOf(MARK_CLOSE, open);
+		parts.push(src.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+	return parts.join("\n");
+}
+function fn(name) {
+	let start = source.indexOf(`\n\tfunction ${name}(`);
+	if (start < 0) start = source.indexOf(`\n\tasync function ${name}(`);
+	if (start < 0) throw new Error(`no ${name}`);
+	let depth = 0, j = source.indexOf("(", start);
+	for (; j < source.length; j++) {
+		if (source[j] === "(") depth++;
+		else if (source[j] === ")" && --depth === 0) break;
+	}
+	depth = 0;
+	for (j = source.indexOf("{", j); j < source.length; j++) {
+		if (source[j] === "{") depth++;
+		else if (source[j] === "}" && --depth === 0) return source.slice(start, j + 1);
+	}
+	throw new Error(`unterminated ${name}`);
+}
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + String(detail).replace(/&/g, "&amp;").replace(/</g, "&lt;")); }
+};
+
+// ---- pageLook over fixture documents ----
+const H = userscriptFixture(source, "return { pageLook };");
+
+const fixture = document.createElement("iframe");
+fixture.style.width = "900px";
+fixture.style.height = "600px";
+document.body.appendChild(fixture);
+const write = (html) => new Promise((resolve) => { fixture.onload = () => resolve(fixture.contentDocument); fixture.srcdoc = html; });
+
+const rich = await write(`<!doctype html><html><head><title>Rich</title>
+<meta property="og:image" content="https://site.test/og.png"><meta property="og:site_name" content="Site Test"><meta name="theme-color" content="#123456">
+<link rel="icon" href="/fav.png">
+<style>body{background:#cedeee;color:#3e4750}h1{font-family:Charter, serif;font-weight:600;color:#102030}p{color:#3e4750}a{color:#006600}</style></head>
+<body><article><h1>A real heading</h1><p>Body text</p><a href="#">link</a></article></body></html>`);
+const look = H.pageLook(rich);
+test("pageLook reads the social image and site, and no theme color", look.image === "https://site.test/og.png" && look.site === "Site Test" && !("bar" in look), JSON.stringify(look));
+test("pageLook reads the page's background, text and heading face", look.bg === "rgb(206, 222, 238)" && look.text === "rgb(62, 71, 80)" && /Charter/.test(look.font) && look.weight === "600" && look.color === "rgb(16, 32, 48)", JSON.stringify(look));
+test("pageLook resolves the icon against the page", /\/fav\.png$/.test(look.icon), look.icon);
+test("pageLook stamps when it was taken", typeof look.at === "number" && look.at > 0);
+
+const bare = await write(`<!doctype html><html><head><title>Bare</title></head><body><div>no heading, no paragraph</div></body></html>`);
+const plain = H.pageLook(bare);
+const relative = await write(`<!doctype html><html><head><meta property="og:image" content="/pictures/og.png"></head><body><h1>Relative</h1></body></html>`);
+const relativeLook = H.pageLook(relative);
+test("a relative social image resolves against the page", /^https?:\/\/[^/]+\/pictures\/og\.png$/.test(relativeLook.image), relativeLook.image);
+const twitterOnly = await write(`<!doctype html><html><head><meta property="twitter:image" content="https://site.test/card.png"></head><body><h1>Twitter</h1></body></html>`);
+test("a twitter card image declared as a property counts", H.pageLook(twitterOnly).image === "https://site.test/card.png");
+
+test("a bare page still yields every field", plain.image === "" && plain.bg === "rgb(255, 255, 255)" && plain.font.length > 0 && plain.weight === "700" && !("bar" in plain) && plain.text.length > 0 && /favicon\.ico$/.test(plain.icon) && plain.site.length > 0, JSON.stringify(plain));
+
+// ---- Sidebar and Reader Collection rows ----
+const rows = userscriptFixture(source, `
+	return {
+		sidebarSavedRowsHTML, readerCollectionRow, readerCollectionEmpty,
+		cardMenuItems, collectionTagElement,
+		styles: THEME_CSS + CHROME_CSS + APP_ICON_CSS + READER_LIST_CSS,
+	};
+`);
+const doc = {
+	key: "example.com/a", url: "https://example.com/a", title: "Page A title", site: "example.com", touched: 5000,
+	discussions: [{ key: "hn:1", url: "https://example.com/a", title: "Story A", site: "example.com", kind: "discussion", source: "hn", id: "1", addedAt: 2000 }],
+	quotes: [], notes: [{ id: "n1", text: "my note about georgism", created: 5 }], noteDocument: { key: "k" },
+	excerpt: "The comment that argued ownership is just RAII with a stricter compiler, and the long reply that took it apart line by line", collected: null, fresh: false, found: 0,
+	look: null,
+};
+const fresh = { ...doc, key: "f.example/x", url: "https://f.example/x", title: "Fresh page", site: "f.example", look: null, fresh: true, found: 12, collected: { key: "f.example/x", foundAt: 9, seenAt: null, count: 12 } };
+const keptOnly = { key: "w.example/only", url: "https://w.example/only", title: "Only collected", site: "w.example", touched: 1, discussions: [], quotes: [], notes: [], noteDocument: null, excerpt: "", collected: { key: "w.example/only", foundAt: null, seenAt: null }, fresh: false, found: 0, look: null };
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const host = document.createElement("div");
+host.style.width = "360px";
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+root.innerHTML = `<style>${rows.styles}</style><div id="app-list-body" class="reader-list"></div>`;
+const list = root.getElementById("app-list-body");
+list.innerHTML = rows.sidebarSavedRowsHTML([doc, fresh, keptOnly], false);
+const rendered = [...list.querySelectorAll(".reader-collection-row")];
+const titles = rendered.map((row) => row.querySelector(".browse-title-link")?.textContent);
+test("the Sidebar lists each saved page in order, including a page with no discussion",
+	titles.join("|") === "Page A title|Fresh page|Only collected", titles.join("|"));
+test("each Sidebar row identifies the saved document",
+	rendered.map((row) => row.dataset.documentKey).join("|") === [doc.key, fresh.key, keptOnly.key].join("|"));
+test("the Sidebar shows recent activity beside the saved page",
+	rendered[1].matches(".is-fresh") && rendered[1].querySelector(".reader-collection-new")?.textContent.trim() === "12 new comments");
+test("a quiet page has no recent activity label", !rendered[0].querySelector(".reader-collection-new"));
+const opener = rendered[0].querySelector(".browse-more");
+const actions = rendered[0].querySelector("template").content;
+test("the Sidebar action button has an accessible name and a menu",
+	opener.getAttribute("aria-label") === "More" && opener.getAttribute("aria-haspopup") === "menu");
+test("the Sidebar Collection menu labels the removal action Remove",
+	actions.querySelector('[data-action="remove"]')?.textContent === "Remove");
+test("the Sidebar keeps an explicit link to the saved page",
+	actions.querySelector('[data-action="open"]')?.href === doc.url);
+test("new activity can be marked as seen from the Sidebar menu",
+	rendered[1].querySelector("template").content.querySelector('[data-action="seen"]')?.textContent === "Mark as seen");
+test("saved page thumbnails in the Sidebar can render without external image requests",
+	rendered.every((row) => row.querySelector(".browse-thumb-wrap.is-generic") && !row.querySelector("img")));
+
+list.innerHTML = rows.sidebarSavedRowsHTML([{ ...doc, title: "A long saved title ".repeat(30) }], false);
+host.style.width = "220px";
+const bounds = list.getBoundingClientRect();
+const rowBounds = list.firstElementChild.getBoundingClientRect();
+test("a long title stays inside a narrow Sidebar",
+	rowBounds.left >= bounds.left && rowBounds.right <= bounds.right && list.scrollWidth <= list.clientWidth + 1);
+list.innerHTML = rows.sidebarSavedRowsHTML([], false);
+test("the Sidebar explains an empty Collection", list.textContent === "No saved pages yet.");
+list.replaceChildren(rows.readerCollectionRow(doc, new Set()));
+test("the Reader opens the same saved page from its row", list.querySelector(".browse-title-link")?.href === doc.url);
+test("the Reader offers bookmark import from its empty Collection",
+	rows.readerCollectionEmpty(false).querySelector("button")?.textContent === "Import bookmarks");
+test("the Reader explains an empty filter separately",
+	rows.readerCollectionEmpty(true).textContent === "No saved pages match this filter.");
+
+test("Reader Collection rows use a context menu without a More button",
+	!list.querySelector(".browse-more") && list.querySelector(".browse-title-link").getAttribute("aria-controls") === "app-row-menu");
+const tag = rows.collectionTagElement({title:doc.title, dates:"Today", yours:[]}, doc);
+root.appendChild(tag);
+const menuButton = tag.querySelector(".collection-tag-more");
+menuButton.click();
+const menu = root.querySelector(".card-menu");
+test("the saved-page tag offers Remove beside the current page",
+	menu.querySelector('[data-action="delete"]')?.textContent === "Remove" && root.activeElement?.closest(".card-menu") === menu);
+window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+test("Escape closes the Collection menu and returns focus",
+	menu.hidden && root.activeElement === menuButton && menuButton.getAttribute("aria-expanded") === "false");
+const actionLabels = (items) => items.map(({ label }) => label).join("|");
+test("a fresh page offers Mark as seen", actionLabels(rows.cardMenuItems(fresh)).includes("Mark as seen"));
+test("legacy Unwatch metadata leaves the menu unchanged",
+	actionLabels(rows.cardMenuItems({ ...doc, collected: { key: doc.key, unwatched: true } })) === actionLabels(rows.cardMenuItems(doc)));
+test("an entry without a web address offers Remove",
+	actionLabels(rows.cardMenuItems({ ...doc, url: "" })) === "Remove");
+
+// ---- note storage and Collection filing ----
+const noteURL = "https://reader.example.com/article";
+const noteKey = "reader.example.com/article";
+const noteDocumentKey = "HNewhere:notes:url:" + noteKey;
+const notesIndexKey = "HNewhere:notes_index";
+const noteRef = { kind: "url", id: noteKey };
+const noteContext = { link: noteURL, addresses: [noteURL], title: "An article" };
+function noteFixture(storage, { capture = () => {}, refuseFiling = false } = {}) {
+	return userscriptFixture(source, `
+		pageHref = () => fixture.context.link;
+		openPageContext = () => fixture.context;
+		reopenForNotes = async () => {};
+		rememberLook = async (url) => { fixture.capture(url); };
+		if (fixture.refuseFiling) {
+			const refuse = async () => { throw new Error("filing refused"); };
+			fileSavedForWrite = refuse;
+		}
+		return {
+			write() { return saveNoteFromComposer({ ref: fixture.ref, context: fixture.context }, "a note"); },
+			async remove() {
+				const [note] = await loadNotes(fixture.ref);
+				return deleteNote(note.id);
+			},
+			inReader(on) { appState = on ? {} : null; },
+		};
+	`, storage, { ref: noteRef, context: noteContext, capture, refuseFiling });
+}
+
+const capturedLooks = [];
+const noteDisk = new Map([["HNewhere:collected_migrated", true]]);
+const notes = noteFixture(noteDisk, { capture: (url) => capturedLooks.push(url) });
+notes.inReader(true);
+await notes.write();
+test("a Reader note files the saved page without capturing the Reader's look",
+	noteDisk.get(notesIndexKey)?.[0]?.page === noteKey && noteDisk.get("HNewhere:collected")?.[0]?.key === noteKey && capturedLooks.length === 0,
+	JSON.stringify([...noteDisk]));
+await notes.remove();
+notes.inReader(false);
+await notes.write();
+test("a Sidebar note captures the look of its page",
+	capturedLooks.join() === noteURL && noteDisk.get(notesIndexKey)?.[0]?.page === noteKey);
+await notes.remove();
+test("deleting the last note clears the note index and removes its empty folder",
+	noteDisk.get(notesIndexKey)?.length === 0 && noteDisk.get("HNewhere:collected")?.length === 0,
+	JSON.stringify([...noteDisk]));
+
+const failedNoteDisk = new Map();
+const fallbackNotes = noteFixture(failedNoteDisk, { refuseFiling: true });
+fallbackNotes.inReader(true);
+const loggedError = console.error;
+const errors = [];
+try {
+	console.error = (...args) => errors.push(args.map(String).join(" "));
+	await fallbackNotes.write();
+} finally {
+	console.error = loggedError;
+}
+test("a note whose filing fails is still written and indexed",
+	failedNoteDisk.get(noteDocumentKey)?.notes[0]?.text === "a note" &&
+	failedNoteDisk.get(notesIndexKey)?.[0]?.page === "" && errors.some((line) => line.includes("filing refused")),
+	JSON.stringify([...failedNoteDisk]));
+
+const oldFolder = { key: "old.example.com/a", url: "https://old.example.com/a", addedAt: 1, addresses: ["old.example.com/a"] };
+const readerFolder = { key: noteKey, url: noteURL, addedAt: 2, addresses: [noteKey, "www." + noteKey] };
+const movedNoteDisk = new Map([["HNewhere:collected_migrated", true], ["HNewhere:collected", [oldFolder, readerFolder]]]);
+const movedNotes = noteFixture(movedNoteDisk);
+movedNotes.inReader(true);
+const indexEntry = { key: noteDocumentKey, kind: "url", id: noteKey, url: oldFolder.url, page: oldFolder.key };
+movedNoteDisk.set(notesIndexKey, [indexEntry]);
+await movedNotes.write();
+test("moving a note removes the empty folder it left",
+	movedNoteDisk.get("HNewhere:collected").map(({ key }) => key).join() === noteKey &&
+	movedNoteDisk.get(notesIndexKey)?.[0]?.page === noteKey,
+	JSON.stringify([...movedNoteDisk]));
+await movedNotes.write();
+await movedNotes.remove();
+test("a note that stays in its folder keeps that folder",
+	movedNoteDisk.get("HNewhere:collected").map(({ key }) => key).join() === noteKey);
+movedNoteDisk.set(notesIndexKey, [{ ...indexEntry, url: "https://www." + noteKey, page: "www." + noteKey }]);
+await movedNotes.remove();
+test("emptying an aliased notes document removes its canonical folder",
+	movedNoteDisk.get("HNewhere:collected").length === 0);
+
+// ---- pruning decides on what is saved when its turn comes ----
+const pruneDisk = new Map();
+const forgotten = [];
+const PR = userscriptFixture(source, `
+	forgetLook = async (key) => { fixture.forgotten.push(key); };
+	return { pruneFolders, mutateCollected };`, pruneDisk, { forgotten });
+const pruneFolder = { key: "prune.test/x", url: "https://prune.test/x", addedAt: 1, addresses: ["prune.test/x"] };
+
+pruneDisk.set("HNewhere:collected", [pruneFolder]);
+await PR.pruneFolders(["prune.test/x"]);
+test("an empty folder offered for removal is removed, with its look", !pruneDisk.get("HNewhere:collected").length && forgotten.join() === "prune.test/x");
+
+pruneDisk.set("HNewhere:collected", [pruneFolder]);
+forgotten.length = 0;
+let openTurn;
+const heldTurn = PR.mutateCollected(() => new Promise((resolve) => { openTurn = () => resolve(undefined); }));
+const pruning = PR.pruneFolders(["prune.test/x"]);
+await new Promise((resolve) => setTimeout(resolve, 20));
+pruneDisk.set("HNewhere:favorites", [{ key: "hn:1", url: "https://prune.test/x", kind: "discussion", source: "hn", id: "1", page: "prune.test/x" }]);
+openTurn();
+await heldTurn;
+await pruning;
+test("a folder something was saved into while the removal waited its turn is kept", pruneDisk.get("HNewhere:collected").some((entry) => entry.key === "prune.test/x") && !forgotten.length);
+
+// ---- a look from fetched HTML, for pages that refuse to be framed ----
+const F = new Function(`${extractRegions(source)}\n${fn("lookFromHTML")}\nreturn { lookFromHTML };`)();
+const fetched = F.lookFromHTML(`<!doctype html><html><head><title>Fetched</title><meta property="og:image" content="/img/og.png"><meta property="og:site_name" content="Fetched Site"><meta name="theme-color" content="#445566"><link rel="icon" href="icon.png"></head><body><h1>x</h1></body></html>`, "https://fetched.test/post/1");
+test("lookFromHTML reads the social image, site and icon, resolved against the page, and no theme color", fetched.image === "https://fetched.test/img/og.png" && fetched.site === "Fetched Site" && !("bar" in fetched) && fetched.icon === "https://fetched.test/post/icon.png" && fetched.bg === "" && fetched.font === "", JSON.stringify(fetched));
+test("lookFromHTML on a page with no meta yields an empty look, never throws", (() => { const l = F.lookFromHTML("<p>nothing</p>", "https://fetched.test/"); return l.image === "" && l.site === "fetched.test" && /favicon\.ico$/.test(l.icon); })());
+
+// ---- the sidebar captures a kept page's look on arrival when none is stored ----
+const arrivals = { looks: [], metadata: [] };
+const A = new Function("arrivals", `${extractRegions(source)}
+	appState = null;
+	let favoritesStore = [], collectedStore = [], indexStore = [], looksStore = {};
+	const loadSavedItems = async () => favoritesStore;
+	const loadCollected = async () => collectedStore;
+	const loadNotedIndex = async () => indexStore;
+	const loadLooks = async () => looksStore;
+	const rememberLookIfMissing = async (url) => { arrivals.looks.push(url); };
+	const rememberLookForKey = async (key, metadata) => { arrivals.metadata.push([key, metadata]); };
+	pageLook = () => ({ image: "https://kept.test/og.png" });
+	pageHref = () => "https://kept.test/page";
+	const pageAddresses = () => [pageHref()];
+	${fn("captureLookOnArrival")}
+	return { captureLookOnArrival, seed: (f, w, i, l) => { favoritesStore = f; collectedStore = w; indexStore = i; looksStore = l; } };`)(arrivals);
+A.seed([], [], [], {});
+await A.captureLookOnArrival();
+test("a page that is not kept captures nothing", arrivals.looks.length === 0);
+A.seed([{ key: "hn:1", url: "https://kept.test/page" }], [], [], {});
+await A.captureLookOnArrival();
+test("a kept page with no look stored captures one", arrivals.looks.length === 1 && arrivals.looks[0] === "https://kept.test/page");
+A.seed([{ key: "hn:1", url: "https://kept.test/page" }], [], [], { "kept.test/page": { image: "https://kept.test/og.png", at: 1 } });
+await A.captureLookOnArrival();
+test("a kept page updates missing publisher language without recapturing its look", arrivals.looks.length === 1 && arrivals.metadata.length === 1 && arrivals.metadata[0][0] === "kept.test/page" && arrivals.metadata[0][1].articleLanguage === "en");
+A.seed([], [{ key: "kept.test/page", url: "https://kept.test/page" }], [], {});
+await A.captureLookOnArrival();
+test("a collected page counts as kept", arrivals.looks.length === 2);
+A.seed([], [], [{ key: "HNewhere:notes:url:kept.test/page", kind: "url", id: "kept.test/page", url: "https://kept.test/page" }], {});
+await A.captureLookOnArrival();
+test("a noted page counts as kept", arrivals.looks.length === 3);
+const moved = { key: "kept.test/old", url: "https://kept.test/old", addedAt: 1, addresses: ["kept.test/old", "kept.test/page"] };
+A.seed([], [moved], [], {});
+await A.captureLookOnArrival();
+test("a page its folder goes by counts as kept, and its look is kept under the folder", arrivals.looks.length === 4 && arrivals.looks[3] === "https://kept.test/old", JSON.stringify(arrivals.looks));
+const looksSoFar = arrivals.looks.length;
+A.seed([], [moved], [], { "kept.test/old": { image: "https://kept.test/og.png", at: 1 } });
+await A.captureLookOnArrival();
+test("new metadata stays under the same saved folder address", arrivals.looks.length === looksSoFar && arrivals.metadata.at(-1)[0] === "kept.test/old", JSON.stringify(arrivals));
+
+// ---- arriving marks the folder a page goes by, under any address it has ----
+const M = new Function(`${extractRegions(source)}
+	let collectedArrival = { key: "", keys: new Set(), at: 0, before: Promise.resolve(null) };
+	let folders = [];
+	const loadCollected = async () => folders;
+	const mutateCollected = async (mutate) => { const next = mutate(folders); if (next !== undefined) folders = next; return next; };
+	pageHref = () => "https://www.arrive.test/raw";
+	const pageAddresses = () => ["https://arrive.test/canonical"];
+	${fn("markCollectedArrival")}
+	return { markCollectedArrival, seed: (list) => { folders = list; }, folders: () => folders, arrival: () => collectedArrival };`)();
+M.seed([{ key: "arrive.test/old", url: "https://arrive.test/old", addedAt: 1, viewedAt: null, lastViewedAt: null, foundAt: 5, seenAt: null, addresses: ["arrive.test/old", "www.arrive.test/raw"] }]);
+const arrivedFresh = await M.markCollectedArrival(undefined, 9000);
+test("arriving with no address given goes by every address the page has, and finds a folder known by any of them", arrivedFresh === true && M.folders()[0].viewedAt === 9000 && M.folders()[0].lastViewedAt === 9000, JSON.stringify(M.folders()));
+test("and the arrival remembers each address it went by", M.arrival().key === "arrive.test/canonical" && M.arrival().keys?.size === 2 && M.arrival().keys.has("arrive.test/canonical") && M.arrival().keys.has("www.arrive.test/raw"), JSON.stringify({ key: M.arrival().key, keys: [...(M.arrival().keys || [])] }));
+await M.markCollectedArrival("https://arrive.test/old", 9500);
+test("a single address still marks its folder and is remembered", M.folders()[0].lastViewedAt === 9500 && M.arrival().key === "arrive.test/old" && M.arrival().keys?.size === 1 && M.arrival().keys.has("arrive.test/old"), JSON.stringify({ folders: M.folders(), keys: [...(M.arrival().keys || [])] }));
+
+// ---- saving files the item under its folder; unsaving the last item removes the folder ----
+const saveDisk = new Map(), saveCalls = { looks: [] };
+const T = userscriptFixture(source, `
+	rememberLook = async (url) => { fixture.looks.push(url); };
+	seedCollectedMarks = async () => {};
+	pageLook = () => ({ image: "" });
+	pageHref = () => "https://kept.test/page";
+	return { toggleSaved, inReader: (on) => { appState = on ? {} : null; } };`, saveDisk, saveCalls);
+const pageContext = { link: "https://kept.test/page", title: "Kept", site: "kept.test", addresses: [] };
+const savedItem = { key: "hn:7", url: "https://kept.test/page", title: "Kept", site: "kept.test", kind: "discussion", source: "hn", id: "7" };
+test("saving from the page files the item under the folder it is about", (await T.toggleSaved(savedItem, pageContext)) === true && saveDisk.get("HNewhere:favorites")[0].page === "kept.test/page" && saveDisk.get("HNewhere:collected")[0].url === pageContext.link);
+test("and captures that page's look", saveCalls.looks.length === 1 && saveCalls.looks[0] === "https://kept.test/page");
+test("unsaving the final saved item removes its empty folder", (await T.toggleSaved(savedItem, pageContext)) === false && !saveDisk.get("HNewhere:favorites").length && !saveDisk.get("HNewhere:collected").length);
+await T.toggleSaved(savedItem, { row: true, link: "https://kept.test/page", title: "Kept", addresses: [] });
+test("saving from a list row captures no look", saveCalls.looks.length === 1);
+T.inReader(true);
+saveDisk.set("HNewhere:favorites", []);
+test("in the reader saving captures no look; the frame's greeting does", (await T.toggleSaved({ ...savedItem, key: "hn:8" }, pageContext)) === true && saveDisk.get("HNewhere:favorites")[0]?.key === "hn:8" && saveCalls.looks.length === 1);
+
+// ---- the arrival capture waits for the page to finish loading ----
+const lateCalls = { looks: [] };
+const Z = new Function("calls", `${extractRegions(source)}
+	appState = null;
+	const loadSavedItems = async () => [{ key: "hn:1", url: "https://kept.test/page" }];
+	const loadCollected = async () => [];
+	const loadNotedIndex = async () => [];
+	const loadLooks = async () => ({});
+	const rememberLookIfMissing = async (url) => { calls.looks.push(url); };
+	pageLook = () => ({ image: "" });
+	pageHref = () => "https://kept.test/page";
+	const pageAddresses = () => [pageHref()];
+	${fn("captureLookOnArrival")}
+	return { captureLookOnArrival };`)(lateCalls);
+const loading = { readyState: "loading", listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } };
+const pending = Z.captureLookOnArrival(loading);
+await new Promise((r) => setTimeout(r, 20));
+test("a page still loading is not read yet", lateCalls.looks.length === 0 && typeof loading.listeners.load === "function");
+loading.listeners.load?.();
+await pending;
+test("once it has loaded, the look is captured", lateCalls.looks.length === 1);
+await Z.captureLookOnArrival({ readyState: "complete", addEventListener() { throw new Error("no listener needed"); } });
+test("a page already loaded is read at once", lateCalls.looks.length === 2);
+
+// ---- looks are written one at a time, and each repaints its card ----
+const lookDisk = new Map([["HNewhere:looks", {}]]);
+const writeStore = {
+	get looks() { return lookDisk.get("HNewhere:looks"); },
+	set looks(value) { lookDisk.set("HNewhere:looks", value); },
+	painted: [],
+};
+const R = userscriptFixture(source, `
+	paintCardLook = (key, look) => { fixture.painted.push({ key, look }); };
+	return { rememberLook, rememberLookIfMissing };
+`, lookDisk, writeStore);
+await Promise.all(["a", "b", "c"].map((k) => R.rememberLook(`https://w.example.com/${k}`, { image: `https://w.example.com/${k}.png` })));
+test("looks written at once are all kept", ["w.example.com/a", "w.example.com/b", "w.example.com/c"].every((k) => writeStore.looks[k]?.image), Object.keys(writeStore.looks).join(","));
+test("a stored look repaints its card", writeStore.painted.map((p) => p.key).sort().join(",") === "w.example.com/a,w.example.com/b,w.example.com/c" && writeStore.painted.every((p) => p.look.image === `https://${p.key}.png`), JSON.stringify(writeStore.painted));
+writeStore.looks = {};
+writeStore.painted = [];
+await R.rememberLookIfMissing("https://m.example.com/a", { image: "https://m.example.com/og.png", site: "M" });
+test("with nothing stored, the fetched look is kept", writeStore.looks["m.example.com/a"]?.image === "https://m.example.com/og.png");
+writeStore.looks["m.example.com/b"] = { image: "", bg: "rgb(1, 2, 3)", font: "Charter", site: "B", at: 1 };
+await R.rememberLookIfMissing("https://m.example.com/b", { image: "https://m.example.com/og-b.png", site: "m.example.com" });
+test("a stored look without a picture gains the fetched picture and keeps its colors", writeStore.looks["m.example.com/b"]?.image === "https://m.example.com/og-b.png" && writeStore.looks["m.example.com/b"].bg === "rgb(1, 2, 3)" && writeStore.looks["m.example.com/b"].font === "Charter" && writeStore.looks["m.example.com/b"].site === "B", JSON.stringify(writeStore.looks["m.example.com/b"]));
+writeStore.looks["m.example.com/c"] = { image: "https://m.example.com/live.png", bg: "rgb(9, 9, 9)", at: 1 };
+const paintedBefore = writeStore.painted.length;
+await R.rememberLookIfMissing("https://m.example.com/c", { image: "https://m.example.com/other.png" });
+test("a stored look with a picture is left alone", writeStore.looks["m.example.com/c"].image === "https://m.example.com/live.png" && writeStore.painted.length === paintedBefore);
+
+// ---- cards with no look fetch their page's head, a few at a time ----
+const P = new Function(`${extractRegions(source)}\nreturn { pageHead };`)();
+test("only the head of a fetched page is parsed", P.pageHead("<html><head><title>t</title></head><body>" + "x".repeat(50) + "</body></html>") === "<html><head><title>t</title></head>" && P.pageHead("x".repeat(300000)).length === 200000);
+const fetches = { pages: [], kept: [] };
+const B = new Function("fetches", `${extractRegions(source)}
+	${fn("parseResponseHeaders")}
+	const requestPage = async (url) => { fetches.pages.push(url); return /down/.test(url) ? { ok: false, status: 0, finalUrl: url, text: "" } : { ok: true, status: 200, finalUrl: url, headers: "Content-Language: fr-CA", text: '<html><head><meta property="og:image" content="/og.png"><meta property="og:site_name" content="Fetched"></head><body>body</body></html>' }; };
+	const rememberLookIfMissing = async (url, look) => { fetches.kept.push({ url, look }); };
+	${fn("backfillCardLooks")}
+	return { backfillCardLooks };`)(fetches);
+const tried = new Set();
+await B.backfillCardLooks([{ key: "a.test/p", url: "https://a.test/p", look: null }, { key: "has.test/p", url: "https://has.test/p", look: { image: "https://has.test/og.png" } }, { key: "pdf:1", url: "", look: null }], tried);
+test("a card with no look has its page fetched and its look kept", fetches.pages.join() === "https://a.test/p" && fetches.kept.length === 1 && fetches.kept[0].look.image === "https://a.test/og.png" && fetches.kept[0].look.site === "Fetched" && fetches.kept[0].look.articleLanguage === "fr", JSON.stringify(fetches));
+await B.backfillCardLooks([{ key: "a.test/p", url: "https://a.test/p", look: null }], tried);
+test("a page is fetched once a session", fetches.pages.length === 1);
+await B.backfillCardLooks([{ key: "down.test/p", url: "https://down.test/p", look: null }], tried);
+await B.backfillCardLooks([{ key: "down.test/p", url: "https://down.test/p", look: null }], tried);
+test("a fetch that fails stores nothing and is not retried this session", fetches.pages.filter((u) => u.includes("down")).length === 1 && fetches.kept.length === 1);
+fetches.pages.length = 0;
+await B.backfillCardLooks(Array.from({ length: 10 }, (_, i) => ({ key: `b${i}.test/p`, url: `https://b${i}.test/p`, look: null })), tried);
+test("at most six pages are fetched in one pass", fetches.pages.length === 6, String(fetches.pages.length));
+
+// ---- what each action does ----
+const acts = { log: [], toasts: [], toastShowing: false };
+const RA = new Function("acts", `${extractRegions(source)}
+	appState = {};
+	let removalUndo = null;
+	const removalToastShowing = () => acts.toastShowing;
+	const refreshOpenPage = async (key) => { acts.log.push("rerender " + key); };
+	const openStoryFromRow = (story) => { acts.log.push("open " + story.url); };
+	const removeCollectedDocument = async (doc) => { acts.log.push("remove " + doc.key); return { key: doc.key }; };
+	const restoreCollectedDocument = async (snapshot) => { acts.log.push("restore " + snapshot.key); };
+	const removeDocumentCards = (key) => { acts.log.push("uncard " + key); };
+	const refreshCollectionViews = async () => { acts.log.push("refresh"); };
+	const settleCardFreshness = (key) => { acts.log.push("settle " + key); };
+	const mutateCollected = async (change) => { acts.log.push("seen " + JSON.stringify(change([{ key: "example.com/a", foundAt: 5 }]).map((entry) => Boolean(entry.seenAt)))); };
+	const showToast = (message, options) => { acts.toasts.push({ message, options }); };
+	const openInNewTab = (url) => { acts.log.push("tab " + url); };
+	const copyText = async (text) => { acts.log.push("copy " + text); };
+	const documentStory = (doc) => ({ url: doc.url });
+	${fn("runCardAction")}
+	return { runCardAction };`)(acts);
+const actDoc = { ...doc, notes: [{ id: "n1" }], quotes: [], discussions: [] };
+await RA.runCardAction("delete", actDoc, new Event("click"));
+test("Remove clears the page, updates the view and offers undo", acts.log.join("|") === "remove example.com/a|uncard example.com/a|refresh|rerender example.com/a" && acts.toasts[0]?.message === "Removed from Collection, with 1 note" && acts.toasts[0]?.options?.action?.label === "undo", JSON.stringify({ log: acts.log, toast: acts.toasts[0]?.message }));
+acts.log.length = 0;
+acts.toasts[0].options.action.onAct();
+await settle();
+test("undo puts everything back", acts.log.join("|") === "restore example.com/a|refresh|rerender example.com/a", acts.log.join("|"));
+acts.log.length = 0;
+acts.toasts.length = 0;
+await RA.runCardAction("seen", actDoc, new Event("click"));
+test("Mark as seen clears the stamp without opening the page", acts.log.join("|") === 'seen [true]|settle example.com/a|refresh', acts.log.join("|"));
+acts.log.length = 0;
+acts.toasts.length = 0;
+acts.toastShowing = false;
+await RA.runCardAction("delete", { ...actDoc, key: "a.example/1", url: "https://a.example/1", notes: [{ id: "n" }] }, new Event("click"));
+acts.toastShowing = true;
+await RA.runCardAction("delete", { ...actDoc, key: "b.example/2", url: "https://b.example/2", notes: [] }, new Event("click"));
+test("removing a second page while Undo is available can undo both removals", acts.toasts.at(-1)?.message === "Removed 2 pages from Collection, with 1 note", acts.toasts.at(-1)?.message);
+acts.log.length = 0;
+acts.toasts.at(-1)?.options?.action?.onAct();
+await settle();
+test("and undo puts both back", acts.log.filter((line) => line.startsWith("restore")).sort().join("|") === "restore a.example/1|restore b.example/2", acts.log.join("|"));
+acts.toastShowing = false;
+acts.log.length = 0;
+acts.toasts.length = 0;
+acts.log.length = 0;
+acts.toasts.length = 0;
+await RA.runCardAction("copy", actDoc, new Event("click"));
+await RA.runCardAction("tab", actDoc, new Event("click"));
+await RA.runCardAction("open", actDoc, new Event("click"));
+test("Copy link, Open in new tab and Open act on the page's address", acts.log.join("|") === "copy https://example.com/a|tab https://example.com/a|open https://example.com/a" && acts.toasts[0]?.message === "Link copied", acts.log.join("|"));
+
+// ---- Remove and undo, against the stores ----
+const disk = new Map();
+const DR = userscriptFixture(source, "return { removeCollectedDocument, restoreCollectedDocument };", disk);
+const notesKey = "HNewhere:notes:url:example.com/a";
+disk.set("HNewhere:favorites", [
+	{ key: "hn:1", url: "https://example.com/a", kind: "discussion", title: "Story A", addedAt: 1 },
+	{ key: "hn:101", url: "https://example.com/a", kind: "comment", title: "quote", focus: "hn:101", addedAt: 2 },
+	{ key: "hn:2", url: "https://example.com/b", kind: "discussion", title: "Story B", addedAt: 3 },
+]);
+disk.set("HNewhere:collected_migrated", true);
+disk.set("HNewhere:collected", [{ key: "example.com/a", url: "https://example.com/a", addedAt: 1 }, { key: "example.com/b", url: "https://example.com/b", addedAt: 3 }]);
+disk.set("HNewhere:looks", { "example.com/a": { image: "https://example.com/og.png", at: 1 }, "example.com/b": { image: "https://example.com/b.png", at: 2 } });
+disk.set(notesKey, { version: 1, notes: [{ id: "n1", text: "a note", created: 5 }] });
+disk.set("HNewhere:notes_index", [{ key: notesKey, kind: "url", id: "example.com/a", url: "https://example.com/a", title: "A", updated: 5 }, { key: "HNewhere:notes:url:example.com/b", kind: "url", id: "example.com/b", url: "https://example.com/b" }]);
+const before = JSON.stringify([...disk.entries()].sort());
+const removalDoc = { key: "example.com/a", url: "https://example.com/a", noteDocument: { key: notesKey }, notes: [{ id: "n1" }], discussions: [], quotes: [] };
+const snapshot = await DR.removeCollectedDocument(removalDoc);
+test("Remove clears the saved discussions, comments, notes and look for that page", (() => {
+	const saved = disk.get("HNewhere:favorites").map((entry) => entry.key).join();
+	const collected = disk.get("HNewhere:collected").map((entry) => entry.key).join();
+	const looks = Object.keys(disk.get("HNewhere:looks")).join();
+	const index = disk.get("HNewhere:notes_index").map((entry) => entry.key).join();
+	return saved === "hn:2" && collected === "example.com/b" && looks === "example.com/b" && disk.get(notesKey).notes.length === 0 && index === "HNewhere:notes:url:example.com/b";
+})(), JSON.stringify([...disk.entries()]));
+await DR.restoreCollectedDocument(snapshot);
+test("undo restores every store as it was", (() => {
+	const now = Object.fromEntries(disk);
+	const was = Object.fromEntries(JSON.parse(before));
+	const keys = (list) => (list || []).map((entry) => entry.key).sort().join();
+	return keys(now["HNewhere:favorites"]) === keys(was["HNewhere:favorites"]) && keys(now["HNewhere:collected"]) === keys(was["HNewhere:collected"]) && Object.keys(now["HNewhere:looks"]).sort().join() === "example.com/a,example.com/b" && now["HNewhere:looks"]["example.com/a"].image === "https://example.com/og.png" && now[notesKey].notes.length === 1 && keys(now["HNewhere:notes_index"]) === keys(was["HNewhere:notes_index"]);
+})(), JSON.stringify(Object.fromEntries(disk)));
+
+// ---- removing a page clears all notes filed to it ----
+const disk2 = new Map();
+const DR2 = userscriptFixture(source, "return { removeCollectedDocument, restoreCollectedDocument };", disk2);
+const notesA = "HNewhere:notes:url:example.com/a?ref=x";
+const notesB = "HNewhere:notes:url:www.example.com/a";
+disk2.set("HNewhere:favorites", []);
+disk2.set("HNewhere:collected_migrated", true);
+disk2.set("HNewhere:collected", [{ key: "example.com/a", url: "https://example.com/a", addedAt: 1, addresses: ["example.com/a", "example.com/a?ref=x", "www.example.com/a"] }]);
+disk2.set("HNewhere:looks", {});
+disk2.set(notesA, { version: 1, notes: [{ id: "n1", text: "one", created: 5 }] });
+disk2.set(notesB, { version: 1, notes: [{ id: "n2", text: "two", created: 6 }] });
+disk2.set("HNewhere:notes_index", [
+	{ key: notesA, kind: "url", id: "example.com/a?ref=x", url: "https://example.com/a?ref=x", page: "example.com/a", updated: 5 },
+	{ key: notesB, kind: "url", id: "www.example.com/a", url: "https://www.example.com/a", page: "example.com/a", updated: 6 },
+]);
+const twoNotes = { key: "example.com/a", url: "https://example.com/a", noteDocument: { key: notesB }, noteDocuments: [{ key: notesB }, { key: notesA }], notes: [{ id: "n2" }, { id: "n1" }], discussions: [], quotes: [] };
+const snapshot2 = await DR2.removeCollectedDocument(twoNotes);
+const clearedBoth = disk2.get(notesA).notes.length === 0 && disk2.get(notesB).notes.length === 0 && disk2.get("HNewhere:notes_index").length === 0;
+await DR2.restoreCollectedDocument(snapshot2);
+test("Remove clears every notes document filed to the page, and undo restores them", clearedBoth && disk2.get(notesA).notes.length === 1 && disk2.get(notesB).notes.length === 1 && disk2.get("HNewhere:notes_index").length === 2, JSON.stringify(Object.fromEntries(disk2)));
+
+// ---- a page with no discussion can still be collected ----
+const noDiscussionOrder = [];
+const ND = userscriptFixture(source, `
+	const link = "https://dark.example/page";
+	openPageContext = () => ({ link, title: "No discussion", site: "dark.example", addresses: [link] });
+	learnOpenPage = async () => { fixture.order.push("learn"); return ""; };
+	loadOpenCollectedDocument = async () => { fixture.order.push("load"); return null; };
+	paintCollectionTag = async () => { fixture.order.push("paint"); };
+	return { renderNoDiscussion, mountSidebarPageSave };
+`, new Map(), { order: noDiscussionOrder });
+const darkShadow = document.createElement("div").attachShadow({ mode: "open" });
+darkShadow.innerHTML = '<div id="sidebar-article-actions"></div><main></main>';
+const darkBody = darkShadow.querySelector("main");
+ND.mountSidebarPageSave(darkShadow);
+ND.renderNoDiscussion({ body: darkBody, shadow: darkShadow });
+const darkFave = darkShadow.getElementById("sidebar-save-page");
+test("a page without discussions can be saved from the Sidebar header",
+	darkFave?.dataset.saveKey === "dark.example/page" && darkFave?.dataset.saveUrl === "https://dark.example/page" && /No discussion found/.test(darkBody.textContent),
+	darkBody.textContent);
+await settle();
+test("the empty discussion learns its page addresses before reading its Collection tag",
+	noDiscussionOrder.join() === "learn,load,paint", noDiscussionOrder.join());
+
+// ---- the open page's addresses: what the frame reports joins them only when it names the same document ----
+{
+	const calls = { mutations: 0 };
+	const addressDisk = new Map([["HNewhere:collected_migrated", true]]);
+	const O = userscriptFixture(source, `
+		let reported = [];
+		const useStorage = withCollectionStorage;
+		withCollectionStorage = (...args) => {
+			fixture.calls.mutations += 1;
+			return useStorage(...args);
+		};
+		pageTitle = () => "A title";
+		pageAddress = () => pageHref();
+		pageAddresses = () => reported;
+		return {
+			openPageContext, openPageKey, learnOpenPage,
+			reader(open, subject, pages) { appState = { open }; appSubject = subject; reported = pages; },
+			sidebar(href, pages = [href]) { appState = null; appSubject = null; pageHref = () => href; reported = pages; },
+			rendered(stories, page) { renderedDiscussions = stories; renderedFor = page; },
+		};
+	`, addressDisk, { calls });
+	O.seed = (entries) => addressDisk.set("HNewhere:collected", entries);
+	O.folders = () => addressDisk.get("HNewhere:collected");
+	const article = "https://framed.example.com/gc";
+	const home = "https://framed.example.com/";
+	const key = "framed.example.com/gc";
+	const opened = (url) => ({ key, url, row: { story: { url: article, title: "The article" } } });
+	const folder = (name, addedAt) => ({ key: name, url: `https://${name}`, addedAt, addresses: [name] });
+
+	O.reader(opened(home), { url: home }, [home]);
+	const sentHome = O.openPageContext();
+	test("in the reader, the address a frame reports for some other page does not join the open page's", sentHome.link === article && JSON.stringify(sentHome.addresses) === JSON.stringify([key]), JSON.stringify(sentHome));
+	O.reader(opened("https://www.framed.example.com/gc/"), { url: "https://www.framed.example.com/gc/" }, ["https://www.framed.example.com/gc"]);
+	const movedWww = O.openPageContext();
+	test("but an address on www., or with a trailing slash, still does", JSON.stringify(movedWww.addresses) === JSON.stringify([key, "https://www.framed.example.com/gc/", "https://www.framed.example.com/gc"]), JSON.stringify(movedWww.addresses));
+
+	O.reader(opened("https://framed.example.com/gc?ref=feed"), { url: "https://framed.example.com/gc?ref=feed" }, ["https://framed.example.com/gc?ref=feed"]);
+	const otherQuery = O.openPageContext();
+	O.reader(opened("https://framed.example.com/gc?utm_source=feed"), { url: "https://framed.example.com/gc?utm_source=feed" }, ["https://framed.example.com/gc?utm_source=feed"]);
+	const trackingQuery = O.openPageContext();
+	test("in the reader, a frame address with a query other than tracking is another document, and one with a tracking query is not", JSON.stringify(otherQuery.addresses) === JSON.stringify([key]) && trackingQuery.addresses.includes("https://framed.example.com/gc?utm_source=feed"), JSON.stringify({ otherQuery: otherQuery.addresses, trackingQuery: trackingQuery.addresses }));
+
+	O.reader(opened(article), { url: article }, [article]);
+	O.rendered([{ articleURL: "https://www.framed.example.com/gc" }], key);
+	test("the article of a discussion rendered for the open page joins its addresses", O.openPageContext().addresses.includes("https://www.framed.example.com/gc"), JSON.stringify(O.openPageContext().addresses));
+	O.rendered([{ articleURL: "https://www.framed.example.com/gc" }], "other.test/x");
+	test("but not one rendered for some other page", !O.openPageContext().addresses.includes("https://www.framed.example.com/gc"), JSON.stringify(O.openPageContext().addresses));
+
+	O.reader(opened(home), { url: home }, [home]);
+	O.rendered([{ articleURL: home }], key);
+	test("in the reader, a discussion found for the page the frame landed on does not bring that page's address, stamp or no stamp", JSON.stringify(O.openPageContext().addresses) === JSON.stringify([key]), JSON.stringify(O.openPageContext().addresses));
+
+	O.sidebar("https://framed.example.com/other");
+	O.rendered([{ articleURL: article }], key);
+	test("in the sidebar, the article of a discussion rendered before the address changed is left out", !O.openPageContext().addresses.includes(article), JSON.stringify(O.openPageContext().addresses));
+	O.rendered([{ articleURL: article }], "framed.example.com/other");
+	test("and so is one stamped as this page's that names some other document", !O.openPageContext().addresses.includes(article), JSON.stringify(O.openPageContext().addresses));
+	O.rendered([{ articleURL: "https://www.framed.example.com/other/" }], "framed.example.com/other");
+	test("and one that names the same document is kept", O.openPageContext().addresses.includes("https://www.framed.example.com/other/"), JSON.stringify(O.openPageContext().addresses));
+	const copy = "https://archive.example/web/2020/https://framed.example.com/gc";
+	O.sidebar(copy, [copy, article]);
+	O.rendered([{ articleURL: article }], O.openPageKey());
+	test("on an archive copy, a discussion found for the original is kept", O.openPageContext().addresses.includes(article), JSON.stringify(O.openPageContext().addresses));
+
+	O.seed([folder(key, 1000), folder("framed.example.com/other", 2000)]);
+	O.rendered([{ articleURL: article }], key);
+	calls.mutations = 0;
+	const waited = await O.learnOpenPage();
+	test("learning waits when the discussions held were rendered for another page", waited === "" && calls.mutations === 0 && O.folders().length === 2, JSON.stringify({ waited, calls, folders: O.folders().map((each) => each.key) }));
+	O.seed([folder(key, 1000)]);
+	O.sidebar(article);
+	O.rendered([{ articleURL: "https://www.framed.example.com/gc" }], key);
+	calls.mutations = 0;
+	const learned = await O.learnOpenPage();
+	test("and goes ahead when they were rendered for this one", learned === key && calls.mutations === 1 && O.folders()[0].addresses.includes("www.framed.example.com/gc"), JSON.stringify({ learned, calls, folders: O.folders() }));
+	O.rendered([], "");
+	calls.mutations = 0;
+	const bare = await O.learnOpenPage();
+	test("and when none are held", bare === key && calls.mutations === 1, JSON.stringify({ bare, calls }));
+}
+
+// ---- the open page's document is the one its own address names, before any other address it was seen at ----
+{
+	const stores = { saved: [], index: [], folders: [], looks: {} };
+	const F = new Function("stores", `${extractRegions(source)}
+	const loadSavedItems = async () => stores.saved;
+	const loadNotedIndex = async () => stores.index;
+	const loadCollected = async () => stores.folders;
+	const loadLooks = async () => stores.looks;
+	const load = async (key, fallback) => fallback;
+	${fn("findCollectedDocument")}
+	return { findCollectedDocument };`)(stores);
+	const folder = (name, addedAt, addresses = [name]) => ({ key: name, url: `https://${name}`, title: name, addedAt, addresses });
+	const kept = (id, page, text) => ({ key: `hn:${id}`, url: `https://${page}`, title: page, kind: "comment", text, addedAt: 1000, page });
+	stores.folders = [folder("site.test", 500), folder("site.test/post", 1000, ["site.test/post", "www.site.test/post"])];
+	stores.saved = [kept(1, "site.test", "from the homepage"), kept(2, "site.test/post", "from the post")];
+	test("the page's own address names its document even when another address it was seen at belongs to an older folder", (await F.findCollectedDocument(["site.test/post", "site.test"]))?.key === "site.test/post");
+	test("and the other address names its own when it comes first", (await F.findCollectedDocument(["site.test", "site.test/post"]))?.key === "site.test");
+	test("an address a folder also goes by finds that folder", (await F.findCollectedDocument(["other.test/x", "www.site.test/post"]))?.key === "site.test/post");
+	test("a page no folder goes by has no document", (await F.findCollectedDocument(["other.test/x"])) === null);
+}
+
+// ---- once migrated, a missing store is never rebuilt over a live one ----
+const guarded = new Map([["HNewhere:collected_migrated", true], ["HNewhere:favorites", [{ key: "hn:9", url: "https://example.com/z", kind: "discussion", addedAt: 1 }]]]);
+const MG = new Function("disk", `${extractRegions(source)}
+	const STORAGE = { saved: "HNewhere:favorites", collected: "HNewhere:collected" };
+	const COLLECTED_LEGACY_KEY = "HNewhere:watches";
+	const COLLECTED_MIGRATED_KEY = "HNewhere:collected_migrated";
+	const load = async (key, fallback) => (disk.has(key) ? structuredClone(disk.get(key)) : fallback);
+	save = async (key, value) => { disk.set(key, structuredClone(value)); };
+	${fn("loadCollected")}
+	return { loadCollected };`)(guarded);
+const guardedRead = await MG.loadCollected();
+test("once migrated, a missing collected store is never rebuilt over the live one", guardedRead.length === 0 && !guarded.has("HNewhere:collected"), JSON.stringify([...guarded.keys()]));
+const unmigrated = new Map([["HNewhere:watches", [{ key: "example.com/w", url: "https://example.com/w", addedAt: 1 }]]]);
+const MU = new Function("disk", `${extractRegions(source)}
+	const STORAGE = { saved: "HNewhere:favorites", collected: "HNewhere:collected" };
+	const COLLECTED_LEGACY_KEY = "HNewhere:watches";
+	const COLLECTED_MIGRATED_KEY = "HNewhere:collected_migrated";
+	const load = async (key, fallback) => (disk.has(key) ? structuredClone(disk.get(key)) : fallback);
+	save = async (key, value) => { disk.set(key, structuredClone(value)); };
+	const GM = { getValue: load };
+	const withCollectionStorage = (task) => task(save);
+	${fn("loadCollected")}
+	${fn("loadCollectedForWrite")}
+	return { loadCollected };`)(unmigrated);
+const migratedRead = await MU.loadCollected();
+test("the first read migrates and marks the store migrated", migratedRead.length === 1 && unmigrated.get("HNewhere:collected_migrated") === true && unmigrated.get("HNewhere:watches").length === 0, JSON.stringify(Object.fromEntries(unmigrated)));
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

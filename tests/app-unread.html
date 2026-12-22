@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel unread model: row keys, views, counts, and undo</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["rowDiscussionKeys", "rowIsUnread", "rowCarriesSource", "rowCarriesTopic", "appViewRows", "appViewCounts", "markKeysSeen", "restoreSeen", "normalizeURL"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { rowDiscussionKeys, rowIsUnread, rowCarriesSource, rowCarriesTopic, appViewRows, appViewCounts, markKeysSeen, restoreSeen, normalizeURL };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+const hn = (id, url = "https://a.example.com/" + id) => ({ source: "hn", id, key: url, url });
+const reddit = (id, url) => ({ source: "reddit", id, key: url, url });
+const row = (story, ...also) => ({ story, also });
+
+const ROWS = [
+	row(hn(1, "https://a.example.com/one"), { ...reddit("r1", "https://a.example.com/one"), topic: "health" }),
+	row(hn(2)),
+	row({ ...reddit("r3", "https://c.example.com/three"), topic: "science" }),
+	row({ source: "mastodon", id: "https://d.example.com/four", key: "https://d.example.com/four", url: "https://d.example.com/four" }),
+];
+
+await test("a topic view keeps rows carrying that topic, in the story or a merged copy", () => {
+	assertEqual(api.appViewRows(ROWS, "topic:science", {}).length, 1);
+	assertEqual(api.appViewRows(ROWS, "topic:health", {}).length, 1);
+	assertEqual(api.appViewRows(ROWS, "topic:sports", {}).length, 0);
+});
+
+await test("counts include each topic's unread rows", () => {
+	const counts = api.appViewCounts(ROWS, {}, [], ["science", "health"]);
+
+	assertEqual(counts.topics.science, 1);
+	assertEqual(counts.topics.health, 1);
+});
+
+await test("a row's keys are the ones markSeen writes, for every discussion it merges", () => {
+	assertEqual(JSON.stringify(api.rowDiscussionKeys(ROWS[0])), JSON.stringify(["hn:1", "reddit:r1"]));
+	assertEqual(JSON.stringify(api.rowDiscussionKeys(ROWS[3])), JSON.stringify(["mastodon:https://d.example.com/four"]));
+});
+
+await test("a story without an id contributes no key", () => {
+	assertEqual(api.rowDiscussionKeys(row({ source: "hn", url: "https://x.example.com/" })).length, 0);
+	assertEqual(api.rowDiscussionKeys(null).length, 0);
+});
+
+await test("a row is unread until any of its discussions has a seen time", () => {
+	assertEqual(api.rowIsUnread(ROWS[0], {}), true);
+	assertEqual(api.rowIsUnread(ROWS[0], { "reddit:r1": 1700000000 }), false);
+	assertEqual(api.rowIsUnread(ROWS[0], { "hn:1": 0 }), true);
+});
+
+await test("Unread keeps the unread rows, All keeps everything, a source keeps its own", () => {
+	const seen = { "hn:2": 1700000000 };
+
+	assertEqual(api.appViewRows(ROWS, "all", seen, true).length, 3);
+	assertEqual(api.appViewRows(ROWS, "all", seen).length, 4);
+	assertEqual(api.appViewRows(ROWS, "source:reddit", seen).length, 2);
+	assertEqual(api.appViewRows(ROWS, "source:hn", seen).length, 2);
+	assertEqual(api.appViewRows(ROWS, "source:lemmy", seen).length, 0);
+});
+
+await test("counts: unread overall, everything, and unread per source", () => {
+	const counts = api.appViewCounts(ROWS, { "hn:2": 1700000000 }, ["hn", "reddit", "lobsters"]);
+
+	assertEqual(counts.unread, 3);
+	assertEqual(counts.all, 4);
+	assertEqual(counts.sources.hn, 1);
+	assertEqual(counts.sources.reddit, 2);
+	assertEqual(counts.sources.lobsters, 0);
+});
+
+await test("marking keys seen reports what they were, so it can be undone", () => {
+	const { next, previous } = api.markKeysSeen({ "hn:1": 5 }, ["hn:1", "hn:2"], 99);
+
+	assertEqual(next["hn:1"], 99);
+	assertEqual(next["hn:2"], 99);
+	assertEqual(previous["hn:1"], 5);
+	assert("hn:2" in previous && previous["hn:2"] === undefined, JSON.stringify(previous));
+
+	const restored = api.restoreSeen(next, previous);
+
+	assertEqual(restored["hn:1"], 5);
+	assert(!("hn:2" in restored), JSON.stringify(restored));
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

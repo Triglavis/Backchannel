@@ -296,7 +296,12 @@ for (const commentsAvailable of [true,false]) test(`a known large Reddit discuss
     const disclosure=app.page.locator('#app-discussion-meta .page-header-disclosure');
     await disclosure.click();
     const menu=app.page.locator('#app-discussion-meta .source-menu');
-    assert.match(await menu.innerText(),/r\/news/i,'the known Reddit discussion remains listed');
+    const entry=menu.locator('.source-menu-row').filter({has:menu.page().locator('[data-discussion-key="reddit:'+id+'"]')});
+    assert.equal(await entry.count(),1,'the known Reddit discussion appears once');
+    assert.equal(await entry.locator('.choice-label').textContent(),'Reddit');
+    assert.equal(await entry.locator('.source-menu-count').textContent(),'4028');
+    assert.match(await entry.locator('.discussion-thread-link').getAttribute('href'),/\/r\/news\/comments\/large123\//);
+    assert.equal(await menu.locator('.source-failures [data-discussion-key="reddit:'+id+'"]').count(),commentsAvailable?0:1);
     assert(paths.some(path=>path.includes('/comments/large123.json')),'the actual Reddit thread was attempted');
     if(commentsAvailable) {
       assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id="reddit:knowncomment"]').count()===1,10000),'the available Reddit comment appears');

@@ -147,11 +147,13 @@ test("Reader remembers an opened publisher's document language and reprojects th
 });
 
 test("By link applies language declarations when the topic index arrives after the feed", async (t) => {
+	const { promise: gate, resolve: deliverIndex } = Promise.withResolvers();
+	t.after(deliverIndex);
 	const feed = stories.slice(0, 2).map((s, i) => ({ ...s, title: i ? "XYZ" : "ABC" }));
 	const app = await launchApp({ sharedStore: true,
 		settings: { sources: { hn:true }, frontPageMode: "sources", sourceRefreshMinutes: 0, updateCheck: false, articleLanguage: "en" },
 		values: { "HNewhere:frontpage_feed:/hn/front/": { timestamp: Date.now(), stories: feed } },
-		responses: [{ match: (url) => url === "https://topics.backchnnl.app/api/topics", delay: 300, json: {
+		responses: [{ match: (url) => url === "https://topics.backchnnl.app/api/topics", gate, json: {
 			...index, pages: index.pages.slice(0, 2).map((page, i) => ({ ...page, language: i ? "en" : "fr" })),
 		} }],
 	});
@@ -159,6 +161,7 @@ test("By link applies language declarations when the topic index arrives after t
 	await app.page.goto("https://backchnnl.app/");
 	const list = app.page.locator("#app-list-body");
 	await list.getByRole("link", { name: "ABC", exact: true }).waitFor({ timeout: 6000 });
+	deliverIndex();
 	await list.getByRole("link", { name: "ABC", exact: true }).waitFor({ state: "detached", timeout: 6000 });
 	assert.deepEqual(await list.locator(".browse-title-link").allTextContents(), ["XYZ"]);
 });

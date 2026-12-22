@@ -22,7 +22,7 @@ for (const surface of ["Sidebar", "Reader"]) {
 		context.setDefaultTimeout(5000);
 		await context.route(shell, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Sidebar Settings</title>" }));
 		await context.route("https://backchnnl.app/account/status", (route) => route.fulfill({ json: { available: true } }));
-		const issues = "https://github.com/twalichiewicz/Backchannel/issues";
+		const issues = "https://github.com/Triglavis/Backchannel/issues";
 		await context.route(issues, (route) => route.fulfill({ contentType: "text/html", body: "<title>Fixture issue tracker</title>" }));
 		await page.goto(sidebar ? article.url : "https://backchnnl.app/");
 		if (!sidebar) await page.locator(`#app-list-body .browse-title-link[href="${article.url}"]`).first().click();
@@ -36,7 +36,7 @@ for (const surface of ["Sidebar", "Reader"]) {
 		assert.equal(await modal.locator("#app-settings-heading").count(), 0);
 		for (const [section, selector, privatePanel] of [
 			["General", "#settings-cache-clear"],
-			["Account", "#account-entry-email", true],
+			["Account", "#settings-account-sync", true],
 			["Collection", "#settings-notes-export", true],
 			["Appearance", "#button-size-input"],
 			["Content", "#setting-source-refresh"],

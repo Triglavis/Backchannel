@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere comment focus tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"buildCommentGraph",
+	"visibleCommentIdsFromGraph",
+	"commentFocusPreview",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertSameIds(actual, expected, message) {
+	const left = [...actual].sort((a, b) => a - b).join(",");
+	const right = [...expected].sort((a, b) => a - b).join(",");
+	if (left !== right) {
+		throw new Error(`${message || ""} expected [${right}], got [${left}]`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// A thread shaped to separate the three things a focus has to get right:
+// the chain above 4 (2, 1), the subtree below it (5, 6), and the branch
+// alongside it (3, 7) that must stay out.
+//
+//   1
+//   ├── 2
+//   │   ├── 4
+//   │   │   ├── 5
+//   │   │   └── 6
+//   │   └── 8
+//   └── 3
+//       └── 7
+//   9  (top level, no replies)
+const THREAD = [
+	{ id: 1, parentId: null },
+	{ id: 2, parentId: 1 },
+	{ id: 3, parentId: 1 },
+	{ id: 4, parentId: 2 },
+	{ id: 5, parentId: 4 },
+	{ id: 6, parentId: 4 },
+	{ id: 7, parentId: 3 },
+	{ id: 8, parentId: 2 },
+	{ id: 9, parentId: null },
+];
+
+const graph = () => H.buildCommentGraph(THREAD);
+
+// --- the graph itself ---
+
+test("graph: every comment is indexed by id", () => {
+	assertSameIds(graph().byId.keys(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+});
+
+test("graph: children are listed under their parent", () => {
+	assertSameIds(graph().childrenByParent.get(2), [4, 8]);
+});
+
+test("graph: a top-level comment is nobody's child", () => {
+	if (graph().childrenByParent.has(null)) {
+		throw new Error("null parent was indexed as a real parent");
+	}
+});
+
+// --- what a focus contains ---
+
+test("focus: pulls in the whole chain up to the root", () => {
+	const visible = H.visibleCommentIdsFromGraph(graph(), [4]);
+	if (!visible.has(2) || !visible.has(1)) {
+		throw new Error("ancestors missing from the focus");
+	}
+});
+
+test("focus: pulls in the entire subtree, not just direct replies", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [2]), [1, 2, 4, 5, 6, 8]);
+});
+
+test("focus: leaves the branch alongside it out", () => {
+	const visible = H.visibleCommentIdsFromGraph(graph(), [4]);
+	if (visible.has(3) || visible.has(7) || visible.has(8) || visible.has(9)) {
+		throw new Error("an unrelated branch leaked into the focus");
+	}
+});
+
+test("focus: a top-level comment with no replies is just itself", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [9]), [9]);
+});
+
+test("focus: the root shows the whole tree beneath it", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [1]), [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test("focus: several seeds union rather than fight", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [5, 7]), [1, 2, 4, 5, 3, 7]);
+});
+
+// Reachable in a real quote focus: two comments quoting the same passage, one a
+// reply to the other. Seeding 4 climbs through 2, so a descent that guards on
+// "already visible" would decline to walk 2 and silently drop its other reply, 8.
+test("focus: a seed reached as another seed's ancestor still gets its own subtree", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [4, 2]), [1, 2, 4, 5, 6, 8]);
+});
+
+test("focus: an id that is not in the thread yields nothing but itself", () => {
+	assertSameIds(H.visibleCommentIdsFromGraph(graph(), [404]), [404]);
+});
+
+// A reply whose parent was never rendered — HN's API returns dead and deleted
+// comments the renderer skips, so a child can outlive its parent in the list.
+// The walk must stop rather than loop or throw.
+test("focus: an orphan stops the walk instead of throwing", () => {
+	const orphaned = H.buildCommentGraph([{ id: 20, parentId: 99 }]);
+	assertSameIds(H.visibleCommentIdsFromGraph(orphaned, [20]), [20, 99]);
+});
+
+// --- the banner's comment variant ---
+
+const asComment = (author, text) => ({
+	author,
+	textElement: Object.assign(document.createElement("div"), { textContent: text }),
+});
+
+test("preview: carries the author through unchanged", () => {
+	assertEqual(H.commentFocusPreview(asComment("pg", "Hello")).author, "pg");
+});
+
+test("preview: a short comment is shown whole, with no ellipsis", () => {
+	assertEqual(H.commentFocusPreview(asComment("pg", "Short one.")).preview, "Short one.");
+});
+
+const LONG = "The thing about this is that it goes on well past the point where a banner has any room left to show it, and then keeps going for a good while longer than that, well past any reasonable stopping place, and then carries on past that as well, at some length, without ever arriving anywhere in particular.";
+
+test("preview: a long comment is cut on a word", () => {
+	// truncateText declines any cut saving less than TRUNCATE_MIN_SAVING, a
+	// quarter, so at 200 characters nothing is trimmed until the text passes 266.
+	// Asserted rather than assumed: a future edit that shortens this fixture would
+	// otherwise turn the test into a silent no-op that always passes.
+	if (LONG.length <= 267) {
+		throw new Error(`fixture is too short to be cut at all: ${LONG.length}`);
+	}
+
+	const { preview } = H.commentFocusPreview(asComment("pg", LONG));
+	if (!preview.endsWith("…")) throw new Error(`no ellipsis: ${preview}`);
+	if (preview.length > 201) throw new Error(`too long: ${preview.length}`);
+	if (!LONG.startsWith(preview.slice(0, -1))) {
+		throw new Error(`cut through a word: ${preview}`);
+	}
+});
+
+// The other side of that rule, and the reason the banner is not a hard 200: a
+// comment a little over the limit is shown whole rather than losing its last few
+// words to save an eighth of itself.
+test("preview: a comment only just over the limit is left whole", () => {
+	const barely = "word ".repeat(48).trim(); // 239 characters
+	assertEqual(H.commentFocusPreview(asComment("pg", barely)).preview, barely);
+});
+
+// HN collapses paragraphs to <p> with no closing tag, so textContent comes back
+// with runs of whitespace in it. A banner is one line; it must not inherit them.
+test("preview: whitespace runs collapse to single spaces", () => {
+	assertEqual(
+		H.commentFocusPreview(asComment("pg", "one\n\n   two")).preview,
+		"one two",
+	);
+});
+
+// The rendered markup of a comment that quotes the article and then replies:
+// the quote folds into a <blockquote>, the reply is its own <p>. Nothing
+// separates the two in textContent, so the last word of the quote ran into the
+// first word of the reply ("systemThat").
+const asMarkup = (author, html) => ({
+	author,
+	textElement: Object.assign(document.createElement("div"), { innerHTML: html }),
+});
+
+test("preview: a quote and the reply after it are separated by a space", () => {
+	assertEqual(
+		H.commentFocusPreview(asMarkup("pg", '<blockquote><p><span data-hnewhere-quote-link="1">transfers the burden onto every caller in the system</span></p></blockquote><p>That is the whole article in one line.</p>\n')).preview,
+		"transfers the burden onto every caller in the system That is the whole article in one line.",
+	);
+});
+
+test("preview: paragraphs and line breaks read as spaces, inline markup does not", () => {
+	assertEqual(
+		H.commentFocusPreview(asMarkup("pg", "<p>one <i>emph</i>asis</p><p>two<br>three</p><pre><code>four</code></pre>")).preview,
+		"one emphasis two three four",
+	);
+});
+
+test("preview: a comment with no text yields an empty preview, not a crash", () => {
+	assertEqual(H.commentFocusPreview(asComment("pg", "")).preview, "");
+});
+
+test("preview: a missing comment yields empty strings rather than throwing", () => {
+	const { author, preview } = H.commentFocusPreview(null);
+	assertEqual(author, "");
+	assertEqual(preview, "");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

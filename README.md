@@ -1,5 +1,5 @@
 <a name="install"></a>
-<p align="center"><a href="https://raw.githubusercontent.com/twalichiewicz/Backchannel/refs/heads/main/HNewhere.user.js"><picture><source media="(prefers-color-scheme: dark) and (max-width: 900px)" srcset="site/src/readme-header-mobile-dark.svg" /><source media="(prefers-color-scheme: dark)" srcset="site/src/readme-header-dark.svg" /><source media="(max-width: 900px)" srcset="site/src/readme-header-mobile.svg" /><img src="site/src/readme-header.svg" width="720" alt="Backchannel. The internet's commentary track. Find the conversations happening around the pages you read, right alongside them. Install. Requires a userscript manager." /></picture></a></p>
+<p align="center"><a href="https://raw.githubusercontent.com/Triglavis/Backchannel/refs/heads/main/HNewhere.user.js"><picture><source media="(prefers-color-scheme: dark) and (max-width: 900px)" srcset="site/src/readme-header-mobile-dark.svg" /><source media="(prefers-color-scheme: dark)" srcset="site/src/readme-header-dark.svg" /><source media="(max-width: 900px)" srcset="site/src/readme-header-mobile.svg" /><img src="site/src/readme-header.svg" width="720" alt="Backchannel. The internet's commentary track. Find the conversations happening around the pages you read, right alongside them. Install. Requires a userscript manager." /></picture></a></p>
 
 ---
 
@@ -111,6 +111,13 @@ file page gives the image credit and license.
 
 - Hacker News talks to the HN API, Algolia search, and news.ycombinator.com, with
 no persistent identifier attached.
+- For Reddit and X, Backchannel can also query its public discussion index at
+  `discussions.backchnnl.app`. The request includes the source and eligible
+  article URL, including its path. Backchannel removes fragments and known
+  tracking parameters and skips URLs with a remaining query. Loading replies
+  sends the thread ID and pagination cursor. The manager is asked to omit cookies.
+- For YouTube previews, Reader uses the video ID for thumbnails and missing titles.
+  To check for an app download, Reader sends the platform name to backchnnl.app.
 - Reddit sends the pages you visit to reddit.com, and if you're
 signed in to Reddit, those requests arrive as your account. Signed out, they carry a long-lived device identifier
 instead. In Safari's Userscripts extension, live reads happen in a temporary
@@ -124,7 +131,7 @@ Bluesky links, not to Bluesky. Bluesky is asked only about the posts
 Constellation names. No account is needed and neither host sets a cookie.
 - X is off by default. When enabled, Backchannel searches for the page address
 in a temporary X tab using your signed-in session, verifies matching public
-posts through X's public post service, and checks shortened links. Search results
+posts through X's public post and embed services, and checks shortened links. Search results
 are incomplete and replies that don't link the page are not included. Backchannel
 flags persistent search errors on Settings and Content and keeps X enabled. If X reports an account
 restriction or requires verification, searches pause until access is restored.
@@ -204,10 +211,15 @@ npm test
 
 GitHub Actions runs the Reader regression tests, including Account settings,
 in Chromium, Firefox, and WebKit on pull requests and pushes to `main`.
-Additional local HTML tests run when present. Use `npm run test:slow` to include
-the slow tests or `npm run test:capture` to run only the browser regression tests.
+The core job runs the [portable HTML suites](tests/suites.json). Use `npm run test:capture`
+for the discussion and Reader fixtures. Local suites that need saved pages or
+provider captures are opt-in with `npm run test:slow`.
 
-The Account Worker check tests how the Reader handles account capabilities
+The browser sign-in page shares its account functions with the userscript.
+Run `python3 scripts/browser-account.py` from the repository root after
+changing them. CI checks the generated client against the script.
+
+The Account contract check tests how the Reader handles account capabilities
 and encrypted snapshot sync using [versioned API examples](contracts/README.md).
 Run it with `npm run test:account` in `tests/`. The hosted services, database
 migrations and deployment checks are maintained separately.

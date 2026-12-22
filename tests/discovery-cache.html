@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel discovery cache tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+What the script keeps of the pages it has looked up on Hacker News: one stored
+value, an hour per page, thirty pages at most. It used to be one stored value
+per page, never removed. <code>check-discovery-cache.mjs</code> reads what the
+running script leaves in storage.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = ["keptDiscoveries", "DISCOVERY_CACHE_KEY", "DISCOVERY_CACHE_TTL", "DISCOVERY_CACHE_MAX"];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const summary = document.getElementById("summary");
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+let H;
+
+try {
+	H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+} catch (error) {
+	summary.textContent = `0 passed, 1 failed — exports missing: ${error.message}`;
+	summary.className = "fail";
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+let firstFailure = "";
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		if (!firstFailure) firstFailure = `${name}: ${error.message}`;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message = "") {
+	if (actual !== expected) {
+		throw new Error(`${message ? message + ": " : ""}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const NOW = 1790000000000;
+const entry = (ageMs, results = []) => ({ timestamp: NOW - ageMs, results });
+const MINUTE = 60 * 1000;
+
+test("one name, an hour, thirty pages", () => {
+	assertEqual(H.DISCOVERY_CACHE_KEY, "HNewhere:discovery_cache");
+	assertEqual(H.DISCOVERY_CACHE_TTL, 60 * MINUTE);
+	assertEqual(H.DISCOVERY_CACHE_MAX, 30);
+});
+
+test("a page looked up within the hour is kept, with its results", () => {
+	const kept = H.keptDiscoveries({ "example.com/a": entry(59 * MINUTE, [{ objectID: "1" }]) }, NOW);
+
+	assertEqual(Object.keys(kept).join(), "example.com/a");
+	assertEqual(kept["example.com/a"].results[0].objectID, "1");
+});
+
+test("a page looked up an hour ago or more is dropped", () => {
+	const kept = H.keptDiscoveries({ "example.com/a": entry(60 * MINUTE), "example.com/b": entry(3 * 60 * MINUTE), "example.com/c": entry(MINUTE) }, NOW);
+
+	assertEqual(Object.keys(kept).join(), "example.com/c");
+});
+
+test("no more than thirty pages are kept, the most recent ones", () => {
+	const stored = {};
+
+	for (let i = 0; i < 45; i += 1) {
+		stored["example.com/" + i] = entry(i * 1000);
+	}
+
+	const kept = Object.keys(H.keptDiscoveries(stored, NOW));
+
+	assertEqual(kept.length, 30);
+	assertEqual(kept.includes("example.com/0"), true, "the newest");
+	assertEqual(kept.includes("example.com/29"), true, "the thirtieth");
+	assertEqual(kept.includes("example.com/30"), false, "the thirty-first");
+});
+
+test("anything that is not a lookup is dropped", () => {
+	const kept = H.keptDiscoveries(
+		{ a: null, b: "text", c: { timestamp: NOW }, d: { timestamp: "soon", results: [] }, e: { results: [] }, f: entry(MINUTE) },
+		NOW,
+	);
+
+	assertEqual(Object.keys(kept).join(), "f");
+});
+
+test("nothing stored, or something that is not a set of lookups, keeps nothing", () => {
+	for (const stored of [null, undefined, "text", 7, [entry(MINUTE)]]) {
+		assertEqual(Object.keys(H.keptDiscoveries(stored, NOW)).length, 0, JSON.stringify(stored));
+	}
+});
+
+test("what was stored is left as it was", () => {
+	const stored = { "example.com/a": entry(2 * 60 * MINUTE), "example.com/b": entry(MINUTE) };
+
+	H.keptDiscoveries(stored, NOW);
+
+	assertEqual(Object.keys(stored).length, 2);
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed — ${firstFailure}` : `all ${passed} passed`;
+summary.className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

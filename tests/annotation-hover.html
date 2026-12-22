@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel annotation hover tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"pointInGroupArea",
+	"quoteSpanOfKey",
+	"carriedGroupKey",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.map((name) => `${name}: typeof ${name} === "undefined" ? undefined : ${name}`).join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// Two lines of one quote as the overlay draws them, in overlay coordinates:
+// a 20 px rect per line and a 6 px strip between them. Their horizontal
+// overlap runs from x 100 to x 440.
+const upper = { left: 100, top: 200, width: 500, height: 20 };
+const lower = { left: 40, top: 226, width: 400, height: 20 };
+
+test("a point inside a line's rect is in the quote's area", () => {
+	assertEqual(H.pointInGroupArea({ x: 300, y: 210 }, [upper, lower]), true, "middle of the upper line:");
+	assertEqual(H.pointInGroupArea({ x: 50, y: 236 }, [upper, lower]), true, "left end of the lower line:");
+});
+
+test("a point in the strip between two lines, within their overlap, is in the area", () => {
+	assertEqual(H.pointInGroupArea({ x: 200, y: 223 }, [upper, lower]), true, "middle of the strip:");
+	assertEqual(H.pointInGroupArea({ x: 101, y: 221 }, [upper, lower]), true, "just inside the overlap's left edge:");
+	assertEqual(H.pointInGroupArea({ x: 439, y: 225 }, [upper, lower]), true, "just inside the overlap's right edge:");
+});
+
+test("a point beside the strip, outside the lines' overlap, is not in the area", () => {
+	assertEqual(H.pointInGroupArea({ x: 60, y: 223 }, [upper, lower]), false, "left of the upper line:");
+	assertEqual(H.pointInGroupArea({ x: 520, y: 223 }, [upper, lower]), false, "right of the lower line:");
+	assertEqual(H.pointInGroupArea({ x: 200, y: 190 }, [upper, lower]), false, "above the upper line:");
+	assertEqual(H.pointInGroupArea({ x: 200, y: 256 }, [upper, lower]), false, "below the lower line:");
+});
+
+test("the band does not depend on the order of the rects", () => {
+	assertEqual(H.pointInGroupArea({ x: 200, y: 223 }, [lower, upper]), true);
+});
+
+test("a gap larger than 1.5 × the taller line's height has no band", () => {
+	const near = { left: 100, top: 250, width: 500, height: 20 };
+	const far = { left: 100, top: 251, width: 500, height: 20 };
+	const tall = { left: 100, top: 253, width: 500, height: 24 };
+
+	assertEqual(H.pointInGroupArea({ x: 200, y: 235 }, [upper, near]), true, "a 30 px gap under 20 px lines:");
+	assertEqual(H.pointInGroupArea({ x: 200, y: 235 }, [upper, far]), false, "a 31 px gap under 20 px lines:");
+	assertEqual(H.pointInGroupArea({ x: 200, y: 235 }, [upper, tall]), true, "a 33 px gap when the taller line is 24 px:");
+});
+
+// Two of one quote's rects on one line, 20 px tall, with a gap between them:
+// a link cut out of the line, or two text runs that do not touch.
+const before = { left: 100, top: 200, width: 100, height: 20 };
+const after = (gap, extra = {}) => ({ left: 200 + gap, top: 200, width: 100, height: 20, ...extra });
+
+test("a point inside a small gap between two rects on one line is in the area", () => {
+	assertEqual(H.pointInGroupArea({ x: 205, y: 210 }, [before, after(10)]), true, "a 10 px gap:");
+	assertEqual(H.pointInGroupArea({ x: 210, y: 210 }, [before, after(20)]), true, "a 20 px gap, the rects' height:");
+	assertEqual(H.pointInGroupArea({ x: 205, y: 210 }, [after(10), before]), true, "rects in the other order:");
+});
+
+test("a point beyond a gap too wide for the line is not in the area", () => {
+	assertEqual(H.pointInGroupArea({ x: 210, y: 210 }, [before, after(21)]), false, "a 21 px gap between 20 px rects:");
+	assertEqual(H.pointInGroupArea({ x: 230, y: 210 }, [before, after(60)]), false, "a 60 px gap:");
+});
+
+test("a gap on one line may be as wide as the taller rect's height", () => {
+	assertEqual(H.pointInGroupArea({ x: 211, y: 210 }, [before, after(22, { top: 198, height: 24 })]), true, "a 22 px gap beside a 24 px rect:");
+	assertEqual(H.pointInGroupArea({ x: 212, y: 210 }, [before, after(25, { top: 198, height: 24 })]), false, "a 25 px gap beside a 24 px rect:");
+});
+
+test("a gap counts only between rects that share a line, and only where they overlap", () => {
+	assertEqual(H.pointInGroupArea({ x: 205, y: 215 }, [before, after(10, { top: 211 })]), false, "overlapping by 9 px of 20 is not one line:");
+	assertEqual(H.pointInGroupArea({ x: 205, y: 210 }, [before, after(10, { top: 206 })]), true, "overlapping by 14 px of 20 is one line:");
+	assertEqual(H.pointInGroupArea({ x: 205, y: 203 }, [before, after(10, { top: 206 })]), false, "above where the two overlap:");
+});
+
+test("lines that do not overlap horizontally have no band", () => {
+	const short = { left: 100, top: 200, width: 50, height: 20 };
+	const offset = { left: 300, top: 226, width: 200, height: 20 };
+
+	assertEqual(H.pointInGroupArea({ x: 200, y: 223 }, [short, offset]), false);
+});
+
+test("a single rect is its own area", () => {
+	assertEqual(H.pointInGroupArea({ x: 300, y: 210 }, [upper]), true, "inside:");
+	assertEqual(H.pointInGroupArea({ x: 300, y: 223 }, [upper]), false, "just below:");
+	assertEqual(H.pointInGroupArea({ x: 300, y: 210 }, []), false, "no rects:");
+});
+
+// ---- which quote a swap carries the lit state to ----
+//
+// A group's key is the start and end offsets of its quote in the article's text,
+// so a quote that a later comment grew keeps its start and gains an end, and the
+// new group covers the old span. The old overlay says what it had lit; the new
+// one decides whether and where to carry it.
+
+const span = (key) => JSON.stringify(H.quoteSpanOfKey(key));
+const group = (key) => ({ key });
+const held = { litByHover: true, leaving: false };
+const carried = (groups, active) => H.carriedGroupKey(groups, active);
+
+test("a key reads as the start and end offsets of its quote", () => {
+	assertEqual(span("199:298"), '{"start":199,"end":298}');
+	assertEqual(span("0:0"), '{"start":0,"end":0}', "a one-character quote:");
+	assertEqual(span("12345:678901"), '{"start":12345,"end":678901}');
+});
+
+test("anything that is not two whole numbers in order around a colon is not a span", () => {
+	for (const key of ["", "abc", "g1", "1:2:3", "-1:5", "5:3", "1.5:2", ":2", "1:", " 1:2", "1:2 ", "1e3:2000", "0x10:20", null, undefined, 12, {}]) {
+		assertEqual(H.quoteSpanOfKey(key), null, `${JSON.stringify(key)}:`);
+	}
+});
+
+test("a quote the pointer holds is carried to the group with the same key", () => {
+	assertEqual(carried([group("100:200"), group("300:400")], { key: "300:400", ...held }), "300:400");
+});
+
+test("when its key is gone, the group that covers its span takes it", () => {
+	const groups = [group("199:349"), group("503:583")];
+
+	assertEqual(carried(groups, { key: "199:298", ...held }), "199:349", "a quote that grew at its end:");
+	assertEqual(carried([group("150:298")], { key: "199:298", ...held }), "150:298", "at its start:");
+	assertEqual(carried([group("150:400")], { key: "199:298", ...held }), "150:400", "at both:");
+});
+
+test("a group that covers only part of the old span does not take it", () => {
+	const active = { key: "199:298", ...held };
+
+	assertEqual(carried([group("199:250"), group("251:298")], active), null, "the quote split in two:");
+	assertEqual(carried([group("250:400")], active), null, "overlapping its tail:");
+	assertEqual(carried([group("100:250")], active), null, "overlapping its head:");
+	assertEqual(carried([group("199:297")], active), null, "one short at the end:");
+	assertEqual(carried([group("200:298")], active), null, "one short at the start:");
+	assertEqual(carried([group("400:500"), group("0:100")], active), null, "elsewhere:");
+});
+
+test("when several groups cover the old span, the narrowest takes it, and each contains the old start", () => {
+	const active = { key: "199:298", ...held };
+
+	assertEqual(carried([group("100:900"), group("190:310"), group("150:400")], active), "190:310");
+	assertEqual(carried([group("190:310"), group("150:400"), group("100:900")], active), "190:310", "in the other order:");
+	assertEqual(carried([group("150:400"), group("100:900")], active), "150:400");
+});
+
+test("the exact key beats a group that covers it", () => {
+	assertEqual(carried([group("100:900"), group("199:298")], { key: "199:298", ...held }), "199:298");
+});
+
+test("a key that is not a span is carried by an exact match only", () => {
+	assertEqual(carried([group("g1"), group("0:1000")], { key: "g1", ...held }), "g1", "exact:");
+	assertEqual(carried([group("0:1000")], { key: "g1", ...held }), null, "no cover for a key that has no span:");
+	assertEqual(carried([group("abc"), group("0:1000")], { key: "199:298", ...held }), "0:1000", "a group with no span is skipped, not fatal:");
+	assertEqual(carried([group("abc")], { key: "199:298", ...held }), null, "and covers nothing:");
+});
+
+test("a quote that focus holds is not carried, because the focus does not survive the swap", () => {
+	assertEqual(carried([group("199:298")], { key: "199:298", litByHover: false, leaving: false }), null, "same key:");
+	assertEqual(carried([group("199:349")], { key: "199:298", litByHover: false, leaving: false }), null, "covered:");
+});
+
+test("a quote already on its way out is not carried", () => {
+	assertEqual(carried([group("199:298")], { key: "199:298", litByHover: true, leaving: true }), null, "same key:");
+	assertEqual(carried([group("199:349")], { key: "199:298", litByHover: true, leaving: true }), null, "covered:");
+});
+
+test("nothing lit carries nothing", () => {
+	const groups = [group("199:298")];
+
+	assertEqual(carried(groups, null), null);
+	assertEqual(carried(groups, undefined), null);
+	assertEqual(carried(groups, {}), null);
+	assertEqual(carried(groups, { key: null, litByHover: false, leaving: false }), null);
+	assertEqual(carried(groups, { key: null, litByHover: true, leaving: false }), null);
+	assertEqual(carried([], { key: "199:298", ...held }), null, "no groups:");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

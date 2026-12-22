@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { engines, evaluate, obligations, parseRun, sections, surfaces, validate, verdict } from "./coverage.mjs";
+import { engines, evaluate, obligations, parseRun, readRuns, sections, surfaces, validate, verdict } from "./coverage.mjs";
 import inventory from "./inventory.json" with { type: "json" };
 import evidence from "./evidence.json" with { type: "json" };
 
@@ -47,12 +47,11 @@ test("the Node reporter distinguishes passing, failed, skipped and unfinished te
 const item = { id: "example", name: "Example workflow", states: surfaces.map(() => "Present") };
 const fixtureInventory = Object.fromEntries(sections.map(section => [section, section === "features" ? [item] : []]));
 const sample = { file: "tests/comment-capture/example.test.mjs", test: "exercises the workflow", surfaces: ["manager-reader"], scope: "Checks the Reader workflow." };
-const apple = { native: { status: "unavailable", cases: new Set() }, packaged_safari: { status: "unavailable", cases: new Set() } };
 function observe(outcome, proof = sample) {
   const runs = Object.fromEntries(engines.map(engine => [engine, {
     complete: true, cases: new Map(outcome ? [[sample.file+"\n"+sample.test, outcome]] : []),
   }]));
-  return evaluate(fixtureInventory, { example: [proof] }, runs, apple);
+  return evaluate(fixtureInventory, { example: [proof] }, runs);
 }
 
 test("a skipped, failed, missing or unplanned TODO case cannot satisfy automated coverage", () => {
@@ -68,12 +67,8 @@ test("a skipped, failed, missing or unplanned TODO case cannot satisfy automated
   assert.equal(verdict(observe("pass").rows[0],"manager-reader"),"Fixture evidence");
 });
 
-test("a browser pass cannot satisfy native coverage or a different source capability", () => {
-  const native = { ...sample, lane: "native", surfaces: ["mac"], file: "Apple/Tests/ServiceTests.swift" };
-  const result = observe("pass",native);
-  assert.equal(result.problems.length,0);
-  assert.equal(verdict(result.rows[0],"mac"),"Lane unavailable");
-  assert.equal(verdict(result.rows[0],"iphone"),"No mapped test");
+test("a browser pass cannot satisfy another surface or a different source capability", () => {
+  assert.equal(verdict(observe("pass").rows[0],"manager-sidebar"),"No mapped test");
   const feed = observe("pass",{ ...sample, part:"feeds" }).rows[0];
   assert.equal(verdict(feed,"manager-reader","discussions"),"No mapped test");
 });
@@ -100,7 +95,6 @@ test("the Actions report publishes open checks and fails when a browser artifact
     writeFileSync(join(dir,engine+".jsonl"),[...events,'{"complete":true}'].join("\n")+"\n");
   }
   const env = { GITHUB_STEP_SUMMARY: join(dir,"summary.md") };
-  for (const lane of ["NATIVE","PACKAGED_SAFARI","MAC_UI","IPHONE_UI","IPAD_UI"]) env["APPLE_"+lane]="unavailable";
   const run = () => spawnSync(process.execPath, [join(root,"tests/equivalency/report.mjs"),dir,dir], { env, encoding:"utf8" });
   const pass=run();
   assert.equal(pass.status,0,pass.stderr);
@@ -111,4 +105,22 @@ test("the Actions report publishes open checks and fails when a browser artifact
   rmSync(join(dir,"webkit.jsonl"));
   assert.equal(run().status,1);
   assert.match(readFileSync(join(dir,"coverage.md"),"utf8"),/webkit: missing or incomplete test run/);
+});
+
+test("browser shards must all finish and provide disjoint results", t => {
+  const dir = mkdtempSync(join(tmpdir(), "bc-parts-"));
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const event = test => JSON.stringify({file:sample.file, test, outcome:"pass"})+"\n";
+  const end = '{"complete":true}\n';
+  writeFileSync(join(dir,"webkit-1.jsonl"),event("first")+end);
+  const read = () => readRuns(dir,2).webkit;
+  assert.equal(read().complete,false);
+  const second = join(dir,"webkit-2.jsonl");
+  writeFileSync(second,event("second"));
+  assert.equal(read().complete,false);
+  writeFileSync(second,event("first")+end);
+  assert.equal(read().complete,false);
+  writeFileSync(second,event("second")+end);
+  assert.equal(read().complete,true);
+  assert.equal(read().cases.size,2);
 });

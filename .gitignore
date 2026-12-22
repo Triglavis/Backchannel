@@ -5,12 +5,24 @@ tests/*
 !tests/package.json
 !tests/package-lock.json
 !tests/run.mjs
-!tests/thread-cache.html
+!tests/runner.test.mjs
+!tests/sidebar-fixture-css.mjs
+!tests/userscript-fixture.mjs
+!tests/slice-closure.mjs
+!tests/suites.json
+!tests/disclosures.test.mjs
+!tests/fixtures/
+tests/fixtures/*
+!tests/fixtures/reader/
+tests/fixtures/reader/*
+!tests/fixtures/reader/*.html
+# Only add reviewed HTML files listed in tests/suites.json, using git add -f.
 !tests/comment-capture/
 !tests/equivalency/
 tests/equivalency/__pycache__/
 tests/equivalency/apple-ci.py
 tests/comment-capture/native-source-actions.test.mjs
+tests/comment-capture/zz-*.mjs
 tests/comment-capture/node_modules/
 
 # Local Cloudflare secrets and database state.
@@ -35,7 +47,7 @@ CLAUDE.md
 /*.jpg
 
 .DS_Store
-/build/Backchannel/
+/build/
 
 # Separate repositories and private build inputs.
 /Apple/

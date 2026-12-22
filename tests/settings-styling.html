@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere settings styling tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sidebarFixtureCSS } from "./sidebar-fixture-css.mjs";
+
+// Mounts the real panel stylesheet and measures what it does, because none of
+// this is visible to a suite that tests functions: whether a control matches
+// the one beside it, and where a checkbox sits against its own label.
+//
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+const css = sidebarFixtureCSS(source);
+
+const host = document.createElement("div");
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+// The panel is a narrow column, and most of these labels wrap in it. Without a
+// width the long one stays on one line and the wrapped case goes untested.
+root.innerHTML = `<style>${css}</style><style>#panel{width:300px}</style>
+<div id="panel">
+<div class="settings-group">
+  <label class="settings-option">
+    <input id="a" type="checkbox">
+    <span id="a-label">Automatically open the sidebar when a discussion exists</span>
+  </label>
+  <label class="settings-option">
+    <input id="b" type="checkbox">
+    <span id="b-label">A label long enough that it has to wrap onto a second line so the top alignment can be told apart from the middle</span>
+  </label>
+</div>
+<div class="settings-option-byline">
+  <span id="count">0 notes</span>
+  <span class="settings-byline-sep">|</span>
+  <button id="export" class="settings-byline-action" type="button">export</button>
+</div>
+<button id="reset" class="settings-reset" type="button">reset</button>
+<div class="settings-group">
+  <button id="version" class="settings-button" type="button">Check for updates</button>
+  <a id="issue" class="settings-button" href="#">Report an issue</a>
+</div>
+</div>`;
+
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + detail); }
+};
+
+const styleOf = (el) => {
+	const s = getComputedStyle(el);
+	return [s.fontSize, s.color, s.textDecorationLine, s.textDecorationStyle,
+	        s.textDecorationColor, s.fontFamily].join(" | ");
+};
+
+const update = root.getElementById("version");
+const issue = root.getElementById("issue");
+test("Report an issue uses the same button styling as Check for updates",
+	styleOf(issue) === styleOf(update), styleOf(issue) + " vs " + styleOf(update));
+test("Report an issue has a button background", getComputedStyle(issue).backgroundColor !== "rgba(0, 0, 0, 0)");
+
+test("export is a dotted underline, not the browser's default",
+	getComputedStyle(root.getElementById("export")).textDecorationStyle === "dotted");
+
+// C: the checkbox is centred on the line box its label's first line occupies,
+// and is sized to nearly fill that line. Two things follow from the second:
+// there is little room left to be misaligned in, and the offset comes from the
+// line box rather than from a constant tuned against one typeface -- which is
+// what the CSSWG issue asking for align-items: first-line-center calls brittle.
+const single = root.getElementById("a");
+const multi = root.getElementById("b");
+
+for (const [name, input] of [["a", single], ["b", multi]]) {
+	const box = input.getBoundingClientRect();
+	const label = input.parentElement.querySelector("span");
+	const lineHeight = parseFloat(getComputedStyle(label).lineHeight);
+	// The line box starts at the row's own content top. A span's rect is its
+	// em box, which sits inside that line box, so it is the wrong origin.
+	const firstLineCentre = input.parentElement.getBoundingClientRect().top + lineHeight / 2;
+
+	test("checkbox " + name + " is centred on its first line's line box",
+		Math.abs((box.top + box.height / 2) - firstLineCentre) < 0.6,
+		"box centre " + (box.top + box.height / 2).toFixed(2) +
+		", line centre " + firstLineCentre.toFixed(2));
+}
+
+test("the box nearly fills the line it sits in", (() => {
+	const box = single.getBoundingClientRect();
+	const lh = parseFloat(getComputedStyle(single.parentElement.querySelector("span")).lineHeight);
+	return box.height / lh > 0.85 && box.height <= lh;
+})(), (() => {
+	const box = single.getBoundingClientRect();
+	const lh = parseFloat(getComputedStyle(single.parentElement.querySelector("span")).lineHeight);
+	return "box " + box.height + " in a line of " + lh.toFixed(2);
+})());
+
+// Carbon: let the text wrap beneath the checkbox, top aligned. Do not centre
+// a wrapped label against it.
+const tall = multi.parentElement.querySelector("span").getBoundingClientRect();
+const tallBox = multi.getBoundingClientRect();
+
+test("a wrapped label really does wrap", tall.height > 30, tall.height.toFixed(2));
+test("its checkbox stays on the first line, not the middle of the block",
+	tallBox.top + tallBox.height / 2 < tall.top + tall.height / 2 - 6,
+	"box centre " + (tallBox.top + tallBox.height / 2).toFixed(2) +
+	", block centre " + (tall.top + tall.height / 2).toFixed(2));
+
+document.getElementById("summary").textContent = failed
+	? failed + " FAILED, " + passed + " passed"
+	: "all " + passed + " passed";
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

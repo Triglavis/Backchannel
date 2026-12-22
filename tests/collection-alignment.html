@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere collection alignment tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sidebarFixtureCSS } from "./sidebar-fixture-css.mjs";
+
+// Mounts the real panel stylesheet over the real browse markup and reads back
+// where each thing starts. The left edge a reader sees is the one the tabs,
+// the subheads and the rows all have to share, and no suite that tests
+// functions can see it.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+const css = sidebarFixtureCSS(source);
+
+const host = document.createElement("div");
+host.style.width = "360px";
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+
+const row = (cls, marker) => `
+<div class="story browse-row ${cls}">
+  <div class="browse-rank">${marker}</div>
+  <div class="browse-main">
+    <div class="story-title"><a class="browse-title-link" href="#">A row</a></div>
+    <div class="story-meta">meta</div>
+  </div>
+</div>`;
+
+root.innerHTML = `<style>${css}</style>
+<div id="panel">
+  <div class="browse-tabs">
+    <button class="browse-tab" id="tab">front pages</button>
+  </div>
+  <div id="browse-list">
+    <div class="browse-subhead" id="subhead">favorite discussions</div>
+    ${row("browse-row-loose", "")}
+    ${row("browse-row-loose", "")}
+    ${row("", "1.")}
+  </div>
+</div>`;
+
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + detail); }
+};
+
+const left = (el) => el.getBoundingClientRect().left;
+const rows = [...root.querySelectorAll(".browse-row")];
+const loose = rows.filter((r) => r.classList.contains("browse-row-loose"));
+
+const tabLeft = left(root.getElementById("tab"));
+const subheadLeft = left(root.getElementById("subhead")) +
+	parseFloat(getComputedStyle(root.getElementById("subhead")).paddingLeft);
+const looseTitle = left(loose[0].querySelector(".browse-title-link"));
+const numberedRank = left(rows[2].querySelector(".browse-rank"));
+
+lines.push("");
+lines.push(`tab            ${tabLeft.toFixed(2)}`);
+lines.push(`subhead text   ${subheadLeft.toFixed(2)}`);
+lines.push(`loose row text ${looseTitle.toFixed(2)}`);
+lines.push(`numbered rank  ${numberedRank.toFixed(2)}`);
+lines.push("");
+
+test("the subheads start where the tabs do",
+	Math.abs(subheadLeft - tabLeft) < 0.5,
+	`subhead ${subheadLeft.toFixed(2)} vs tab ${tabLeft.toFixed(2)}`);
+
+test("a collection row starts where its subhead does",
+	Math.abs(looseTitle - subheadLeft) < 0.5,
+	`row ${looseTitle.toFixed(2)} vs subhead ${subheadLeft.toFixed(2)}`);
+
+test("a collection row starts where the tabs do",
+	Math.abs(looseTitle - tabLeft) < 0.5,
+	`row ${looseTitle.toFixed(2)} vs tab ${tabLeft.toFixed(2)}`);
+
+// The number now starts on the same edge as everything else rather than hanging
+// off a right-aligned column, so a row's number lines up with the tab above it.
+// Its title still clears the column, which is the next assertion.
+test("a numbered row starts its number on that same edge",
+	Math.abs(numberedRank - tabLeft) < 0.5,
+	`rank ${numberedRank.toFixed(2)} vs tab ${tabLeft.toFixed(2)}`);
+
+test("a numbered row's title clears its number column",
+	left(rows[2].querySelector(".browse-title-link")) > looseTitle,
+	`numbered ${left(rows[2].querySelector(".browse-title-link")).toFixed(2)} vs loose ${looseTitle.toFixed(2)}`);
+
+test("two collection rows are given room between them",
+	loose[1].getBoundingClientRect().top - loose[0].getBoundingClientRect().bottom >= 10,
+	String(loose[1].getBoundingClientRect().top - loose[0].getBoundingClientRect().bottom));
+
+document.getElementById("summary").textContent = failed
+	? failed + " FAILED, " + passed + " passed"
+	: "all " + passed + " passed";
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

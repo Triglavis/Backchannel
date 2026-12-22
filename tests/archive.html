@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel archive page tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 70ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Reading an article through an archive should show what is being said about the
+article, not nothing. Recovering the original is a scoped exception to the rule
+that a page may not claim to be a different page — so these check both that it
+works on an archive and that it refuses everywhere else.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = ["archivedOriginalURL", "dedupeDiscussions", "canonicalPageURL"];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const FORTUNE =
+	"https://fortune.com/2026/08/10/how-stalled-models-missed-deadlines-and-staff-burnout-lead-to-the-unraveling-of-googles-deepmind/";
+
+// ----------------------------------------------------------- from the path
+
+test("the Wayback path names the article", () => {
+	assertEqual(
+		H.archivedOriginalURL("https://web.archive.org/web/20260811114005/" + FORTUNE, ""),
+		FORTUNE,
+	);
+});
+
+test("a short timestamp works the same", () => {
+	assertEqual(H.archivedOriginalURL("https://web.archive.org/web/2026/" + FORTUNE, ""), FORTUNE);
+});
+
+// Wayback appends a flag to the timestamp for raw and inline fetches.
+test("a flagged timestamp works the same", () => {
+	for (const flag of ["id_", "if_", "js_", "cs_", "im_"]) {
+		assertEqual(
+			H.archivedOriginalURL(`https://web.archive.org/web/20260811114005${flag}/` + FORTUNE, ""),
+			FORTUNE,
+			flag + ":",
+		);
+	}
+});
+
+test("newest and oldest stand in for a timestamp", () => {
+	assertEqual(H.archivedOriginalURL("https://archive.is/newest/" + FORTUNE, ""), FORTUNE);
+	assertEqual(H.archivedOriginalURL("https://archive.is/oldest/" + FORTUNE, ""), FORTUNE);
+});
+
+// Some archives collapse the double slash on the way in.
+test("a scheme collapsed to one slash is repaired", () => {
+	assertEqual(
+		H.archivedOriginalURL("https://web.archive.org/web/20260811/http:/example.com/a", ""),
+		"http://example.com/a",
+	);
+});
+
+test("a percent-encoded original is decoded", () => {
+	assertEqual(
+		H.archivedOriginalURL(
+			"https://archive.ph/2026/" + encodeURIComponent("https://example.com/a/b"),
+			"",
+		),
+		"https://example.com/a/b",
+	);
+});
+
+// The original's query and fragment sit in the archive URL's search and hash,
+// not in its path, so they have to be put back.
+test("the original's query and fragment survive", () => {
+	assertEqual(
+		H.archivedOriginalURL("https://web.archive.org/web/2026/https://example.com/a?x=1&y=2", ""),
+		"https://example.com/a?x=1&y=2",
+	);
+	assertEqual(
+		H.archivedOriginalURL("https://web.archive.org/web/2026/https://example.com/a#frag", ""),
+		"https://example.com/a#frag",
+	);
+});
+
+// ----------------------------------------------------------- from the page
+
+// archive.is/901m5 carries nothing in its path. The archived document's own
+// canonical is the only route, and on an archive host it is believed.
+test("a short code falls back to the page's own canonical", () => {
+	assertEqual(H.archivedOriginalURL("https://archive.is/901m5", FORTUNE), FORTUNE);
+});
+
+test("a short code with no canonical recovers nothing", () => {
+	assertEqual(H.archivedOriginalURL("https://archive.is/901m5", ""), null);
+});
+
+test("the path is preferred over a canonical that disagrees", () => {
+	assertEqual(
+		H.archivedOriginalURL(
+			"https://web.archive.org/web/2026/https://example.com/real",
+			"https://example.com/something-else",
+		),
+		"https://example.com/real",
+		"the structural route wins:",
+	);
+});
+
+// ------------------------------------------------------------- the guards
+
+// The whole point of the rule this excepts: a page may not claim to be another.
+test("an ordinary site cannot claim to be an article elsewhere", () => {
+	assertEqual(H.archivedOriginalURL("https://evil.example/post", FORTUNE), null);
+	assertEqual(H.archivedOriginalURL("https://fortune.com/a", "https://nytimes.com/b"), null);
+});
+
+test("an archive inside an archive does not recurse", () => {
+	assertEqual(
+		H.archivedOriginalURL(
+			"https://archive.is/2026/https://web.archive.org/web/2026/https://example.com/a",
+			"",
+		),
+		null,
+		"an archived archive names nothing:",
+	);
+	assertEqual(H.archivedOriginalURL("https://archive.is/901m5", "https://archive.ph/abc"), null);
+});
+
+// The exclusion list covers the page you are on. An archived bank would slip
+// past it, so what is recovered takes the same check.
+test("an excluded original is refused", () => {
+	assertEqual(H.archivedOriginalURL("https://archive.is/2026/https://www.paypal.com/x", ""), null);
+	assertEqual(H.archivedOriginalURL("https://archive.is/2026/http://localhost/x", ""), null);
+});
+
+test("only http and https are recovered", () => {
+	assertEqual(H.archivedOriginalURL("https://archive.is/2026/ftp://example.com/a", ""), null);
+	assertEqual(H.archivedOriginalURL("https://archive.is/2026/javascript:alert(1)", ""), null);
+});
+
+test("junk in, null out", () => {
+	assertEqual(H.archivedOriginalURL("not a url", ""), null);
+	assertEqual(H.archivedOriginalURL("", ""), null);
+	assertEqual(H.archivedOriginalURL("https://archive.is/", ""), null);
+});
+
+test("the archive's own front page is not an article", () => {
+	assertEqual(H.archivedOriginalURL("https://web.archive.org/", ""), null);
+	assertEqual(H.archivedOriginalURL("https://web.archive.org/web/", ""), null);
+});
+
+// ------------------------------------------------- the rule it makes an
+// ------------------------------------------------- exception to still holds
+
+test("canonicalPageURL still refuses a cross-host hint", () => {
+	assertEqual(
+		H.canonicalPageURL("https://fortune.com/a", "https://nytimes.com/a"),
+		"https://fortune.com/a",
+		"unchanged by any of this:",
+	);
+});
+
+// --------------------------------------------------------------- merging
+
+test("a thread found by both addresses is listed once", () => {
+	const found = [
+		{ key: "hn:1", source: "hn" },
+		{ key: "hn:1", source: "hn" },
+		{ key: "reddit:2", source: "reddit" },
+	];
+
+	assertEqual(H.dedupeDiscussions(found).length, 2, "the repeat is dropped:");
+	assertEqual(H.dedupeDiscussions(found)[0].key, "hn:1", "and the first is kept:");
+});
+
+test("dedupe keeps distinct threads, including two on one source", () => {
+	const found = [
+		{ key: "hn:1", source: "hn" },
+		{ key: "hn:2", source: "hn" },
+	];
+
+	assertEqual(H.dedupeDiscussions(found).length, 2, "the article and the archive link both stay:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

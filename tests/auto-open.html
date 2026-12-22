@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere auto-open decision tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"HN_ORIGIN",
+	"arrivalSource",
+	"arrivedFromEnabledSource",
+	"shouldAutoOpenSidebar",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// The two settings under test, with everything else left out: the function reads
+// nothing else, and a full settings object would hide that.
+const OFF = { autoOpenSidebar: false, autoOpenSidebarOnlyFromHN: false };
+const ALWAYS = { autoOpenSidebar: true, autoOpenSidebarOnlyFromHN: false };
+const FROM_SOURCE = { autoOpenSidebar: true, autoOpenSidebarOnlyFromHN: true };
+
+// --- referrer recognition ---
+
+// The sub-option used to say Hacker News and mean it. Every source the reader
+// has turned on is an arrival now, so what the referrer names matters, not
+// whether it is one particular site.
+//
+// The registry is built by registerSource calls that live outside the exported
+// regions, so the sources are handed in rather than read from it.
+const SOURCES = [
+	{ id: "hn", origins: ["news.ycombinator.com"] },
+	{ id: "lobsters", origins: ["lobste.rs"] },
+	{ id: "bsky", origins: ["bsky.app"] },
+	{ id: "reddit", origins: ["reddit.com", "www.reddit.com", "old.reddit.com"] },
+];
+const from = (referrer) => H.arrivalSource(referrer, SOURCES);
+
+test("referrer: HN's origin-only referrer names HN", () => {
+	assertEqual(from("https://news.ycombinator.com/"), "hn");
+});
+
+test("referrer: a full HN item URL names HN", () => {
+	assertEqual(from("https://news.ycombinator.com/item?id=49114439"), "hn");
+});
+
+test("referrer: another source names itself", () => {
+	assertEqual(from("https://lobste.rs/s/abc"), "lobsters");
+	assertEqual(from("https://bsky.app/profile/a"), "bsky");
+	assertEqual(from("https://old.reddit.com/r/x"), "reddit");
+});
+
+test("referrer: empty means the address was typed", () => {
+	assertEqual(from(""), null);
+});
+
+test("referrer: a lookalike host is nobody", () => {
+	assertEqual(from("https://news.ycombinator.com.evil.test/"), null);
+});
+
+test("referrer: a site that is not a source is nobody", () => {
+	assertEqual(from("https://example.com/"), null);
+});
+
+test("referrer: garbage does not throw", () => {
+	assertEqual(from("not a url"), null);
+});
+
+// --- an arrival counts only from a source that is switched on ---
+
+test("arrival: a source the reader turned on counts", () => {
+	assertEqual(H.arrivedFromEnabledSource("lobsters", ["hn", "lobsters"]), true);
+});
+
+test("arrival: a source the reader turned off does not", () => {
+	assertEqual(H.arrivedFromEnabledSource("lobsters", ["hn"]), false);
+});
+
+test("arrival: arriving from nowhere does not", () => {
+	assertEqual(H.arrivedFromEnabledSource(null, ["hn", "lobsters"]), false);
+	assertEqual(H.arrivedFromEnabledSource("", ["hn"]), false);
+});
+
+test("arrival: no sources at all means no arrivals", () => {
+	assertEqual(H.arrivedFromEnabledSource("hn", []), false);
+});
+
+// --- the setting is the whole answer while it is on ---
+
+test("setting on without the sub-option: always opens", () => {
+	assertEqual(H.shouldAutoOpenSidebar(ALWAYS, null, true), true);
+	assertEqual(H.shouldAutoOpenSidebar(ALWAYS, null, false), true);
+});
+
+test("sub-option on: opens only when arriving from HN", () => {
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, null, true), true);
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, null, false), false);
+});
+
+test("sub-option on with no arrival argument: stays shut", () => {
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, null), false);
+});
+
+test("no arguments beyond settings: the always case still opens", () => {
+	assertEqual(H.shouldAutoOpenSidebar(ALWAYS), true);
+});
+
+// A minimize on one visit is not a standing objection to a setting the reader has
+// since expressed. These are the cases that used to read the other way, and are
+// the reason the setting looked like it had stopped working: one dismissal on a
+// site silently suppressed it there for good.
+
+test('a past minimize does not defeat the unconditional setting', () => {
+	assertEqual(H.shouldAutoOpenSidebar(ALWAYS, "collapsed", false), true);
+});
+
+test('a past minimize does not defeat an arrival from HN', () => {
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, "collapsed", true), true);
+});
+
+test('a past minimize still cannot conjure an open without an arrival', () => {
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, "collapsed", false), false);
+});
+
+test('a past manual open does not widen the HN-only sentence', () => {
+	// "only when arriving from Hacker News" is the whole sentence, so a stale
+	// "open" from some earlier hand-open must not reintroduce direct visits.
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, "open", false), false);
+	assertEqual(H.shouldAutoOpenSidebar(FROM_SOURCE, "open", true), true);
+});
+
+// --- with the setting off, per-site memory is all there is ---
+
+test("setting off: a hand-opened site still opens", () => {
+	assertEqual(H.shouldAutoOpenSidebar(OFF, "open", false), true);
+});
+
+test("setting off: never opens otherwise, whatever the arrival", () => {
+	assertEqual(H.shouldAutoOpenSidebar(OFF, null, true), false);
+	assertEqual(H.shouldAutoOpenSidebar(OFF, null, false), false);
+	assertEqual(H.shouldAutoOpenSidebar(OFF, "collapsed", true), false);
+});
+
+document.getElementById("out").innerHTML = lines.join("\n");
+const summary = document.getElementById("summary");
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.className = failed ? "fail" : "pass";
+</script>
+</body>
+</html>

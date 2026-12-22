@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel canonical-address tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 68ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+<code>canonicalPageURL</code>, from issue #82 — ft.com hands a reader
+<code>?syn-25a6b1a6=1</code> and Hacker News holds the bare URL, so the
+<code>normalizeURL(hit) === target</code> gate every <code>discover()</code> ends
+with threw away a live thread.
+
+The rule under test is narrow on purpose: a page's own canonical may
+<strong>drop query parameters and nothing else</strong>. These pin both halves —
+that it strips what it should, and that it refuses every hint that reaches past
+its remit. The refusals matter more than the strips: a miss shows no discussion,
+an over-trusted hint shows someone else's.
+
+URL pairs are real, captured from the live sites named beside them.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"canonicalPageURL",
+	"discoursePageURL",
+	"normalizeURL",
+	"isTrackingParam",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// A hint that is allowed to act leaves the address without the parameters it left
+// out; one that is not leaves the address exactly as the reader has it.
+function accepts(href, hint, expected, message) {
+	assertEqual(H.canonicalPageURL(href, hint), expected, message);
+}
+
+function refuses(href, hint, message) {
+	assertEqual(H.canonicalPageURL(href, hint), href, message);
+}
+
+// --------------------------------------------------------------- the bug itself
+
+const FT_READER = "https://www.ft.com/content/4e3957f8-ea7c-4c46-a3de-cdce8e526878?syn-25a6b1a6=1";
+const FT_SUBMITTED = "https://www.ft.com/content/4e3957f8-ea7c-4c46-a3de-cdce8e526878";
+
+test("#82: ft.com's anonymous og:url drops the syndication parameter", () => {
+	// The paywalled render, which is the one every probe behind the original
+	// measurement saw. Here the page is honest about its own address.
+	accepts(FT_READER, FT_SUBMITTED, FT_SUBMITTED);
+});
+
+test("#82: the reader's address and Hacker News' meet, by either route", () => {
+	// hn.algolia.com objectID 49243880 carries FT_SUBMITTED as its url. Two
+	// mechanisms close this gap and either would on its own -- which is the point,
+	// because on ft.com only one of them does.
+	assertEqual(
+		H.normalizeURL(FT_READER),
+		H.normalizeURL(FT_SUBMITTED),
+		"the syn- family closes it inside normalizeURL:",
+	);
+	assertEqual(
+		H.normalizeURL(H.canonicalPageURL(FT_READER, FT_SUBMITTED)),
+		H.normalizeURL(FT_SUBMITTED),
+		"and an honest canonical closes it a layer earlier:",
+	);
+});
+
+test("the canonical earns its keep on a parameter no list could know", () => {
+	// The other half of the trade. A per-site parameter nobody would think to add
+	// to a list, on a page that publishes an honest canonical: the list cannot
+	// help here and the page can, which is why both mechanisms are kept.
+	const reader = "https://example.com/a?sessionref=9f3c1";
+
+	assertEqual(H.isTrackingParam("sessionref"), false, "no list knows this one:");
+	assertEqual(H.normalizeURL(reader), "example.com/a?sessionref=9f3c1");
+	assertEqual(
+		H.normalizeURL(H.canonicalPageURL(reader, "https://example.com/a")),
+		"example.com/a",
+		"but the page's own statement does:",
+	);
+});
+
+// ------------------------------------------------------------------ what it may do
+
+test("drops one parameter and keeps another the hint kept", () => {
+	accepts(
+		"https://example.com/a?keep=1&drop=2",
+		"https://example.com/a?keep=1",
+		"https://example.com/a?keep=1",
+	);
+});
+
+test("a hint with no query strips the whole query", () => {
+	accepts(
+		"https://www.theguardian.com/x?CMP=Share_iOSApp_Other",
+		"https://www.theguardian.com/x",
+		"https://www.theguardian.com/x",
+	);
+});
+
+test("a relative hint resolves against the page", () => {
+	accepts(
+		"https://example.com/deep/page?utm_source=x",
+		"/deep/page",
+		"https://example.com/deep/page",
+	);
+});
+
+test("a trailing slash is not a difference either way", () => {
+	accepts(
+		"https://example.com/a/?t=1",
+		"https://example.com/a",
+		"https://example.com/a/",
+	);
+});
+
+test("the reader's own scheme and trailing slash survive the strip", () => {
+	// Rebuilt from the hint this would come back https and without the slash. The
+	// Bluesky spike measured what the slash is worth: the address bar's own form
+	// found the maximum on 22 of 22 URLs, the variants on one.
+	accepts(
+		"http://example.com/a/?t=1",
+		"https://example.com/a",
+		"http://example.com/a/",
+	);
+});
+
+test("nothing to strip is a no-op, not a rewrite", () => {
+	accepts("https://example.com/a", "https://example.com/a", "https://example.com/a");
+});
+
+test("the fragment is the reader's and is left alone", () => {
+	accepts(
+		"https://example.com/a?t=1#section",
+		"https://example.com/a",
+		"https://example.com/a#section",
+	);
+});
+
+// -------------------------------------------------------------- what it may not do
+
+test("refuses a hint naming a different path (arxiv.org's og:url)", () => {
+	// Live: /abs/2401.00001?context=cs is served an og:url of /abs/2401.00001v1.
+	// Its <link rel=canonical> is right, which is why that one is preferred, but
+	// the constraint is what makes reading og:url safe at all.
+	refuses(
+		"https://arxiv.org/abs/2401.00001?context=cs",
+		"https://arxiv.org/abs/2401.00001v1",
+	);
+});
+
+test("refuses a hint naming a different host", () => {
+	refuses("https://example.com/a?t=1", "https://syndication-partner.com/a");
+});
+
+test("refuses a hint pointing at the site root", () => {
+	// The classic misconfiguration: every article canonicalised to the homepage.
+	// Trusting it would show one page's discussion on every page of the site.
+	refuses("https://example.com/articles/one?t=1", "https://example.com/");
+});
+
+test("refuses a hint that adds a parameter the reader does not carry", () => {
+	refuses("https://example.com/a", "https://example.com/a?page=2");
+});
+
+test("refuses a hint that changes a parameter's value", () => {
+	refuses("https://example.com/a?page=1", "https://example.com/a?page=2");
+});
+
+test("refuses a hint that is not a URL", () => {
+	refuses("https://example.com/a?t=1", "not a url at all");
+});
+
+test("no hint is the address unchanged", () => {
+	refuses("https://example.com/a?t=1", "");
+	refuses("https://example.com/a?t=1", null);
+	refuses("https://example.com/a?t=1", undefined);
+});
+
+// ------------------------------------------- when the page lies about itself
+
+// ft.com serves two renders. Anonymous, og:url names the bare address, which is
+// what every probe behind the original measurement saw. Signed in, the article
+// page names the reader's own address back with the syndication parameter still
+// on it -- so the page states that the tracking tag is part of its identity, and
+// #82 survived its own fix on the site it was filed about.
+//
+// canonicalPageURL is not what catches this, and must not be: told the parameter
+// belongs to the page, stripping it anyway would be the rule overruling the
+// publisher, which is the one thing its constraint exists to prevent.
+
+test("an echoing hint changes nothing — the rule keeps its promise", () => {
+	// Both hints on the subscriber render carry the reader's parameter.
+	refuses(FT_READER, FT_READER);
+});
+
+test("#82: the gate still passes, because normalizeURL strips it on both sides", () => {
+	const address = H.canonicalPageURL(FT_READER, FT_READER);
+
+	assertEqual(address, FT_READER, "pageAddress is unchanged by an echoing hint:");
+	assertEqual(
+		H.normalizeURL(address) === H.normalizeURL(FT_SUBMITTED),
+		true,
+		"and the two sides still meet:",
+	);
+});
+
+test("syn- is a family, not a name: the suffix is per link", () => {
+	assertEqual(H.isTrackingParam("syn-25a6b1a6"), true);
+	assertEqual(H.isTrackingParam("syn-0000ffff"), true);
+	assertEqual(H.normalizeURL("https://www.ft.com/content/x?syn-deadbeef=1"),
+		"www.ft.com/content/x");
+});
+
+test("the whole utm_ family, not the five that were spelled out", () => {
+	for (const name of ["utm_source", "utm_id", "utm_source_platform", "utm_creative_format"]) {
+		assertEqual(H.isTrackingParam(name), true, name + ":");
+	}
+});
+
+test("parameters that carry identity are left alone", () => {
+	// The failure this list must never cause: stripping one of these shows the
+	// discussion of a different page, which is worse than the miss it prevents.
+	for (const name of ["id", "v", "p", "ref", "source", "q", "page", "story"]) {
+		assertEqual(H.isTrackingParam(name), false, name + ":");
+	}
+});
+
+test("case is not identity either", () => {
+	assertEqual(H.isTrackingParam("UTM_SOURCE"), true);
+	assertEqual(H.isTrackingParam("SYN-ABC123"), true);
+});
+
+// ------------------------------------------------- where the query is the identity
+
+test("news.ycombinator.com's own canonical keeps ?id= and strips nothing", () => {
+	// Live: /item?id=49243880 is served a canonical naming itself. A rule that
+	// dropped query parameters on its own initiative would break every HN item,
+	// every YouTube watch page and every arXiv listing.
+	accepts(
+		"https://news.ycombinator.com/item?id=49243880",
+		"https://news.ycombinator.com/item?id=49243880",
+		"https://news.ycombinator.com/item?id=49243880",
+	);
+});
+
+test("a video id survives a hint that keeps it and drops the timestamp", () => {
+	accepts(
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	);
+});
+
+test("Discourse post links resolve to their canonical topic", () => {
+  assertEqual(H.discoursePageURL("https://forum.example/t/title/123/17", "https://forum.example/t/title/123"), "https://forum.example/t/title/123");
+  assertEqual(H.discoursePageURL("https://forum.example/t/123/17?view=full", "https://forum.example/t/123"), "https://forum.example/t/123");
+});
+
+test("Discourse canonical does not merge different topics or hosts", () => {
+  for (const hint of ["https://forum.example/t/title/124", "https://elsewhere.example/t/title/123", "https://forum.example/t/title/123/18", "https://forum.example/"]) {
+    const href = "https://forum.example/t/title/123/17";
+    assertEqual(H.discoursePageURL(href, hint), href, hint);
+  }
+});
+
+test("a nonnumeric topic suffix remains a distinct path", () => {
+  const href = "https://forum.example/t/title/123/edit";
+  assertEqual(H.discoursePageURL(href, "https://forum.example/t/title/123"), href);
+});
+
+test("NYT gift and share parameters identify the same article", () => {
+  const base = "https://www.nytimes.com/2026/11/11/us/politics/trump-democrats-congress-oversight-committee.html";
+  assertEqual(H.normalizeURL(base + "?unlocked_article_code=gift&smid=nytcore-android-share"), H.normalizeURL(base));
+  assertEqual(H.normalizeURL(base + "?SMID=sharing&page=2"), H.normalizeURL(base + "?page=2"));
+});
+test("NYT parameter exceptions do not change other hosts", () => {
+  assertEqual(H.normalizeURL("https://example.com/article?smid=7&unlocked_article_code=8"), "example.com/article?smid=7&unlocked_article_code=8");
+  assertEqual(H.normalizeURL("https://nytimes.com.evil.example/article?smid=7"), "nytimes.com.evil.example/article?smid=7");
+});
+
+// ------------------------------------------------------------------------ report
+
+document.getElementById("out").innerHTML = lines.join("\n");
+document.getElementById("summary").textContent =
+	failed === 0 ? `all ${passed} passed` : `${failed} failed, ${passed} passed`;
+document.getElementById("summary").className = failed === 0 ? "pass" : "fail";
+</script>
+</body>
+</html>

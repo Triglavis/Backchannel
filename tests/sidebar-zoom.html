@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel sidebar zoom tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"pageZoom",
+	"rememberZoom",
+	"zoomBaseline",
+	"sidebarZoomFactor",
+	"ZOOM_HOSTS_MAX",
+	"ZOOM_HOSTS_MIN",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// --- pageZoom: the smaller of the two outer/inner ratios ---
+//
+// Chrome, headed, 1200×800 window, tab zoom set by an extension; and Safari
+// 26.6.2 at its 85% default. Measured 2026-09-05, see
+// docs/spikes/2026-09-05-safari-media-document-and-zoom-spike.md §3.
+
+test("the width ratio is the zoom when the viewport spans the window", () => {
+	assertEqual(H.pageZoom({ outerWidth: 1200, innerWidth: 2400, outerHeight: 800, innerHeight: 1426 }, false), 0.5);
+	assertEqual(H.pageZoom({ outerWidth: 1200, innerWidth: 600, outerHeight: 800, innerHeight: 356 }, false), 2);
+	assertEqual(H.pageZoom({ outerWidth: 1200, innerWidth: 960, outerHeight: 800, innerHeight: 570 }, false), 1.25);
+});
+
+test("Safari's 85% rounds to 0.85", () => {
+	assertEqual(H.pageZoom({ outerWidth: 800, innerWidth: 941, outerHeight: 680, innerHeight: 705 }, false), 0.85);
+});
+
+// A 400px inspector docked to the right of a 1200px window at zoom 1: the width
+// ratio says 1.5, the height ratio says 1.106. The smaller one is the estimate.
+test("a dock beside the viewport cannot push the estimate above the height ratio", () => {
+	assertEqual(H.pageZoom({ outerWidth: 1200, innerWidth: 800, outerHeight: 800, innerHeight: 723 }, false), 1.11);
+});
+
+test("missing metrics read as unzoomed", () => {
+	assertEqual(H.pageZoom({ outerWidth: 0, innerWidth: 600, outerHeight: 800, innerHeight: 356 }, false), 1);
+	assertEqual(H.pageZoom({ innerWidth: 600, innerHeight: 356 }, false), 1);
+	assertEqual(H.pageZoom({ outerWidth: 402, innerWidth: 350, outerHeight: 874, innerHeight: 621 }, true), 1, "no clientWidth on a phone:");
+	assertEqual(H.pageZoom(null, true), 1);
+});
+
+// iPhone 17 simulator, iOS 26.2 Safari, measured 2026-09-05: outerWidth is the
+// layout viewport at 100% and never moves; the aA page zoom shrinks both
+// innerWidth and the layout viewport, a pinch shrinks innerWidth alone.
+test("on a phone the page zoom is outerWidth over the layout viewport", () => {
+	assertEqual(H.pageZoom({ outerWidth: 402, innerWidth: 350, outerHeight: 874, innerHeight: 621, clientWidth: 350 }, true), 1.15);
+	assertEqual(H.pageZoom({ outerWidth: 402, innerWidth: 322, outerHeight: 874, innerHeight: 571, clientWidth: 322 }, true), 1.25);
+	assertEqual(H.pageZoom({ outerWidth: 402, innerWidth: 402, outerHeight: 874, innerHeight: 714, clientWidth: 402 }, true), 1);
+});
+
+test("on a phone a pinch is not a zoom", () => {
+	assertEqual(H.pageZoom({ outerWidth: 402, innerWidth: 206, outerHeight: 874, innerHeight: 366, clientWidth: 402 }, true), 1);
+});
+
+test("on a desktop the layout viewport is not consulted", () => {
+	assertEqual(H.pageZoom({ outerWidth: 1200, innerWidth: 600, outerHeight: 800, innerHeight: 356, clientWidth: 592 }, false), 2);
+});
+
+// --- rememberZoom: the last ZOOM_HOSTS_MAX hosts, newest last ---
+
+test("rememberZoom moves a host to the newest slot and caps the list", () => {
+	let byHost = {};
+	for (let i = 0; i < H.ZOOM_HOSTS_MAX + 3; i += 1) {
+		byHost = H.rememberZoom(byHost, "host" + i + ".example.com", 1);
+	}
+	assertEqual(Object.keys(byHost).length, H.ZOOM_HOSTS_MAX);
+	assertEqual("host0.example.com" in byHost, false, "the oldest host was not dropped:");
+	assertEqual("host2.example.com" in byHost, false);
+	assertEqual("host3.example.com" in byHost, true);
+
+	byHost = H.rememberZoom(byHost, "host3.example.com", 1.5);
+	assertEqual(Object.keys(byHost).at(-1), "host3.example.com", "a revisited host is not newest:");
+	assertEqual(byHost["host3.example.com"], 1.5);
+	assertEqual(Object.keys(byHost).length, H.ZOOM_HOSTS_MAX);
+});
+
+test("rememberZoom drops non-numeric junk and does not mutate its input", () => {
+	const input = { "a.example.com": "x", "b.example.com": 1 };
+	const out = H.rememberZoom(input, "c.example.com", 0.85);
+	assertEqual(Object.keys(out).join(","), "b.example.com,c.example.com");
+	assertEqual(Object.keys(input).length, 2);
+});
+
+// --- zoomBaseline: the zoom most hosts share ---
+
+test("the baseline is the fallback until enough hosts are known", () => {
+	const four = { a: 1, b: 1, c: 1, d: 1 };
+	assertEqual(H.zoomBaseline(four, 0.5), 0.5);
+	const five = { ...four, e: 1 };
+	assertEqual(H.zoomBaseline(five, 0.5), 1);
+});
+
+test("the baseline is the most common zoom, ties toward 1", () => {
+	assertEqual(H.zoomBaseline({ a: 0.85, b: 0.85, c: 0.85, d: 1, e: 2 }, 1), 0.85);
+	assertEqual(H.zoomBaseline({ a: 0.85, b: 0.85, c: 1, d: 1, e: 2, f: 2 }, 0.5), 1);
+	assertEqual(H.zoomBaseline({ a: 0.5, b: 0.5, c: 1.5, d: 1.5, e: 0.5, f: 1.5 }, 1), 0.5, "equal distance from 1 keeps the value seen first:");
+});
+
+// --- sidebarZoomFactor: what the panel multiplies itself by ---
+
+test("the factor undoes the page's zoom relative to the baseline", () => {
+	assertEqual(H.sidebarZoomFactor(1, 2), 0.5);
+	assertEqual(H.sidebarZoomFactor(1, 0.5), 2);
+	assertEqual(H.sidebarZoomFactor(0.85, 1), 0.85);
+	assertEqual(H.sidebarZoomFactor(0.85, 0.85), 1);
+	assertEqual(H.sidebarZoomFactor(1, 1.25), 0.8);
+});
+
+test("small differences sit inside the dead zone", () => {
+	assertEqual(H.sidebarZoomFactor(1, 1.1), 1);
+	assertEqual(H.sidebarZoomFactor(1, 0.9), 1);
+	assertEqual(H.sidebarZoomFactor(1, 1.11), 1);
+	assertEqual(H.sidebarZoomFactor(1, 1.15), 0.87);
+	assertEqual(H.sidebarZoomFactor(1, 0), 1);
+	assertEqual(H.sidebarZoomFactor(0, 1), 1);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

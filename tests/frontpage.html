@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere front page parsing tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"parseFrontPage",
+	"parseFrontPageRow",
+	"HN_ORIGIN",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// Verbatim from https://news.ycombinator.com/news, 2026-08-02, logged out.
+// Row 2 is a job post: no votelinks cell, no score, no author, no comments link.
+// Row 3 is a self post: a relative item?id= href where the others have a URL.
+// Row 4 has never been commented on, so its link reads "discuss" and carries no
+// number at all.
+const FIXTURE = `<table>
+<tr class="athing submission" id="49143479"><td align="right" valign="top" class="title"><span class="rank">1.</span></td><td valign="top" class="votelinks"><center><a id='up_49143479' href='vote?id=49143479&amp;how=up&amp;goto=news'><div class='votearrow' title='upvote'></div></a></center></td><td class="title"><span class="titleline"><a href="https://meshdiff.com/">Meshdiff – visually compare two STL versions in the browser, client-side</a><span class="sitebit comhead"> (<a href="from?site=meshdiff.com"><span class="sitestr">meshdiff.com</span></a>)</span></span></td></tr>
+<tr><td colspan="2"></td><td class="subtext"><span class="subline"><span class="score" id="score_49143479">28 points</span> by <a href="user?id=projscope" class="hnuser">projscope</a> <span class="age" title="2026-08-02T11:34:41 1785670481"><a href="item?id=49143479">58 minutes ago</a></span> <span id="unv_49143479"></span> | <a href="hide?id=49143479&amp;goto=news">hide</a> | <a href="item?id=49143479">2&nbsp;comments</a></span></td></tr>
+
+<tr class="athing submission" id="49143683"><td align="right" valign="top" class="title"><span class="rank">7.</span></td><td><img src="s.gif" height="1" width="14"></td><td class="title"><span class="titleline"><a href="https://www.ycombinator.com/companies/great-question/jobs/YutDxyf">Great Question (YC W21) Is Hiring Senior Demand Gen Manager</a><span class="sitebit comhead"> (<a href="from?site=ycombinator.com"><span class="sitestr">ycombinator.com</span></a>)</span></span></td></tr>
+<tr><td colspan="2"></td><td class="subtext"><span class="age" title="2026-08-02T09:00:00 1785661200"><a href="item?id=49143683">3 hours ago</a></span></td></tr>
+
+<tr class="athing submission" id="49140000"><td align="right" valign="top" class="title"><span class="rank">8.</span></td><td valign="top" class="votelinks"><center><a id='up_49140000' href='vote?id=49140000&amp;how=up&amp;goto=news'><div class='votearrow' title='upvote'></div></a></center></td><td class="title"><span class="titleline"><a href="item?id=49140000">Ask HN: How do you keep a changelog honest?</a></span></td></tr>
+<tr><td colspan="2"></td><td class="subtext"><span class="subline"><span class="score" id="score_49140000">1 point</span> by <a href="user?id=asker" class="hnuser">asker</a> <span class="age" title="2026-08-02T08:00:00 1785657600"><a href="item?id=49140000">4 hours ago</a></span> | <a href="hide?id=49140000&amp;goto=news">hide</a> | <a href="item?id=49140000">1&nbsp;comment</a></span></td></tr>
+
+<tr class="athing submission" id="49139000"><td align="right" valign="top" class="title"><span class="rank">9.</span></td><td valign="top" class="votelinks"><center><a id='up_49139000' href='vote?id=49139000&amp;how=up&amp;goto=news'><div class='votearrow' title='upvote'></div></a></center></td><td class="title"><span class="titleline"><a href="https://example.com/quiet">Nobody has said anything about this yet</a><span class="sitebit comhead"> (<a href="from?site=example.com"><span class="sitestr">example.com</span></a>)</span></span></td></tr>
+<tr><td colspan="2"></td><td class="subtext"><span class="subline"><span class="score" id="score_49139000">3 points</span> by <a href="user?id=quiet" class="hnuser">quiet</a> <span class="age" title="2026-08-02T07:00:00 1785654000"><a href="item?id=49139000">5 hours ago</a></span> | <a href="hide?id=49139000&amp;goto=news">hide</a> | <a href="item?id=49139000">discuss</a></span></td></tr>
+</table>`;
+
+const doc = () => new DOMParser().parseFromString(FIXTURE, "text/html");
+const rows = () => H.parseFrontPage(doc());
+
+test("parse: reads every story row and nothing else", () => {
+	assertEqual(rows().length, 4);
+});
+
+test("parse: a normal story comes out whole", () => {
+	const s = rows()[0];
+	assertEqual(s.id, 49143479);
+	assertEqual(s.title, "Meshdiff – visually compare two STL versions in the browser, client-side");
+	assertEqual(s.url, "https://meshdiff.com/");
+	assertEqual(s.by, "projscope");
+	assertEqual(s.score, 28);
+	assertEqual(s.descendants, 2);
+	assertEqual(s.site, "meshdiff.com");
+});
+
+// The second field of the title attribute, not the first. Parsing the ISO date
+// would work too and would be one more thing to get wrong across time zones.
+test("parse: the age attribute's unix field becomes the timestamp", () => {
+	assertEqual(rows()[0].time, 1785670481);
+});
+
+// Hacker News dropped the unix field: on 2026-10-02 every age on /news read
+// title="2026-10-02T19:06:56" and nothing more. The ISO time is UTC.
+const BARE = () => new DOMParser().parseFromString(FIXTURE.replace(/(title="[0-9T:-]+) \d+"/g, '$1"'), "text/html");
+
+test("parse: an age with no unix field is read from its ISO time, as UTC", () => {
+	assertEqual(H.parseFrontPage(BARE())[0].time, 1785670481);
+});
+
+test("parse: every row has a time when the unix field is gone", () => {
+	assertEqual(H.parseFrontPage(BARE()).filter((row) => !row.time).length, 0);
+});
+
+test("parse: an age that is no time at all yields zero", () => {
+	const odd = new DOMParser().parseFromString(FIXTURE.replace(/title="[0-9T:-]+ \d+"/g, 'title="soon"'), "text/html");
+
+	assertEqual(H.parseFrontPage(odd)[0].time, 0);
+});
+
+// The row that has no vote cell. Reading fields by position rather than by
+// selector puts every one of them a column to the left here.
+test("parse: a job post yields zeroes rather than nonsense", () => {
+	const job = rows()[1];
+	assertEqual(job.id, 49143683);
+	assertEqual(job.by, "");
+	assertEqual(job.score, 0);
+	assertEqual(job.title, "Great Question (YC W21) Is Hiring Senior Demand Gen Manager");
+});
+
+// The trap: a job post's only anchor with an item?id= href is its age. Taking
+// the last such anchor as the comment count reads "3 hours ago" as 3 comments.
+test("parse: a job post has no comment count, not a count taken from its age", () => {
+	assertEqual(rows()[1].descendants, 0);
+});
+
+test("parse: a self post resolves its relative href against HN", () => {
+	assertEqual(rows()[2].url, H.HN_ORIGIN + "/item?id=49140000");
+});
+
+test("parse: a singular comment count parses", () => {
+	assertEqual(rows()[2].descendants, 1);
+});
+
+// "discuss" is HN's way of writing zero. It carries no digits at all.
+test("parse: discuss means no comments", () => {
+	assertEqual(rows()[3].descendants, 0);
+});
+
+// &nbsp; sits between the number and the word, and arrives as  .
+test("parse: the non-breaking space in the count does not defeat the number", () => {
+	assertEqual(rows()[0].descendants, 2);
+});
+
+// A scheme other than http(s) survives the URL constructor untouched, and
+// escapeHTML has nothing to escape in it. Rendered into an href and assigned to
+// location.href it would simply run. HN would not accept the submission, but the
+// parser is reading someone else's markup into every page the reader visits.
+const withHref = (href) =>
+	new DOMParser().parseFromString(
+		`<table><tr class="athing" id="42"><td class="title"><span class="titleline"><a href="${href}">t</a></span></td></tr></table>`,
+		"text/html",
+	);
+
+test("parse: a javascript: URL falls back to the discussion", () => {
+	assertEqual(H.parseFrontPage(withHref("javascript:alert(1)"))[0].url, H.HN_ORIGIN + "/item?id=42");
+});
+
+test("parse: a data: URL falls back to the discussion", () => {
+	assertEqual(
+		// The closing tag is escaped because this file is itself a <script> block,
+		// and an unescaped one ends it mid-string.
+		H.parseFrontPage(withHref("data:text/html,<script>alert(1)<\/script>"))[0].url,
+		H.HN_ORIGIN + "/item?id=42",
+	);
+});
+
+// The story is real and still worth showing — only its URL is unusable, and it
+// has a discussion like every other row.
+test("parse: a story with an unusable URL is kept, not dropped", () => {
+	assertEqual(H.parseFrontPage(withHref("javascript:alert(1)")).length, 1);
+});
+
+test("parse: http and https are both left alone", () => {
+	assertEqual(H.parseFrontPage(withHref("http://example.com/x"))[0].url, "http://example.com/x");
+	assertEqual(H.parseFrontPage(withHref("https://example.com/x"))[0].url, "https://example.com/x");
+});
+
+test("parse: a row with no titleline is skipped rather than half-read", () => {
+	const stray = new DOMParser().parseFromString(
+		`<table><tr class="athing" id="1"><td>nothing</td></tr></table>`, "text/html");
+	assertEqual(H.parseFrontPage(stray).length, 0);
+});
+
+test("parse: a row with a non-numeric id is skipped", () => {
+	const stray = new DOMParser().parseFromString(
+		`<table><tr class="athing" id="pagespace"><td class="title"><span class="titleline"><a href="x">y</a></span></td></tr></table>`,
+		"text/html");
+	assertEqual(H.parseFrontPage(stray).length, 0);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

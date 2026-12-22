@@ -98,6 +98,7 @@ test('a Lemmy 503 cooldown stays unavailable when Reader skips a feed on the sam
   try {
     const {page}=app;
     await page.goto('https://backchnnl.app/');
+    page.setDefaultTimeout(4000);
     const sync=page.locator('#app-list-sync');
     await sync.click();
     assert(await waitFor(async()=>await page.locator('#toast').textContent()==='Synced',5000));
@@ -108,6 +109,7 @@ test('a Lemmy 503 cooldown stays unavailable when Reader skips a feed on the sam
     await page.locator('#app-rail [data-app-view="source:lemmy"]').click();
     await sync.click();
     assert(await waitFor(async()=>await page.locator('#toast').textContent()==='Partial sync',5000));
+    assert.equal(await sync.getAttribute('data-issue'),'');
     const warning=page.locator('#app-list-body').getByText(/Lemmy (is unavailable|requests are temporarily limited)/);
     assert.match(await warning.textContent(),/Lemmy is unavailable right now/);
     assert.equal(app.requests.filter(({url})=>isFeed(url)).length,initialFeeds,'Sync honors the retry delay for the same host');

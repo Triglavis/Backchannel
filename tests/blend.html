@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel blended front page tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"blendStories",
+	"mergeStoriesByURL",
+	"isOffSiteLink",
+	"blendPosition",
+	"standing",
+	"normalizeURL",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message || "assertion failed");
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertDeep(actual, expected, message) {
+	const left = JSON.stringify(actual);
+	const right = JSON.stringify(expected);
+	if (left !== right) {
+		throw new Error(`${message || ""} expected ${right}, got ${left}`);
+	}
+}
+
+// Every row is dated NOW so the age term is the ~1 it is on a real front page.
+// Anything that deliberately tests decay says so by passing its own time.
+const NOW = 1785670481;
+
+const row = (source, n, extra = {}) => ({
+	source,
+	key: `example.com/${source}-${n}`,
+	id: `${source}-${n}`,
+	url: `https://example.com/${source}-${n}`,
+	title: `${source} story ${n}`,
+	by: "someone",
+	score: 100,
+	time: NOW,
+	descendants: 10,
+	site: "example.com",
+	permalink: `https://${source}.test/${n}`,
+	...extra,
+});
+
+const list = (source, count, extra = {}) =>
+	Array.from({ length: count }, (_, i) => row(source, i, extra));
+
+const keysOf = (entries) => entries.map((e) => e.story.id);
+
+// --- isOffSiteLink ---
+
+test("admit: an ordinary article is a row", () => {
+	assert(H.isOffSiteLink("https://example.com/post", ["reddit.com", "redd.it"]));
+});
+
+test("admit: the source's own host is not a row", () => {
+	assert(!H.isOffSiteLink("https://www.reddit.com/r/x/comments/1", ["reddit.com"]));
+});
+
+// redd.it covers i./v./preview., which is where nearly half of r/popular lives.
+test("admit: a subdomain of the source's host is not a row", () => {
+	assert(!H.isOffSiteLink("https://i.redd.it/abc.jpg", ["reddit.com", "redd.it"]));
+	assert(!H.isOffSiteLink("https://v.redd.it/abc", ["reddit.com", "redd.it"]));
+});
+
+// The whole reason this is a suffix test on a dot boundary rather than a
+// substring one. Every one of these contains "reddit.com" and is somebody else.
+test("admit: a lookalike host is still a row", () => {
+	assert(H.isOffSiteLink("https://notreddit.com/x", ["reddit.com"]));
+	assert(H.isOffSiteLink("https://reddit.com.evil.test/x", ["reddit.com"]));
+});
+
+// The reader chose links over media, not links over videos: YouTube is a page
+// on someone else's site and stays.
+test("admit: a video on another site is a row", () => {
+	assert(H.isOffSiteLink("https://youtu.be/abc", ["reddit.com", "redd.it"]));
+});
+
+// A federated Lemmy image carries whichever instance relayed it, so the host is
+// unknowable and the path is the only stable signal.
+test("admit: a pictrs path is not a row, whichever instance serves it", () => {
+	assert(!H.isOffSiteLink("https://lemmy.blahaj.zone/pictrs/image/abc", [], ["/pictrs/"]));
+	assert(!H.isOffSiteLink("https://discuss.tchncs.de/pictrs/image/def", [], ["/pictrs/"]));
+});
+
+test("admit: an empty or unparseable url is not a row", () => {
+	assert(!H.isOffSiteLink("", ["reddit.com"]));
+	assert(!H.isOffSiteLink(null, ["reddit.com"]));
+	assert(!H.isOffSiteLink("not a url", ["reddit.com"]));
+});
+
+// escapeHTML does nothing to these and the URL constructor accepts them, so the
+// scheme has to be checked here or a javascript: submission becomes a live href.
+test("admit: a non-http scheme is not a row", () => {
+	assert(!H.isOffSiteLink("javascript:alert(1)", []));
+	assert(!H.isOffSiteLink("data:text/html,<b>x</b>", []));
+});
+
+// --- blendStories ---
+
+test("blend: one source keeps its own order", () => {
+	assertDeep(keysOf(H.blendStories([list("hn", 3)], { now: NOW })), [
+		"hn-0",
+		"hn-1",
+		"hn-2",
+	]);
+});
+
+test("blend: no sources is an empty list, not a throw", () => {
+	assertDeep(H.blendStories([], { now: NOW }), []);
+	assertDeep(H.blendStories([[]], { now: NOW }), []);
+});
+
+// Rank fraction is scale-invariant, which is the property that lets a 25-row
+// front page interleave with a 30-row one instead of being spread thinner.
+test("blend: equal-standing sources interleave rather than concatenate", () => {
+	const merged = keysOf(H.blendStories([list("hn", 4), list("lob", 4)], { now: NOW }));
+
+	assert(merged.indexOf("lob-0") < merged.indexOf("hn-3"), "second source must reach the head");
+	assert(merged.indexOf("hn-3") > 3, "a source's last row must not be in the first four");
+});
+
+// The mechanism the whole design rests on: position alone would put both #1 rows
+// together, and standing is what decides which of them leads.
+test("blend: the better-standing source leads on a tie of position", () => {
+	const strong = list("hn", 3, { score: 500, descendants: 200 });
+	const weak = list("lob", 3, { score: 10, descendants: 2 });
+
+	assertEqual(keysOf(H.blendStories([weak, strong], { now: NOW }))[0], "hn-0");
+});
+
+// Log-scaled, so a 50x score gap is not a 50x ranking gap. This is what makes a
+// Reddit number and an HN number comparable at all.
+test("blend: score dominance is logarithmic, not linear", () => {
+	const huge = list("reddit", 2, { score: 50000, descendants: 1 });
+	const small = list("hn", 2, { score: 500, descendants: 1 });
+	const merged = keysOf(H.blendStories([small, huge], { now: NOW }));
+
+	assertEqual(merged[0], "reddit-0");
+	// Linear weighting would bury both HN rows beneath both Reddit ones.
+	assert(merged.indexOf("hn-0") < merged.indexOf("reddit-1"), "log scaling must keep the smaller source in contention");
+});
+
+// null is a real answer -- a source with no number worth reporting -- and must
+// not be scored as though it had come last.
+test("blend: a null score is omitted, not counted as zero", () => {
+	const nulled = H.blendStories([list("bsky", 1, { score: null })], { now: NOW });
+	const zeroed = H.blendStories([list("bsky", 1, { score: 0 })], { now: NOW });
+
+	assertEqual(nulled[0].position, zeroed[0].position);
+});
+
+// Not a decay test -- a measurement of how little decay there is to trade
+// against. Over the whole age span of a front page the term is worth well under
+// one percent, so it settles rows that are otherwise a photo finish and nothing
+// more. Stated as a bound rather than as an ordering, because an ordering test
+// only says which of two arbitrary rows won.
+test("blend: a day of age is worth under 1% of standing", () => {
+	const fresh = H.blendStories([list("hn", 1, { time: NOW })], { now: NOW });
+	const dayOld = H.blendStories([list("hn", 1, { time: NOW - 86400 })], { now: NOW });
+	const cost = dayOld[0].position / fresh[0].position - 1;
+
+	assert(cost > 0, "an older row must rank no better than a fresh one");
+	assert(cost < 0.01, `a day of decay cost ${(cost * 100).toFixed(3)}%, expected under 1%`);
+});
+
+// The corollary, and the thing that would actually be wrong: a year-old row is
+// what the decay is for, and it must still be discounted hard.
+test("blend: a year of age is worth much more than a day", () => {
+	const fresh = H.blendStories([list("hn", 1, { time: NOW })], { now: NOW });
+	const yearOld = H.blendStories([list("hn", 1, { time: NOW - 31557600 })], { now: NOW });
+
+	assert(
+		yearOld[0].position / fresh[0].position > 1.9,
+		"a year old must cost roughly half its standing",
+	);
+});
+
+// Deliberately absent. On a front page, arrival would mean "show me more of
+// where I came from", which is the opposite of what pressing the wordmark asks.
+test("blend: arrivedFrom does not boost a source", () => {
+	const plain = H.blendStories([list("hn", 2), list("lob", 2)], { now: NOW });
+	const arrived = H.blendStories([list("hn", 2), list("lob", 2)], {
+		now: NOW,
+		arrivedFrom: "lob",
+	});
+
+	assertDeep(keysOf(arrived), keysOf(plain));
+});
+
+// --- mergeStoriesByURL ---
+
+const at = (source, url, extra = {}) => ({
+	story: { ...row(source, 0, extra), url, key: url },
+	also: [],
+	position: extra.position ?? 0.5,
+});
+
+test("merge: two submissions of one page become one row", () => {
+	const merged = H.mergeStoriesByURL([
+		at("hn", "https://example.com/a"),
+		at("lobsters", "https://example.com/a"),
+	]);
+
+	assertEqual(merged.length, 1);
+	assertEqual(merged[0].story.source, "hn");
+	assertEqual(merged[0].also.length, 1);
+	assertEqual(merged[0].also[0].source, "lobsters");
+});
+
+// The reason merging happens after the blend and not before: walking a sorted
+// list makes the first arrival the best-blended one by construction.
+test("merge: the first arrival wins and keeps its position", () => {
+	const merged = H.mergeStoriesByURL([
+		at("lobsters", "https://example.com/a", { position: 0.1 }),
+		at("hn", "https://example.com/a", { position: 0.9 }),
+	]);
+
+	assertEqual(merged[0].story.source, "lobsters");
+	assertEqual(merged[0].position, 0.1);
+});
+
+test("merge: different pages stay separate rows", () => {
+	assertEqual(
+		H.mergeStoriesByURL([
+			at("hn", "https://example.com/a"),
+			at("hn", "https://example.com/b"),
+		]).length,
+		2,
+	);
+});
+
+// normalizeURL is the key, so two sources agree here exactly when they agree in
+// discovery -- including on the trailing slash Reddit keeps and HN does not.
+test("merge: normalization decides, not string equality", () => {
+	assertEqual(
+		H.mergeStoriesByURL([
+			at("hn", "https://example.com/a"),
+			at("reddit", "https://example.com/a/"),
+		]).length,
+		1,
+	);
+});
+
+test("merge: three sources on one page collapse to one row with two others", () => {
+	const merged = H.mergeStoriesByURL([
+		at("hn", "https://example.com/a"),
+		at("lobsters", "https://example.com/a"),
+		at("reddit", "https://example.com/a"),
+	]);
+
+	assertEqual(merged.length, 1);
+	assertEqual(merged[0].also.length, 2);
+});
+
+// "" is not an identity. Collapsing every unparseable row into one would hide
+// rows that have nothing to do with each other.
+test("merge: unparseable urls do not collapse into each other", () => {
+	assertEqual(
+		H.mergeStoriesByURL([at("hn", "not a url"), at("lobsters", "also not a url")]).length,
+		2,
+	);
+});
+
+// The input to this is blendStories' output, and a caller holding that array
+// should not find its rows growing an `also` list behind its back.
+test("merge: the input entries are not mutated", () => {
+	const input = [at("hn", "https://example.com/a"), at("lobsters", "https://example.com/a")];
+	H.mergeStoriesByURL(input);
+
+	assertEqual(input[0].also.length, 0);
+});
+
+test("merge: an empty list is an empty list", () => {
+	assertDeep(H.mergeStoriesByURL([]), []);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

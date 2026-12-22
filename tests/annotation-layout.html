@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere annotation overlay — hit targets and reflow</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+/* Offscreen rather than hidden: a display:none frame has no layout, and every
+   assertion here is about layout. */
+iframe { width: 900px; height: 600px; border: 0; position: absolute; left: -10000px; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Two things the overlay has to get right, measured against real layout in a
+same-origin frame: a highlight must not take the press away from a link
+underneath it, and its rects must follow the text when the page reflows without
+the window resizing.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+
+// The line-based slicer from tests/hypothesis-anchor.html. Brace counting
+// truncates at the first brace inside a string or a regex; this file has
+// several. Tab-indented source means a top-level declaration ends at the first
+// line that is exactly "\t}".
+function sliceClosure(src, seeds) {
+	const lines = src.split("\n");
+	const defs = new Map();
+	const order = new Map();
+
+	lines.forEach((l, i) => {
+		const fn = /^\tfunction (\w+)\(/.exec(l);
+
+		if (fn) {
+			const end = lines.findIndex((other, j) => j > i && other === "\t}");
+
+			if (end > i) {
+				defs.set(fn[1], lines.slice(i, end + 1).join("\n"));
+				order.set(fn[1], i);
+			}
+
+			return;
+		}
+
+		const decl = /^\t(?:const|let) (\w+)\s*=/.exec(l);
+
+		if (!decl) return;
+
+		if (l.trimEnd().endsWith(";")) {
+			defs.set(decl[1], l);
+			order.set(decl[1], i);
+			return;
+		}
+
+		for (let j = i + 1; j < Math.min(i + 80, lines.length); j++) {
+			if (/^\t[\])}]*;\s*$/.test(lines[j])) {
+				defs.set(decl[1], lines.slice(i, j + 1).join("\n"));
+				order.set(decl[1], i);
+				return;
+			}
+		}
+	});
+
+	const want = new Set();
+	const queue = [...seeds];
+
+	while (queue.length) {
+		const name = queue.pop();
+
+		if (want.has(name) || !defs.has(name)) continue;
+
+		want.add(name);
+
+		for (const id of new Set([...defs.get(name).matchAll(/\b(\w+)\b/g)].map((x) => x[1]))) {
+			if (defs.has(id) && !want.has(id)) queue.push(id);
+		}
+	}
+
+	return [...want]
+		.sort((a, b) => order.get(a) - order.get(b))
+		.map((name) => defs.get(name))
+		.join("\n");
+}
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const closure = sliceClosure(src, ["createAnnotationOverlay", "getPageRectsForRange", "buildAnnotationGroups"]);
+
+const ARTICLE = `<!doctype html><html><head><meta charset="utf-8"><style>
+	body { margin: 0; font: 16px/1.5 Georgia, serif; background: #fff; color: #111; }
+	main { max-width: 620px; margin: 40px auto; }
+	p { margin: 0 0 1em; }
+	#spacer { height: 200px; background: #eee; }
+</style></head><body><main>
+	<div id="spacer"></div>
+	<p id="p1">A first paragraph, only here to push the interesting one down the page.</p>
+	<p id="p2">Plain words before the link, then <a id="link" href="https://example.com/target">this
+	particular link</a>, then plain words after it that run on far enough to give the
+	last line of the paragraph some width of its own.</p>
+	<p id="p3">A trailing paragraph, so the article has a bottom.</p>
+</main></body></html>`;
+
+const frame = document.createElement("iframe");
+frame.srcdoc = ARTICLE;
+document.body.appendChild(frame);
+await new Promise((resolve) => { frame.onload = resolve; setTimeout(resolve, 5000); });
+
+const win = frame.contentWindow;
+const doc = frame.contentDocument;
+
+// openFocusedDiscussion reveals the panel and re-runs discovery -- outside what
+// these tests are about, and not sliceable (it is async). Standing in for it
+// with a recorder is what makes "which element got the press" observable.
+let api;
+
+try {
+	api = win.eval(`(() => {
+		window.__activated = [];
+		const openFocusedDiscussion = async (key) => { window.__activated.push(key); };
+		${closure}
+		return { createAnnotationOverlay, getPageRectsForRange, buildAnnotationGroups };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+let firstFailure = "";
+const lines = [];
+
+// The report goes out through innerHTML, so a message naming a tag has to be
+// escaped or the browser eats it -- the first run of this suite reported
+// "expected the link, got  (annotation)" because <button id=> was parsed as
+// markup.
+function escape(text) {
+	return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+function record(name, error) {
+	if (!error) {
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+		return;
+	}
+
+	failed += 1;
+	if (!firstFailure) firstFailure = `${name}: ${error.message}`;
+	lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+}
+
+function test(name, fn) {
+	try {
+		fn();
+		record(name, null);
+	} catch (error) {
+		record(name, error);
+	}
+}
+
+async function testAsync(name, fn) {
+	try {
+		await fn();
+		record(name, null);
+	} catch (error) {
+		record(name, error);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function rangeOver(id) {
+	const range = doc.createRange();
+	range.selectNodeContents(doc.getElementById(id));
+	return range;
+}
+
+function centerOf(element) {
+	const rect = element.getBoundingClientRect();
+	return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+}
+
+// A point on highlighted text that is not the link: the middle of the words
+// before it, which share a line with nothing interactive.
+function pointBeforeLink() {
+	const link = doc.getElementById("link");
+	const box = link.getBoundingClientRect();
+	const paragraph = doc.getElementById("p2").getBoundingClientRect();
+	return { x: Math.round((paragraph.left + box.left) / 2), y: Math.round(box.top + box.height / 2) };
+}
+
+function isAnnotation(element) {
+	return Boolean(element?.closest?.("[data-hnewhere-annotation-overlay]"));
+}
+
+function paintedTops(overlay) {
+	return [...overlay.querySelectorAll("button,div")]
+		.filter((node) => node.style.top)
+		.map((node) => Math.round(parseFloat(node.style.top)));
+}
+
+let controller = null;
+let overlay = null;
+
+function build(range) {
+	controller?.cleanup?.();
+	controller = api.createAnnotationOverlay([{ key: "g1", range, comments: [] }], [], {});
+	overlay = doc.querySelector("[data-hnewhere-annotation-overlay]");
+	win.__activated.length = 0;
+	return overlay;
+}
+
+// ---- a link under a highlight ----
+
+const p2Range = rangeOver("p2");
+build(p2Range);
+
+test("the overlay paints rects for the highlighted paragraph", () => {
+	assert(paintedTops(overlay).length > 0, "no rects painted at all");
+});
+
+test("a point on highlighted text that is not a link belongs to the annotation", () => {
+	const point = pointBeforeLink();
+	const hit = doc.elementFromPoint(point.x, point.y);
+	assert(isAnnotation(hit), `expected the annotation, got <${hit?.tagName?.toLowerCase()} id=${hit?.id}>`);
+});
+
+test("a point on a link inside the highlight belongs to the link", () => {
+	const point = centerOf(doc.getElementById("link"));
+	const hit = doc.elementFromPoint(point.x, point.y);
+	assert(hit?.id === "link", `expected the link, got <${hit?.tagName?.toLowerCase()} id=${hit?.id}>${isAnnotation(hit) ? " (annotation)" : ""}`);
+});
+
+test("pressing the link runs the link, not the annotation", () => {
+	const link = doc.getElementById("link");
+	let reached = null;
+	const record = (event) => { reached = event.target; event.preventDefault(); };
+
+	doc.addEventListener("click", record, true);
+
+	const point = centerOf(link);
+	doc.elementFromPoint(point.x, point.y)?.dispatchEvent(
+		new win.MouseEvent("click", { bubbles: true, cancelable: true }),
+	);
+
+	doc.removeEventListener("click", record, true);
+
+	assert(reached === link, `the click landed on <${reached?.tagName?.toLowerCase()} id=${reached?.id}>`);
+	assert(win.__activated.length === 0, "pressing the link opened the focused discussion");
+});
+
+test("pressing highlighted text that is not a link still opens the discussion", () => {
+	const point = pointBeforeLink();
+	doc.elementFromPoint(point.x, point.y)?.dispatchEvent(
+		new win.MouseEvent("click", { bubbles: true, cancelable: true }),
+	);
+
+	assert(win.__activated.includes("g1"), "the annotation did not activate");
+});
+
+// ---- reflow with no window resize ----
+
+await testAsync("rects follow the text when it reflows without a window resize", async () => {
+	// A new frame gets one resize about 70ms in, at the size it already has.
+	// Measured 2026-10-05: it landed inside this test in 4 of 14 runs. Let it
+	// pass, so the count below is only what the reflow causes.
+	while (win.performance.now() < 500) {
+		await new Promise((r) => setTimeout(r, 50));
+	}
+
+	build(rangeOver("p2"));
+
+	let resizes = 0;
+	const sizes = [`${win.innerWidth}x${win.innerHeight}`];
+	win.addEventListener("resize", () => { resizes += 1; sizes.push(`${win.innerWidth}x${win.innerHeight}@${Math.round(performance.now())}`); });
+
+	const before = paintedTops(overlay);
+	assert(before.length > 0, "no rects painted before the reflow");
+
+	doc.documentElement.style.fontSize = "28px";
+	doc.getElementById("spacer").style.height = "420px";
+
+	const truth = () => api.getPageRectsForRange(rangeOver("p2")).map((r) => Math.round(r.top));
+	const moved = truth();
+	assert(moved[0] !== before[0], `the reflow did not move the text (still ${before[0]})`);
+
+	const deadline = Date.now() + 2000;
+
+	while (Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 50));
+		if (paintedTops(overlay).includes(moved[0])) break;
+	}
+
+	const after = paintedTops(overlay);
+
+	assert(resizes === 0, `the window resized ${resizes} times (${sizes.join(" -> ")}), so this measured the wrong thing`);
+	assert(
+		after.includes(moved[0]),
+		`painted tops ${after.slice(0, 4).join(",")} never reached the true top ${moved[0]} — stale by ${moved[0] - after[0]}px`,
+	);
+});
+
+await testAsync("the highlight is over the text again after the reflow", async () => {
+	const point = pointBeforeLink();
+	const hit = doc.elementFromPoint(point.x, point.y);
+	assert(isAnnotation(hit), `expected the annotation, got <${hit?.tagName?.toLowerCase()} id=${hit?.id}>`);
+});
+
+// A render sets the overlay's own height, and the overlay lives inside the box
+// being observed. If that counted as a size change the observer would feed
+// itself for as long as the page stayed open.
+await testAsync("watching for reflow does not make the overlay re-render forever", async () => {
+	doc.documentElement.style.fontSize = "";
+	doc.getElementById("spacer").style.height = "200px";
+
+	// The overlay also re-renders when the document's fonts settle, and under load
+	// that can land inside the idle window below and read as a render nothing
+	// asked for. Waiting for fonts first leaves the observer as the only thing
+	// that could schedule one, which is what this test is about.
+	await doc.fonts?.ready?.catch?.(() => {});
+	await new Promise((r) => setTimeout(r, 150));
+
+	const real = win.requestAnimationFrame.bind(win);
+	let frames = 0;
+
+	win.requestAnimationFrame = (callback) => {
+		frames += 1;
+		return real(callback);
+	};
+
+	try {
+		build(rangeOver("p2"));
+
+		await new Promise((r) => setTimeout(r, 600));
+		const idle = frames;
+
+		doc.getElementById("spacer").style.height = "300px";
+		await new Promise((r) => setTimeout(r, 600));
+		const settled = frames - idle;
+
+		await new Promise((r) => setTimeout(r, 600));
+		const after = frames - idle - settled;
+
+		// Zero, not "a small number": a ResizeObserver reports every element's
+		// current size the moment it starts observing, and acting on that report
+		// re-renders an overlay that was just rendered.
+		assert(idle === 0, `${idle} renders scheduled while nothing changed`);
+		assert(settled >= 1, "the reflow scheduled no render at all");
+		assert(settled <= 3, `one reflow scheduled ${settled} renders`);
+		assert(after === 0, `${after} more renders arrived after everything settled`);
+	} finally {
+		win.requestAnimationFrame = real;
+	}
+});
+
+// ---- a page rule that reaches the overlay's own elements ----
+
+// electrek.co, 2026-10-05: its stylesheet gives every element with an earlier
+// sibling a top margin, the overlay and each box after the first included, and
+// every highlight sat 18px under its text. Compared against the boxes'
+// real positions, not their style.top, which is where they were meant to be.
+await testAsync("boxes sit on their text under a page rule that margins every later sibling", async () => {
+	const rule = doc.createElement("style");
+
+	rule.textContent = "* + * { margin-block-start: 1em }";
+	doc.head.appendChild(rule);
+
+	try {
+		build(rangeOver("p2"));
+
+		const truth = [...rangeOver("p2").getClientRects()].map((r) => Math.round(r.top));
+		const boxes = [...overlay.querySelectorAll("button,div")]
+			.filter((node) => node.style.top)
+			.map((node) => Math.round(node.getBoundingClientRect().top));
+		const off = boxes.filter((top) => !truth.some((line) => Math.abs(line - top) <= 1));
+
+		assert(boxes.length > 1, `only ${boxes.length} box painted, so no later sibling was measured`);
+		assert(
+			off.length === 0,
+			`${off.length} of ${boxes.length} boxes are off their text; the first is at ${off[0]}, the lines are at ${[...new Set(truth)].slice(0, 4).join(",")}`,
+		);
+	} finally {
+		rule.remove();
+	}
+});
+
+// ---- the page grows and nothing the overlay watches changes size ----
+
+// wired.com and newyorker.com, 2026-10-05: the body's own box stayed the
+// height of the window while the document under it grew, and content arriving
+// above a passage moved it without resizing it. Neither watched element
+// changed size, so the boxes stayed where the text had been.
+await testAsync("boxes follow the text when the page grows above it and the body's box does not", async () => {
+	const block = doc.createElement("div");
+
+	doc.documentElement.style.height = "100%";
+	doc.body.style.height = "100%";
+
+	try {
+		build(rangeOver("p2"));
+
+		let resizes = 0;
+		win.addEventListener("resize", () => { resizes += 1; });
+
+		const bodyBox = doc.body.getBoundingClientRect().height;
+		const before = paintedTops(overlay);
+
+		block.style.cssText = "height:300px;margin:0";
+		doc.body.insertBefore(block, doc.body.firstChild);
+
+		const moved = api.getPageRectsForRange(rangeOver("p2")).map((r) => Math.round(r.top));
+
+		assert(moved[0] !== before[0], `the block did not move the text (still ${before[0]})`);
+		assert(
+			doc.body.getBoundingClientRect().height === bodyBox,
+			"the body's box changed size, so this measured the wrong thing",
+		);
+
+		win.scrollTo(0, 40);
+
+		const deadline = Date.now() + 2000;
+
+		while (Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 50));
+			if (paintedTops(overlay).includes(moved[0])) break;
+		}
+
+		const after = paintedTops(overlay);
+
+		assert(win.scrollY === 40, `the page did not scroll (scrollY ${win.scrollY}), so nothing asked the overlay to look`);
+		assert(resizes === 0, `the window resized ${resizes} times, so this measured the wrong thing`);
+		assert(
+			after.includes(moved[0]),
+			`painted tops ${after.slice(0, 4).join(",")} never reached the true top ${moved[0]} — stale by ${moved[0] - after[0]}px`,
+		);
+	} finally {
+		block.remove();
+		doc.documentElement.style.height = "";
+		doc.body.style.height = "";
+		win.scrollTo(0, 0);
+	}
+});
+
+// newyorker.com again, with the scroll check in: the 1.6.15.2 build redrew on a
+// scroll, the layout moved another 48px after the last one, and all twelve
+// boxes were left off their text where four had been. Nothing the reader does
+// should be needed for the boxes to follow.
+await testAsync("boxes follow the text when something above it changes height and nothing scrolls", async () => {
+	const spacer = doc.getElementById("spacer");
+
+	doc.documentElement.style.height = "100%";
+	doc.body.style.height = "100%";
+	spacer.style.height = "200px";
+
+	try {
+		build(rangeOver("p2"));
+		await new Promise((r) => setTimeout(r, 200));
+
+		let resizes = 0;
+		let scrolls = 0;
+		const onResize = () => { resizes += 1; };
+		const onScroll = () => { scrolls += 1; };
+
+		win.addEventListener("resize", onResize);
+		win.addEventListener("scroll", onScroll);
+
+		const bodyBox = doc.body.getBoundingClientRect().height;
+		const before = paintedTops(overlay);
+
+		spacer.style.height = "248px";
+
+		const moved = api.getPageRectsForRange(rangeOver("p2")).map((r) => Math.round(r.top));
+
+		assert(moved[0] !== before[0], `the taller block did not move the text (still ${before[0]})`);
+		assert(
+			doc.body.getBoundingClientRect().height === bodyBox,
+			"the body's box changed size, so this measured the wrong thing",
+		);
+
+		const deadline = Date.now() + 2000;
+
+		while (Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 50));
+			if (paintedTops(overlay).includes(moved[0])) break;
+		}
+
+		const after = paintedTops(overlay);
+
+		win.removeEventListener("resize", onResize);
+		win.removeEventListener("scroll", onScroll);
+
+		assert(resizes === 0 && scrolls === 0, `${resizes} resizes and ${scrolls} scrolls, so this measured the wrong thing`);
+		assert(
+			after.includes(moved[0]),
+			`painted tops ${after.slice(0, 4).join(",")} never reached the true top ${moved[0]} — stale by ${moved[0] - after[0]}px`,
+		);
+	} finally {
+		spacer.style.height = "200px";
+		doc.documentElement.style.height = "";
+		doc.body.style.height = "";
+	}
+});
+
+await testAsync("scrolling a page that has not grown schedules no render", async () => {
+	build(rangeOver("p2"));
+	await new Promise((r) => setTimeout(r, 300));
+
+	const real = win.requestAnimationFrame.bind(win);
+	let frames = 0;
+
+	win.requestAnimationFrame = (callback) => {
+		frames += 1;
+		return real(callback);
+	};
+
+	try {
+		for (const y of [10, 30, 60, 20, 0]) {
+			win.scrollTo(0, y);
+			await new Promise((r) => setTimeout(r, 60));
+		}
+
+		assert(frames === 0, `${frames} renders scheduled by scrolling alone`);
+	} finally {
+		win.requestAnimationFrame = real;
+	}
+});
+
+// ---- a lit quote carried into the next overlay ----
+
+// A refresh builds the next overlay while the pointer rests on a lit quote. The
+// old overlay's state goes in as options.active; the new one has to be lit on
+// its first frame, with no fade up from nothing, and only when the pointer still
+// holds the quote. Its heat regions go in the same way, as the second argument.
+
+const activeLayerOf = (each) => each.children[2];
+const heatLayerOf = (each) => each.children[0];
+const stateOf = () => JSON.stringify(controller.activeState());
+const stateIs = (key, leaving = false) => JSON.stringify({ key, litByHover: Boolean(key), leaving });
+const NOTHING_LIT = stateIs(null);
+const computedOpacity = (node) => win.getComputedStyle(node).opacity;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function rebuild(range, options, regions = [], key = "g1") {
+	controller?.cleanup?.();
+	controller = api.createAnnotationOverlay([{ key, range, comments: [] }], regions, {}, options);
+	overlay = doc.querySelector("[data-hnewhere-annotation-overlay]");
+	win.__activated.length = 0;
+	return overlay;
+}
+
+function hover(button) {
+	button.dispatchEvent(new win.PointerEvent("pointerenter", { pointerType: "mouse" }));
+}
+
+function leave(button) {
+	button.dispatchEvent(new win.PointerEvent("pointerleave", { clientX: 2, clientY: 2, pointerType: "mouse" }));
+}
+
+const boxesIn = (layer) => [...layer.children].map((node) => node.style.cssText);
+
+function litValue() {
+	build(rangeOver("p2"));
+	hover(overlay.querySelector("button"));
+
+	return activeLayerOf(overlay).style.opacity;
+}
+
+test("a new overlay reports that nothing is lit", () => {
+	build(rangeOver("p2"));
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+});
+
+test("a highlight under the pointer lights its quote, and the overlay says the pointer did it", () => {
+	build(rangeOver("p2"));
+	hover(overlay.querySelector("button"));
+	assert(stateOf() === stateIs("g1"), `activeState() is ${stateOf()}`);
+	assert(Number(activeLayerOf(overlay).style.opacity) > 0, "the quote is not lit");
+});
+
+await testAsync("the overlay says when the pointer has left and the quote is only on its way out", async () => {
+	build(rangeOver("p2"));
+
+	const button = overlay.querySelector("button");
+
+	hover(button);
+	leave(button);
+	assert(stateOf() === stateIs("g1", true), `after the pointer left, activeState() is ${stateOf()}`);
+	hover(button);
+	assert(stateOf() === stateIs("g1"), `after it came back, activeState() is ${stateOf()}`);
+	leave(button);
+	await wait(400);
+	assert(stateOf() === NOTHING_LIT, `once it went out, activeState() is ${stateOf()}`);
+});
+
+test("an overlay given the old one's lit quote starts with it lit, at the active opacity, on its first frame", () => {
+	build(rangeOver("p2"));
+	hover(overlay.querySelector("button"));
+
+	const carried = controller.activeState();
+	const lit = activeLayerOf(overlay).style.opacity;
+	const litBoxes = boxesIn(activeLayerOf(overlay));
+
+	rebuild(rangeOver("p2"), { active: carried });
+
+	const active = activeLayerOf(overlay);
+
+	assert(stateOf() === JSON.stringify(carried), `activeState() is ${stateOf()}, not ${JSON.stringify(carried)}`);
+	assert(active.children.length > 0, "the active layer has no rects");
+	assert(JSON.stringify(boxesIn(active)) === JSON.stringify(litBoxes), "the active layer paints different boxes than the old overlay lit");
+	assert(computedOpacity(active) === lit, `the active layer reads ${computedOpacity(active)} on its first frame, not ${lit}`);
+});
+
+test("the enter that follows the swap finds the quote lit and leaves it alone", () => {
+	build(rangeOver("p2"));
+	hover(overlay.querySelector("button"));
+	rebuild(rangeOver("p2"), { active: controller.activeState() });
+
+	const active = activeLayerOf(overlay);
+	const first = active.children[0];
+	const lit = computedOpacity(active);
+
+	hover(overlay.querySelector("button"));
+	assert(active.children[0] === first, "the lit rects were painted again");
+	assert(computedOpacity(active) === lit, "the opacity moved");
+	assert(stateOf() === stateIs("g1"), `activeState() is ${stateOf()}`);
+});
+
+test("a quote the new overlay does not have is not carried", () => {
+	rebuild(rangeOver("p2"), { active: { key: "gone", litByHover: true, leaving: false } });
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(activeLayerOf(overlay).children.length === 0, "the active layer has rects");
+	assert(computedOpacity(activeLayerOf(overlay)) === "0", "the active layer is not clear");
+});
+
+test("a quote that keyboard focus holds is not carried, because the focus does not survive the swap", () => {
+	rebuild(rangeOver("p2"), { active: { key: "g1", litByHover: false, leaving: false } });
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(activeLayerOf(overlay).children.length === 0, "the active layer has rects");
+	assert(computedOpacity(activeLayerOf(overlay)) === "0", "the active layer is not clear");
+});
+
+test("a quote already on its way out is not carried", () => {
+	rebuild(rangeOver("p2"), { active: { key: "g1", litByHover: true, leaving: true } });
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(activeLayerOf(overlay).children.length === 0, "the active layer has rects");
+	assert(computedOpacity(activeLayerOf(overlay)) === "0", "the active layer is not clear");
+});
+
+test("options that carry nothing start nothing lit", () => {
+	rebuild(rangeOver("p2"), {});
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	rebuild(rangeOver("p2"), { active: null });
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(computedOpacity(activeLayerOf(overlay)) === "0", "the active layer is not clear");
+});
+
+await testAsync("a carried quote the pointer holds goes out when the pointer moves off it, like one lit on this overlay", async () => {
+	rebuild(rangeOver("p2"), { active: { key: "g1", litByHover: true, leaving: false } });
+	doc.dispatchEvent(new win.PointerEvent("pointermove", { clientX: 2, clientY: 2, pointerType: "mouse" }));
+	await wait(400);
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(computedOpacity(activeLayerOf(overlay)) === "0", "the quote is still lit");
+});
+
+// ---- a quote that grew while the pointer rested on it ----
+
+test("a quote a later comment grew is lit on the group that covers it, on the first frame", () => {
+	const lit = litValue();
+
+	rebuild(rangeOver("p2"), { active: { key: "100:298", litByHover: true, leaving: false } }, [], "100:349");
+
+	const active = activeLayerOf(overlay);
+
+	assert(stateOf() === stateIs("100:349"), `activeState() is ${stateOf()}`);
+	assert(active.children.length > 0, "the active layer has no rects");
+	assert(computedOpacity(active) === lit, `the active layer reads ${computedOpacity(active)} on its first frame, not ${lit}`);
+});
+
+test("a group that covers only part of the old span is not lit", () => {
+	rebuild(rangeOver("p2"), { active: { key: "100:298", litByHover: true, leaving: false } }, [], "100:200");
+	assert(stateOf() === NOTHING_LIT, `activeState() is ${stateOf()}`);
+	assert(activeLayerOf(overlay).children.length === 0, "the active layer has rects");
+});
+
+test("a group whose key is not a span is lit only by its own key", () => {
+	rebuild(rangeOver("p2"), { active: { key: "100:298", litByHover: true, leaving: false } }, [], "g1");
+	assert(stateOf() === NOTHING_LIT, `a key that is no span took it: ${stateOf()}`);
+	rebuild(rangeOver("p2"), { active: { key: "g1", litByHover: true, leaving: false } }, [], "g1");
+	assert(stateOf() === stateIs("g1"), `its own key did not: ${stateOf()}`);
+});
+
+test("the keys the real builders make are start:end offsets, and a quote that grew is carried to the merged group", () => {
+	const comment = (id, quote) => ({ id, textHTML: `&gt; ${quote}<p>Agreed.`, textElement: null, element: null, author: "u", time: 1, local: false });
+	const early = comment("c1", "A first paragraph, only here to push the interesting one");
+	const late = comment("c2", "only here to push the interesting one down the page");
+	const first = api.buildAnnotationGroups([early]);
+	const merged = api.buildAnnotationGroups([early, late]);
+
+	assert(first.length === 1 && merged.length === 1, `${first.length} groups, then ${merged.length} after the later quote`);
+	assert(/^\d+:\d+$/.test(first[0].key) && /^\d+:\d+$/.test(merged[0].key), `keys ${first[0].key} and ${merged[0].key}`);
+	assert(first[0].key === `${first[0].startRaw}:${first[0].endRaw}` && merged[0].key === `${merged[0].startRaw}:${merged[0].endRaw}`, "a key is not its group's offsets");
+	assert(first[0].key !== merged[0].key && merged[0].endRaw > first[0].endRaw && merged[0].startRaw <= first[0].startRaw, `the later quote did not widen it: ${first[0].key} then ${merged[0].key}`);
+
+	controller?.cleanup?.();
+	controller = api.createAnnotationOverlay(first, [], {});
+	overlay = doc.querySelector("[data-hnewhere-annotation-overlay]");
+	hover(overlay.querySelector("button"));
+
+	const carried = controller.activeState();
+	const lit = activeLayerOf(overlay).style.opacity;
+
+	assert(carried.key === first[0].key, `the old overlay holds ${carried.key}`);
+	controller.cleanup();
+	controller = api.createAnnotationOverlay(merged, [], {}, { active: carried });
+	overlay = doc.querySelector("[data-hnewhere-annotation-overlay]");
+	assert(stateOf() === stateIs(merged[0].key), `activeState() is ${stateOf()}, not the merged group ${merged[0].key}`);
+	assert(activeLayerOf(overlay).children.length > 0, "the active layer has no rects");
+	assert(computedOpacity(activeLayerOf(overlay)) === lit, `the merged quote reads ${computedOpacity(activeLayerOf(overlay))} on its first frame, not ${lit}`);
+});
+
+// ---- heat carried into the next overlay ----
+
+const heatFor = (id) => [{ range: rangeOver(id), bucket: "heavy" }];
+
+test("an overlay given heat regions draws them on its first frame, and reports them", () => {
+	const regions = heatFor("p1");
+
+	rebuild(rangeOver("p2"), undefined, regions);
+	assert(heatLayerOf(overlay).children.length > 0, "the heat layer is empty on the first frame");
+	assert(controller.heatRegions() === regions, "heatRegions() is not what it was given");
+});
+
+await testAsync("heat regions that arrive later replace the ones it started with", async () => {
+	const fresh = heatFor("p3");
+
+	rebuild(rangeOver("p2"), undefined, heatFor("p1"));
+
+	const before = boxesIn(heatLayerOf(overlay));
+
+	controller.setHeatRegions(fresh);
+	await wait(150);
+	assert(controller.heatRegions() === fresh, "heatRegions() did not change");
+	assert(heatLayerOf(overlay).children.length > 0, "the heat layer is empty");
+	assert(JSON.stringify(boxesIn(heatLayerOf(overlay))) !== JSON.stringify(before), "the heat layer still draws the old regions");
+	controller.setHeatRegions([]);
+	await wait(150);
+	assert(heatLayerOf(overlay).children.length === 0, "an empty arrival left heat on screen");
+});
+
+test("heat regions whose text has left the page draw nothing and do not throw", () => {
+	const gone = doc.getElementById("p3");
+	const parent = gone.parentNode;
+	const next = gone.nextSibling;
+	const regions = [{ range: rangeOver("p3"), bucket: "heavy" }];
+
+	gone.remove();
+
+	try {
+		rebuild(rangeOver("p2"), undefined, regions);
+		assert(heatLayerOf(overlay).children.length === 0, `${heatLayerOf(overlay).children.length} heat nodes for text that is not on the page`);
+		assert(overlay.children[1].children.length > 0, "the quote was not drawn");
+	} finally {
+		parent.insertBefore(gone, next);
+	}
+});
+
+test("a controller built with no heat reports an empty list", () => {
+	rebuild(rangeOver("p2"));
+	assert(Array.isArray(controller.heatRegions()) && controller.heatRegions().length === 0, "heatRegions() is not an empty list");
+});
+
+controller?.cleanup?.();
+doc.documentElement.style.fontSize = "";
+doc.getElementById("spacer").style.height = "200px";
+
+// run.mjs prints the summary and nothing else, so a failure that only happens
+// under the full run has to name itself here or it cannot be diagnosed.
+summary.textContent = failed
+	? `${passed} passed, ${failed} failed — ${firstFailure}`
+	: `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

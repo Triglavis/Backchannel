@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel exclusion tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// Violentmonkey src/common/util.js:306 — note '*' is deliberately not escaped,
+// which is the whole reason a wildcard works in a TLD or an IP octet.
+function escapeStringForRegExp(str) {
+	return str.replace(/[\\.?+[\]{}()|^$]/g, "\\$&");
+}
+
+// Violentmonkey src/background/utils/tester.js:260, reached from :344 where
+// @include AND @exclude are both routed to autoReg — the glob builder — while
+// only @match and @exclude-match get the strict match-pattern one.
+//
+// Safari Userscripts (xcode/Ext-Safari/Functions.swift:994) does the same
+// conversion with '.*' rather than '.*?', which cannot change whether an
+// anchored boolean match exists. Both were read from source, not documentation.
+function excludeRegExp(rule) {
+	return new RegExp(`^${escapeStringForRegExp(rule).replace(/\*/g, ".*?")}$`, "i");
+}
+
+// Tampermonkey 5.5.0, background.js, read out of the shipped extension the same
+// way the two above were read from source. Its @exclude compiles through the
+// same path as @include, but with one rule the other two have no equivalent of:
+// a host ending in `.*` is rewritten to `.tld` and then expanded into
+// Tampermonkey's own TLD list -- 1,247 single-part names plus 293 multi-part
+// ones such as `co.uk`.
+//
+// That is correct for `*.google.*`, where `.com` and `.co.uk` really are TLDs.
+// It is fatal for an IP address: the last octet of `127.*.*.*` would have to be
+// a TLD name, and `1` is not one, so that rule matches nothing at all here. A
+// representative slice of the list is enough to reproduce the mechanism.
+const TM_TLDS = ["com", "org", "net", "de", "io", "ai", "so", "me", "uk", "co.uk", "co.jp", "ac.uk"];
+
+// Tampermonkey escapes `/` where Violentmonkey does not, which is why this does
+// not reuse escapeStringForRegExp above.
+function tmEscape(str) {
+	return str.replace(/[\\/.+?[\]{}()|^$]/g, "\\$&");
+}
+
+function tampermonkeyExcludeRegExp(rule) {
+	const parts = /^([^:]+:\/\/)([^/]+)(.*)?$/.exec(rule);
+	let source;
+
+	if (parts) {
+		const [, rawProtocol, rawHost, rawPath] = parts;
+		const protocol = tmEscape(rawProtocol).replace(/\*/g, "[^:]*");
+		const host = tmEscape(rawPath ? rawHost.replace(/\.\*$/, ".tld") : rawHost).replace(/\*+/g, "[^/]*");
+		const path = rawPath ? tmEscape(rawPath).replace(/\*/g, ".*") : "";
+		source = `^${protocol}${host}${path}$`;
+	} else {
+		source = `^${tmEscape(rule).replace(/\*/g, ".*")}$`;
+	}
+
+	// Applied to the assembled pattern, exactly where Tampermonkey applies it.
+	return new RegExp(
+		source.replace(tmEscape(".tld/"), `\\.(${TM_TLDS.map(tmEscape).join("|")})/`),
+		"i",
+	);
+}
+
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+function extractRegions(src) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = src.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = src.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(src.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const header = source.slice(0, source.indexOf("// ==/UserScript=="));
+const EXCLUDES = [...header.matchAll(/^\/\/ @exclude\s+(\S+)/gm)].map((m) => m[1]);
+
+const excluded = (url) => EXCLUDES.some((rule) => excludeRegExp(rule).test(url));
+
+// The runtime list, which is a different mechanism from the header and the one
+// that actually carries the "banking is excluded" claim in README and
+// SECURITY.md. Dropping https://*.bank.com/* from the header moved bank.com
+// from "never loads" to "loads, renders nothing" -- which is already how every
+// real bank was handled, because none of them were ever in the header.
+const H = new Function(`${extractRegions(source)}\nreturn { HIDDEN_HOST_PATTERNS };`)();
+const hidden = (host) => H.HIDDEN_HOST_PATTERNS.some((pattern) => pattern.test(host));
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertExcluded(url) {
+	if (!excluded(url)) throw new Error(`${url} should be excluded, is not`);
+}
+
+function assertAllowed(url) {
+	if (excluded(url)) throw new Error(`${url} should NOT be excluded, is`);
+}
+
+test("the header parsed at all", () => {
+	if (EXCLUDES.length < 20) throw new Error(`only found ${EXCLUDES.length} @exclude rules`);
+});
+
+test("localhost: bare host, both schemes", () => {
+	assertExcluded("http://localhost/");
+	assertExcluded("https://localhost/");
+	assertExcluded("http://localhost/app/index.html");
+});
+
+// The gap the reporter's suggestion does not close. A dev server on a port is
+// the common case, and neither the old pair nor `*://localhost/*` matches one:
+// the glob wants a literal `/` straight after the hostname.
+test("localhost: a port is still localhost", () => {
+	assertExcluded("http://localhost:3000/");
+	assertExcluded("http://localhost:8080/app");
+	assertExcluded("https://localhost:5173/");
+});
+
+test("localhost: a domain that merely starts with it is not localhost", () => {
+	assertAllowed("https://notlocalhost.com/");
+	assertAllowed("https://localhosting.example/");
+});
+
+test("loopback: the whole 127/8 range, with and without a port", () => {
+	assertExcluded("http://127.0.0.1/");
+	assertExcluded("https://127.0.0.1/x");
+	assertExcluded("http://127.0.0.1:8000/");
+	assertExcluded("http://127.1.2.3/");
+	assertExcluded("http://127.255.255.255/");
+});
+
+test("loopback: 128.0.0.1 is not loopback", () => {
+	assertAllowed("http://128.0.0.1/");
+});
+
+// --- Tampermonkey, which does not agree with the other two ----------------
+
+const tmExcluded = (url) => EXCLUDES.some((rule) => tampermonkeyExcludeRegExp(rule).test(url));
+
+function assertTMExcluded(url) {
+	if (!tmExcluded(url)) throw new Error(`${url} should be excluded under Tampermonkey, is not`);
+}
+
+// The regression this exists to prevent. #52 replaced `*://127.0.0.1/*` with
+// `*://127.*.*.*/*`, which is strictly better under Violentmonkey and Safari
+// and matches NOTHING under Tampermonkey, because the trailing `.*` becomes a
+// TLD alternation. The literal rules are back alongside the range one so the
+// common case is covered in every manager.
+test("tampermonkey: canonical loopback is excluded, with and without a port", () => {
+	assertTMExcluded("http://127.0.0.1/");
+	assertTMExcluded("http://127.0.0.1:8000/");
+	assertTMExcluded("https://127.0.0.1/x");
+});
+
+test("tampermonkey: localhost is excluded, with and without a port", () => {
+	assertTMExcluded("http://localhost/");
+	assertTMExcluded("http://localhost:3000/");
+});
+
+test("tampermonkey: the wildcard TLD rule does work for real TLDs", () => {
+	assertTMExcluded("https://www.google.com/");
+	assertTMExcluded("https://www.google.co.uk/");
+	assertTMExcluded("https://mail.google.com/mail/u/0");
+});
+
+// Documenting a real limit rather than asserting a wish. No header pattern can
+// express "any IP octet" in Tampermonkey, so a non-canonical loopback address
+// reaches the runtime guard instead -- isPrivateHostname matches any IPv4
+// literal, so the script loads and then does nothing.
+test("tampermonkey: a non-canonical loopback is NOT caught by the header", () => {
+	if (tmExcluded("http://127.1.2.3/")) {
+		throw new Error("127.1.2.3 is now header-excluded under Tampermonkey — update this test and the comment");
+	}
+});
+
+test("google: every property the six patterns used to name", () => {
+	assertExcluded("https://www.google.com/search?q=x");
+	assertExcluded("https://www.google.co.uk/");
+	assertExcluded("https://mail.google.com/mail/u/0");
+	assertExcluded("https://accounts.google.com/signin");
+	assertExcluded("https://console.cloud.google.com/");
+	assertExcluded("https://docs.google.com/document/d/1");
+	assertExcluded("https://drive.google.com/drive/my-drive");
+});
+
+test("google: a lookalike domain is not google", () => {
+	assertAllowed("https://mygoogle.com/");
+});
+
+// Not a regression — bare google.com was excluded by neither the old list nor
+// the new one, and it redirects to www. Pinned so the state is deliberate
+// rather than accidental.
+test("google: the bare domain is knowingly not excluded", () => {
+	assertAllowed("https://google.com/");
+});
+
+test("the rest of the list still holds", () => {
+	assertExcluded("https://mail.proton.me/u/0");
+	assertExcluded("https://outlook.office.com/mail/");
+	assertExcluded("https://www.paypal.com/myaccount");
+	assertExcluded("https://console.aws.amazon.com/console/home");
+	assertExcluded("https://portal.azure.com/");
+	assertExcluded("https://web.whatsapp.com/");
+});
+
+// PDFs were excluded outright until 1.6.7. Scholarly annotation happens on the
+// PDF -- the Hypothes.is annotations for a paper are attached to the PDF, not to
+// the abstract page -- so excluding them hid the conversation and showed the
+// noise. Whether a quote can anchor there depends on the viewer; the panel and
+// its comments do not.
+test("a PDF is no longer excluded", () => {
+	assertAllowed("https://example.com/paper.pdf");
+	assertAllowed("https://arxiv.org/pdf/1810.04805");
+	assertAllowed("https://pmc.ncbi.nlm.nih.gov/articles/PMC13390901/pdf/nihms-2179497.pdf");
+});
+
+test("excluding a host still beats including a PDF on it", () => {
+	assertExcluded("https://www.paypal.com/statement.pdf");
+	assertExcluded("https://web.whatsapp.com/doc.pdf");
+});
+
+// README and SECURITY.md both say banking is excluded outright. That claim
+// never rested on the header -- https://*.bank.com/* matched one registered
+// domain and no actual bank -- it rests on this list, so this is where it gets
+// checked.
+test("banking: the runtime list covers real banks, which the header never did", () => {
+	for (const host of [
+		"bank.com",
+		"www.bank.com",
+		"banking.example.com",
+		"www.chase.com",
+		"www.wellsfargo.com",
+		"secure.bankofamerica.com",
+		"www.citibank.com",
+		"www.barclays.co.uk",
+		"www.monzo.com",
+		"www.schwab.com",
+		"www.paypal.com",
+	]) {
+		if (!hidden(host)) throw new Error(`${host} should be a hidden host, is not`);
+	}
+});
+
+test("banking: an ordinary site is not caught by the money patterns", () => {
+	for (const host of ["simonwillison.net", "30fps.net", "news.ycombinator.com", "riverbank.example"]) {
+		if (hidden(host)) throw new Error(`${host} should NOT be a hidden host, is`);
+	}
+});
+
+test("an ordinary article is not excluded", () => {
+	assertAllowed("https://simonwillison.net/2026/Jul/31/stateless-mcp/");
+	assertAllowed("https://30fps.net/pages/255-vs-256-division/");
+	assertAllowed("https://news.ycombinator.com/item?id=1");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} failed</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

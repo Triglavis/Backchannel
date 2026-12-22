@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Arch-specific SIMD in Go - The Go Blog</title>
+</head>
+<body>
+<article>
+<h1>Arch-specific SIMD in Go</h1>
+<p class="author">Junyang Shao and David Chase<br>2 October 2026</p>
+<p>The agent harness is the loop around the model: it decides which tools exist, how results are fed back, and when the run is considered finished, and most of the quality of an agent comes from that loop rather than from the model itself.</p>
+<p>Early versions of the loop were a single prompt and a parser. Each failure was patched by adding a sentence to the prompt, until the prompt became a pile of special cases that nobody could reason about or safely change any more.</p>
+<p>The second generation moved the special cases into code: tools with typed arguments, results with a fixed shape, and a small state machine that knew whether the agent was planning, acting or checking its own work before it stopped.</p>
+<p>What survived contact with real tasks was small: a short system prompt, a handful of well named tools, and aggressive truncation of tool output so that the context stayed useful for the part of the task that actually mattered.</p>
+</article>
+</body>
+</html>

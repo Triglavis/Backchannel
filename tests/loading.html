@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere loading experience tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"sidebarStageLabel",
+	"prefersReducedMotion",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser serves a cached userscript and the suite reports on
+// code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function escape(text) {
+	return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${escape(name)}\n        ${escape(error.message)}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// --- loading stage labels ---
+
+test("the discussion stage is named", () => {
+	assertEqual(H.sidebarStageLabel("discussion"), "checking sources…");
+});
+
+test("the comments stage is named", () => {
+	assertEqual(H.sidebarStageLabel("comments"), "loading discussions…");
+});
+
+test("the votes stage is named", () => {
+	assertEqual(H.sidebarStageLabel("votes"), "loading votes…");
+});
+
+test("the annotations stage is named", () => {
+	assertEqual(H.sidebarStageLabel("annotations"), "rendering comments…");
+});
+
+// The sidebar's resting subtitle is written by the render path, so clearing the
+// stage has to yield nothing rather than a label the caller must strip.
+test("no stage yields no label", () => {
+	assertEqual(H.sidebarStageLabel(null), "");
+	assertEqual(H.sidebarStageLabel(undefined), "");
+});
+
+test("an unknown stage yields no label rather than throwing", () => {
+	assertEqual(H.sidebarStageLabel("frobnicating"), "");
+});
+
+test("every stage label is lowercase, matching the header's other text", () => {
+	for (const stage of ["discussion", "comments", "votes", "annotations"]) {
+		const label = H.sidebarStageLabel(stage);
+		assertEqual(label, label.toLowerCase(), `${stage}:`);
+	}
+});
+
+// --- reduced motion ---
+
+test("reduced motion is off when matchMedia is unavailable", () => {
+	assertEqual(H.prefersReducedMotion(null), false);
+});
+
+test("reduced motion follows a matching query", () => {
+	assertEqual(H.prefersReducedMotion(() => ({ matches: true })), true);
+});
+
+test("reduced motion is off when the query does not match", () => {
+	assertEqual(H.prefersReducedMotion(() => ({ matches: false })), false);
+});
+
+test("reduced motion is off when the matcher throws", () => {
+	assertEqual(H.prefersReducedMotion(() => { throw new Error("no"); }), false);
+});
+
+test("reduced motion asks for the reduce preference specifically", () => {
+	let asked = null;
+	H.prefersReducedMotion((query) => { asked = query; return { matches: false }; });
+	assertEqual(asked, "(prefers-reduced-motion: reduce)");
+});
+
+document.getElementById("out").innerHTML = lines.join("\n");
+const summary = document.getElementById("summary");
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.className = failed ? "fail" : "pass";
+</script>
+</body>
+</html>

@@ -70,10 +70,16 @@ test('X helper title follows search loading, post checking, results and completi
       window.__searchDone=window.__dispatchSearch();
     },{nonce,article});
     assert(await waitFor(async()=>/Loading search/i.test(await app.page.title()),3000));
+    await app.page.evaluate(() => {
+      window.titlePhases = [];
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) window.titlePhases.push(node.textContent);
+      }).observe(document.querySelector("title"), {childList:true});
+    });
     await app.page.evaluate(article=>{document.body.innerHTML=`<a data-testid="AppTabBar_Profile_Link" href="/fixture">Profile</a><article data-testid="tweet"><div data-testid="User-Name"><a href="/alice">Alice</a></div><div data-testid="tweetText">A post <a href="${article}">link</a></div><a href="/alice/status/101"><time datetime="2026-01-02T03:04:05Z">date</time></a></article>`},article);
-    assert(await waitFor(async()=>/Finding posts/i.test(await app.page.title()),2000));
     await app.page.waitForFunction(()=>window.__releasePost,null,{timeout:4000});
     assert.match(await app.page.title(),/Checking posts/i);
+    assert.match(await app.page.evaluate(()=>window.titlePhases.join(' ')),/Finding posts.*Checking posts/i);
     await app.page.evaluate(()=>window.__releasePost());
     await app.page.waitForFunction(()=>window.__releaseResults,null,{timeout:3000});
     assert.match(await app.page.title(),/Saving results/i);

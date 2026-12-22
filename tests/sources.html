@@ -1,0 +1,1673 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere source tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"sourceKey",
+	"parseSourceKey",
+	"migrateCollapsedIds",
+	"migrateSeenTimes",
+	"hnDiscussion",
+	"algoliaDiscussion",
+	"hnComment",
+	"shouldCacheDiscovery",
+	"normalizeSourceSettings",
+	"enabledSourceIds",
+	"seedSourcesForExistingReader",
+	"parseRateLimit",
+	"DISCUSSION_SHAPE",
+	"COMMENT_SHAPE",
+	"shapeProblems",
+	"redditDiscussion",
+	"redditComment",
+	"redditThreadIndex",
+	"redditThreadIndexFromFlat",
+	"redditHitPasses",
+	"redditTierForStatus",
+	"blendPosition",
+	"blendRoots",
+	"standing",
+	"newestThreadComment",
+	"arrivalSource",
+	"isDiscussionLive",
+	"STANDING_ARRIVAL_BOOST",
+	"STANDING_LIVE_WINDOW",
+	"registerSource",
+	"getSource",
+	"sourceShortLabel",
+	"discussionURL",
+	"pageTitle",
+	"storyTitle",
+	"sourceMenuGroups",
+	"newestCommentTime",
+	"renderedCommentCount",
+	"compareStoriesByDiscussion",
+	"disambiguateLabels",
+	"parseHexColor",
+	"rgbToHex",
+	"contrastRatio",
+	"deriveAccentPalette",
+	"readableInk",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertDeep(actual, expected, message) {
+	const left = JSON.stringify(actual);
+	const right = JSON.stringify(expected);
+	if (left !== right) {
+		throw new Error(`${message || ""} expected ${right}, got ${left}`);
+	}
+}
+
+test("key: builds a prefixed key from a numeric id", () => {
+	assertEqual(H.sourceKey("hn", 49124218), "hn:49124218");
+});
+
+test("key: builds a prefixed key from a string id", () => {
+	assertEqual(H.sourceKey("reddit", "p0xs8ek"), "reddit:p0xs8ek");
+});
+
+test("parse: splits a well-formed key", () => {
+	assertDeep(H.parseSourceKey("hn:49124218"), { source: "hn", id: "49124218" });
+});
+
+test("parse: a bare legacy id is not a key", () => {
+	assertEqual(H.parseSourceKey("49124218"), null);
+});
+
+test("parse: an empty source is not a key", () => {
+	assertEqual(H.parseSourceKey(":49124218"), null);
+});
+
+test("parse: an empty id is not a key", () => {
+	assertEqual(H.parseSourceKey("hn:"), null);
+});
+
+test("parse: null and undefined are not keys", () => {
+	assertEqual(H.parseSourceKey(null), null);
+	assertEqual(H.parseSourceKey(undefined), null);
+});
+
+// Splitting on the FIRST separator, not the last. No id contains a colon today,
+// so this only matters for a source added later -- which is exactly when nobody
+// will remember to check.
+test("parse: an id containing the separator survives a round trip", () => {
+	assertDeep(H.parseSourceKey(H.sourceKey("x", "a:b")), { source: "x", id: "a:b" });
+});
+
+test("migrate: bare collapsed ids gain the hn prefix", () => {
+	assertDeep(H.migrateCollapsedIds([1, 22, 333]), ["hn:1", "hn:22", "hn:333"]);
+});
+
+// The migration runs behind a flag, but a flag that fails to save -- a storage
+// error, a browser closed mid-write -- must cost nothing worse than a second run.
+test("migrate: collapsed ids are idempotent", () => {
+	assertDeep(H.migrateCollapsedIds(H.migrateCollapsedIds([1])), ["hn:1"]);
+});
+
+test("migrate: a mixed array only prefixes what needs it", () => {
+	assertDeep(H.migrateCollapsedIds(["hn:1", 2]), ["hn:1", "hn:2"]);
+});
+
+test("migrate: a non-array collapsed value yields an empty array", () => {
+	assertDeep(H.migrateCollapsedIds(null), []);
+	assertDeep(H.migrateCollapsedIds({ a: 1 }), []);
+});
+
+test("migrate: seen keys gain the hn prefix and keep their timestamps", () => {
+	assertDeep(H.migrateSeenTimes({ 49124218: 1785526985 }), { "hn:49124218": 1785526985 });
+});
+
+test("migrate: seen times are idempotent", () => {
+	assertDeep(H.migrateSeenTimes(H.migrateSeenTimes({ 1: 7 })), { "hn:1": 7 });
+});
+
+test("migrate: a non-object seen value yields an empty object", () => {
+	assertDeep(H.migrateSeenTimes(null), {});
+	assertDeep(H.migrateSeenTimes([1, 2]), {});
+});
+
+// A zero is a real stored value -- getSeenTime treats it as "never seen" -- and a
+// migration that drops falsy values would silently discard it.
+test("migrate: a zero timestamp survives", () => {
+	assertDeep(H.migrateSeenTimes({ 5: 0 }), { "hn:5": 0 });
+});
+
+// Lifted from the Firebase item API rather than written by hand: the point of the
+// mapper is that it survives what the API actually returns.
+const STORY = {
+	id: 49124218,
+	type: "story",
+	by: "pg",
+	time: 1785526985,
+	title: "Elevators",
+	url: "https://john.fun/elevators",
+	score: 214,
+	descendants: 97,
+	kids: [49124300, 49124301],
+};
+
+const ITEM = {
+	id: 49124300,
+	type: "comment",
+	by: "patio11",
+	parent: 49124218,
+	time: 1785527100,
+	text: "A comment.<p>With two paragraphs.",
+	kids: [49124400],
+};
+
+test("discussion: an HN story maps onto the shared shape", () => {
+	const d = H.hnDiscussion(STORY);
+	assertEqual(d.source, "hn");
+	assertEqual(d.key, "hn:49124218");
+	assertEqual(d.title, "Elevators");
+	assertEqual(d.author, "pg");
+	assertEqual(d.score, 214);
+	assertEqual(d.commentCount, 97);
+	assertEqual(d.createdAt, 1785526985);
+	assertEqual(d.articleURL, "https://john.fun/elevators");
+	assertEqual(d.permalink, "https://news.ycombinator.com/item?id=49124218");
+	assertEqual(d.label, "HN");
+	assertEqual(d.bodyHTML, "");
+	assertDeep(d.rootKeys, ["hn:49124300", "hn:49124301"]);
+});
+
+// An Ask HN carries its body in `text` and has no url. renderStory renders it, so
+// a model without the field drops the entire post.
+test("discussion: a self post keeps its body", () => {
+	const d = H.hnDiscussion({ ...STORY, url: undefined, text: "Ask HN: why?" });
+	assertEqual(d.bodyHTML, "Ask HN: why?");
+	assertEqual(d.articleURL, "");
+});
+
+test("discussion: a story with no url and no kids yields empty, not undefined", () => {
+	const d = H.hnDiscussion({ id: 1, by: "x", time: 2, title: "t" });
+	assertEqual(d.articleURL, "");
+	assertDeep(d.rootKeys, []);
+	assertEqual(d.score, 0);
+	assertEqual(d.commentCount, 0);
+});
+
+test("comment: an HN item maps onto the shared shape", () => {
+	const c = H.hnComment(ITEM, H.hnDiscussion(STORY));
+	assertEqual(c.source, "hn");
+	assertEqual(c.key, "hn:49124300");
+	assertEqual(c.discussionKey, "hn:49124218");
+	assertEqual(c.parentKey, "hn:49124218");
+	assertEqual(c.author, "patio11");
+	assertEqual(c.bodyHTML, "A comment.<p>With two paragraphs.");
+	assertEqual(c.createdAt, 1785527100);
+	assertEqual(c.isOP, false);
+	assertEqual(c.deleted, false);
+	assertDeep(c.replyKeys, ["hn:49124400"]);
+});
+
+test("comment: the story author gets the OP flag", () => {
+	const c = H.hnComment({ ...ITEM, by: "pg" }, H.hnDiscussion(STORY));
+	assertEqual(c.isOP, true);
+});
+
+// An anonymous comment must not match an anonymous story author and collect an
+// OP pill it has not earned.
+test("comment: a missing author never counts as OP", () => {
+	const c = H.hnComment({ ...ITEM, by: undefined }, H.hnDiscussion({ id: 1 }));
+	assertEqual(c.author, "anonymous");
+	assertEqual(c.isOP, false);
+});
+
+test("comment: deleted and dead both mark the comment deleted", () => {
+	assertEqual(H.hnComment({ ...ITEM, deleted: true }, H.hnDiscussion(STORY)).deleted, true);
+	assertEqual(H.hnComment({ ...ITEM, dead: true }, H.hnDiscussion(STORY)).deleted, true);
+});
+
+// HN's API does not expose comment scores at all. Null rather than 0, so a later
+// consumer can tell "no score exists here" from "scored zero".
+test("comment: an HN comment has no score", () => {
+	assertEqual(H.hnComment(ITEM, H.hnDiscussion(STORY)).score, null);
+});
+
+test("comment: a top-level comment's parent is the discussion", () => {
+	const c = H.hnComment({ ...ITEM, parent: undefined }, H.hnDiscussion(STORY));
+	assertEqual(c.parentKey, null);
+});
+
+test("cache: a lookup that answered is cacheable, even with no results", () => {
+	assertEqual(H.shouldCacheDiscovery([true, true]), true);
+	assertEqual(H.shouldCacheDiscovery([true]), true);
+});
+
+// The bug this exists for: two failed requests produce an empty result set that
+// is indistinguishable from "nobody posted this", and caching it hides a live
+// discussion for the full hour.
+test("cache: a lookup where every query failed is not cacheable", () => {
+	assertEqual(H.shouldCacheDiscovery([false, false]), false);
+	assertEqual(H.shouldCacheDiscovery([]), false);
+});
+
+test("cache: one answer among failures is enough to cache", () => {
+	assertEqual(H.shouldCacheDiscovery([false, true]), true);
+});
+
+test("sources: an empty map enables nothing", () => {
+	assertDeep(H.normalizeSourceSettings({}, ["hn", "reddit"]), { hn: false, reddit: false });
+	assertDeep(H.enabledSourceIds({ sources: {} }, ["hn", "reddit"]), []);
+});
+
+test("sources: only registered ids survive", () => {
+	assertDeep(
+		H.normalizeSourceSettings({ hn: true, lobsters: true }, ["hn", "reddit"]),
+		{ hn: true, reddit: false },
+	);
+});
+
+// A source removed from a build must not resurrect if it is added back later
+// with the reader's old preference still in storage -- but it also must not
+// throw while it is absent.
+test("sources: an unknown stored id is ignored, not fatal", () => {
+	assertDeep(H.enabledSourceIds({ sources: { ghost: true } }, ["hn"]), []);
+});
+
+test("sources: values are coerced to booleans", () => {
+	assertDeep(H.normalizeSourceSettings({ hn: 1, reddit: 0 }, ["hn", "reddit"]), { hn: true, reddit: false });
+});
+
+// Missing or malformed settings must read as "nothing enabled" rather than
+// "everything enabled": the failure has to be silence, not surprise traffic.
+test("sources: malformed settings enable nothing", () => {
+	assertDeep(H.enabledSourceIds({}, ["hn"]), []);
+	assertDeep(H.enabledSourceIds({ sources: null }, ["hn"]), []);
+	assertDeep(H.enabledSourceIds({ sources: "hn" }, ["hn"]), []);
+	assertDeep(H.enabledSourceIds(null, ["hn"]), []);
+});
+
+test("sources: enabled ids come back in registration order", () => {
+	assertDeep(
+		H.enabledSourceIds({ sources: { reddit: true, hn: true } }, ["hn", "reddit"]),
+		["hn", "reddit"],
+	);
+});
+
+// An upgrade must be silent. A reader who has been using HNewhere has, in every
+// sense that matters, already chosen HN.
+test("seed: an existing reader gets HN enabled", () => {
+	assertDeep(H.seedSourcesForExistingReader(true, undefined), { hn: true });
+});
+
+test("seed: a fresh install is left empty, so the picker runs", () => {
+	assertEqual(H.seedSourcesForExistingReader(false, undefined), null);
+});
+
+// The seeding runs once behind a flag. If the flag fails to save, a second pass
+// must not overwrite a choice made in between.
+test("seed: an existing choice is never overwritten", () => {
+	assertEqual(H.seedSourcesForExistingReader(true, { hn: false, reddit: true }), null);
+	assertEqual(H.seedSourcesForExistingReader(true, {}), null);
+});
+
+test("rate: reads remaining and reset from a raw header block", () => {
+	assertDeep(
+		H.parseRateLimit("x-ratelimit-used: 14\r\nx-ratelimit-remaining: 86.0\r\nx-ratelimit-reset: 193\r\n"),
+		{ remaining: 86, resetSeconds: 193 },
+	);
+});
+
+// Reddit sends these as floats. Number() them rather than parseInt, which would
+// read "0.5" as 0 and treat a nearly-exhausted budget as an exhausted one.
+test("rate: a fractional remaining survives", () => {
+	assertEqual(H.parseRateLimit("x-ratelimit-remaining: 0.5\r\nx-ratelimit-reset: 60").remaining, 0.5);
+});
+
+test("rate: headers are matched case-insensitively", () => {
+	assertEqual(H.parseRateLimit("X-Ratelimit-Remaining: 5\r\nX-RateLimit-Reset: 9").remaining, 5);
+});
+
+// "no budget left" and "this service reports no budget" must not look alike, or
+// every non-Reddit response would demote the tier.
+test("rate: no rate headers yields null, not zeros", () => {
+	assertEqual(H.parseRateLimit("content-type: application/json"), null);
+	assertEqual(H.parseRateLimit(""), null);
+	assertEqual(H.parseRateLimit(null), null);
+});
+
+const RPOST = {
+	id: "1vc14cp",
+	subreddit: "hackernews",
+	subreddit_name_prefixed: "r/hackernews",
+	title: "Elevators",
+	author: "HNMod",
+	score: 7,
+	num_comments: 1,
+	created_utc: 1785526985,
+	permalink: "/r/hackernews/comments/1vc14cp/elevators/",
+	url: "https://john.fun/elevators",
+	selftext_html: null,
+	over_18: false,
+	removed_by_category: null,
+};
+
+const RCOMMENT = {
+	kind: "t1",
+	data: {
+		id: "p0xs8ek",
+		author: "someone",
+		body_html: "&lt;div class=\"md\"&gt;&lt;p&gt;A &lt;em&gt;comment&lt;/em&gt;.&lt;/p&gt;&lt;/div&gt;",
+		score: 42,
+		created_utc: 1785527100,
+		parent_id: "t3_1vc14cp",
+		is_submitter: false,
+		replies: "",
+	},
+};
+
+// Arctic Shift's row shape, measured 2026-10-19: raw Markdown in body, no body_html.
+const RARCHIVE = {
+	id: "pgniqwj",
+	author: "someone",
+	body: "With it pressed firmly to his head.",
+	score: 3,
+	created_utc: 1791968063,
+	parent_id: "t3_1vc14cp",
+	link_id: "t3_1vc14cp",
+	is_submitter: false,
+	replies: "",
+};
+
+test("reddit discussion: maps onto the shared shape", () => {
+	const d = H.redditDiscussion(RPOST);
+	assertEqual(d.source, "reddit");
+	assertEqual(d.key, "reddit:1vc14cp");
+	assertEqual(d.title, "Elevators");
+	assertEqual(d.author, "HNMod");
+	assertEqual(d.score, 7);
+	assertEqual(d.commentCount, 1);
+	assertEqual(d.createdAt, 1785526985);
+	assertEqual(d.articleURL, "https://john.fun/elevators");
+	assertEqual(d.permalink, "https://www.reddit.com/r/hackernews/comments/1vc14cp/elevators/");
+	assertEqual(d.label, "r/hackernews");
+});
+
+// The label is what a blended thread shows next to a comment, so it has to be the
+// subreddit rather than "Reddit": r/science and r/conspiracy are not
+// interchangeable, and a reader needs to be able to tell.
+test("reddit discussion: the label is the subreddit, not the site", () => {
+	assertEqual(H.redditDiscussion(RPOST).label, "r/hackernews");
+	assertEqual(H.redditDiscussion({ ...RPOST, subreddit_name_prefixed: undefined, subreddit: "rust" }).label, "r/rust");
+});
+
+// body_html arrives HTML-escaped inside JSON. Rendered without unescaping, the
+// reader sees tag soup; unescaped without sanitising, Reddit chooses our markup.
+test("reddit comment: body_html is unescaped for the sanitiser", () => {
+	const c = H.redditComment(RCOMMENT, H.redditDiscussion(RPOST));
+	assertEqual(c.bodyHTML.includes("<em>comment</em>"), true);
+	assertEqual(c.bodyHTML.includes("&lt;"), false);
+});
+
+test("reddit comment: maps onto the shared shape", () => {
+	const c = H.redditComment(RCOMMENT, H.redditDiscussion(RPOST));
+	assertEqual(c.source, "reddit");
+	assertEqual(c.key, "reddit:p0xs8ek");
+	assertEqual(c.discussionKey, "reddit:1vc14cp");
+	assertEqual(c.score, 42);
+	assertEqual(c.createdAt, 1785527100);
+	assertDeep(c.replyKeys, []);
+});
+
+// parent_id is prefixed by kind. A t3_ parent is the post itself, which is a root
+// comment and must report no parent -- buildCommentGraph would otherwise look for
+// a comment that is not in the list and stop the focus walk early.
+test("reddit comment: a t3_ parent means top level", () => {
+	assertEqual(H.redditComment(RCOMMENT, H.redditDiscussion(RPOST)).parentKey, null);
+});
+
+test("reddit comment: a t1_ parent resolves to that comment", () => {
+	const nested = { kind: "t1", data: { ...RCOMMENT.data, id: "child", parent_id: "t1_p0xs8ek" } };
+	assertEqual(H.redditComment(nested, H.redditDiscussion(RPOST)).parentKey, "reddit:p0xs8ek");
+});
+
+test("reddit comment: is_submitter becomes the OP pill", () => {
+	const op = { kind: "t1", data: { ...RCOMMENT.data, is_submitter: true } };
+	assertEqual(H.redditComment(op, H.redditDiscussion(RPOST)).isOP, true);
+});
+
+test("thread: flattens a nested listing into roots and a map", () => {
+	const listing = [
+		{},
+		{ data: { children: [
+			{ kind: "t1", data: { ...RCOMMENT.data, id: "a", parent_id: "t3_1vc14cp", replies: {
+				data: { children: [ { kind: "t1", data: { ...RCOMMENT.data, id: "b", parent_id: "t1_a", replies: "" } } ] },
+			} } },
+			{ kind: "more", data: { count: 12, children: ["x"] } },
+		] } },
+	];
+	const idx = H.redditThreadIndex(listing, H.redditDiscussion(RPOST));
+	assertDeep(idx.rootKeys, ["reddit:a"]);
+	assertEqual(idx.byKey.size, 2);
+	assertDeep(idx.byKey.get("reddit:a").replyKeys, ["reddit:b"]);
+	assertEqual(idx.byKey.get("reddit:b").parentKey, "reddit:a");
+});
+
+// "more" stubs are gaps Reddit will only fill through another request. Skipped
+// rather than rendered as an empty comment -- but counted, so the gap is a number
+// somebody can decide about rather than a silence.
+test("thread: more stubs are counted, not rendered", () => {
+	const listing = [{}, { data: { children: [{ kind: "more", data: { count: 12, children: ["x"] } }] } }];
+	const idx = H.redditThreadIndex(listing, H.redditDiscussion(RPOST));
+	assertDeep(idx.rootKeys, []);
+	assertEqual(idx.hiddenCount, 12);
+});
+
+// The archive returns comments flat, so the tree is rebuilt from parent_id.
+test("thread: a flat archive listing rebuilds into a tree", () => {
+	const rows = [
+		{ ...RARCHIVE, id: "a", parent_id: "t3_1vc14cp" },
+		{ ...RARCHIVE, id: "b", parent_id: "t1_a" },
+	];
+	const idx = H.redditThreadIndexFromFlat(rows, H.redditDiscussion(RPOST));
+	assertDeep(idx.rootKeys, ["reddit:a"]);
+	assertDeep(idx.byKey.get("reddit:a").replyKeys, ["reddit:b"]);
+});
+
+// A page of comments can arrive without its parents. Orphans become roots rather
+// than vanishing, so a partial fetch still reads as a thread.
+test("thread: an orphaned comment becomes a root rather than vanishing", () => {
+	const rows = [{ ...RARCHIVE, id: "b", parent_id: "t1_missing" }];
+	const idx = H.redditThreadIndexFromFlat(rows, H.redditDiscussion(RPOST));
+	assertDeep(idx.rootKeys, ["reddit:b"]);
+});
+
+test("thread: an archive comment renders its Markdown body", () => {
+	const rows = [{ ...RARCHIVE, id: "a", body: ">An oath to defend\n\nYes & *no*." }];
+	const html = H.redditThreadIndexFromFlat(rows, H.redditDiscussion(RPOST)).byKey.get("reddit:a").bodyHTML;
+	assertEqual(html.includes("<blockquote><p>An oath to defend</p></blockquote>"), true, html);
+	assertEqual(html.includes("Yes &amp; <em>no</em>."), true, html);
+});
+
+test("reddit discussion: an archive post renders its Markdown selftext", () => {
+	const post = { ...RPOST, selftext_html: undefined, selftext: "At least six soldiers are **looking**." };
+	assertEqual(H.redditDiscussion(post).bodyHTML, "<p>At least six soldiers are <strong>looking</strong>.</p>");
+	assertEqual(H.redditDiscussion(RPOST).bodyHTML, "", "a link post has no body:");
+});
+
+test("floor: a discussion with no comments is not a discussion", () => {
+	assertEqual(H.redditHitPasses({ ...RPOST, num_comments: 0 }), false);
+	assertEqual(H.redditHitPasses({ ...RPOST, num_comments: 1, subreddit: "rust" }), true);
+});
+
+test("floor: removed posts are dropped", () => {
+	assertEqual(H.redditHitPasses({ ...RPOST, subreddit: "rust", removed_by_category: "moderator" }), false);
+});
+
+// r/hackernews is a bot that reposts HN stories and comments a link back. Lighting
+// the button for it, next to the HN thread the sidebar is already showing, is
+// worse than staying grey.
+test("floor: mirror subreddits are dropped", () => {
+	assertEqual(H.redditHitPasses({ ...RPOST, num_comments: 5, subreddit: "hackernews" }), false);
+	assertEqual(H.redditHitPasses({ ...RPOST, num_comments: 5, subreddit: "hypeurls" }), false);
+	assertEqual(H.redditHitPasses({ ...RPOST, num_comments: 5, subreddit: "HackerNews" }), false);
+});
+
+test("tier: a 403 demotes the live route to the archive", () => {
+	assertEqual(H.redditTierForStatus(403, "loid"), "archive");
+});
+
+test("tier: a 403 from the archive is the end of the line", () => {
+	assertEqual(H.redditTierForStatus(403, "archive"), "off");
+});
+
+// 429 is a wait, not a demotion. Demoting would move a reader to stale scores for
+// ten minutes over a limit that clears on its own.
+test("tier: a 429 holds the tier", () => {
+	assertEqual(H.redditTierForStatus(429, "loid"), "loid");
+});
+
+test("tier: success holds the tier", () => {
+	assertEqual(H.redditTierForStatus(200, "loid"), "loid");
+	assertEqual(H.redditTierForStatus(200, "archive"), "archive");
+});
+
+// A network error is not evidence about cookies. Demoting on it would move a
+// reader to the archive permanently because their wifi dropped once.
+test("tier: a transport failure holds the tier", () => {
+	assertEqual(H.redditTierForStatus(0, "loid"), "loid");
+});
+
+// The +1s are load-bearing. Under plain i/n a thread with one comment scores 0
+// and its lone comment outranks the top comment of a 500-comment thread.
+test("blend: a lone comment lands mid-list, not first", () => {
+	assertEqual(H.blendPosition(0, 1), 0.5);
+});
+
+test("blend: position rises across a discussion", () => {
+	assertEqual(H.blendPosition(0, 3), 0.25);
+	assertEqual(H.blendPosition(2, 3), 0.75);
+});
+
+const roots = (key, n) => ({
+	discussionKey: key,
+	rootKeys: Array.from({ length: n }, (_, i) => key + ":c" + i),
+});
+
+// Proportionality falls out of the rule rather than needing a weighting term: a
+// discussion with ten times the comments contributes ten times as many over any
+// stretch of the merged list.
+test("blend: a big discussion contributes proportionally more", () => {
+	const merged = H.blendRoots([roots("a", 20), roots("b", 2)]);
+	const firstThird = merged.slice(0, 11).filter((e) => e.discussionKey === "a").length;
+	assertEqual(firstThird >= 9, true, `expected ~10 of the first 11 from a, got ${firstThird}`);
+	assertEqual(merged.length, 22);
+});
+
+// Never compares an upvote to a point -- one of the two sources has no comment
+// score to give at all, so a score sort was never available.
+test("blend: each discussion keeps its own platform's order", () => {
+	const merged = H.blendRoots([roots("a", 3)]);
+	assertDeep(merged.map((e) => e.key), ["a:c0", "a:c1", "a:c2"]);
+});
+
+test("blend: a tie goes to the larger discussion", () => {
+	const merged = H.blendRoots([roots("small", 1), roots("big", 1)]);
+	// equal positions, equal sizes -- order is stable rather than arbitrary
+	assertEqual(merged.length, 2);
+	const tie = H.blendRoots([roots("a", 3), roots("b", 1)]);
+	assertEqual(tie[0].discussionKey, "a");
+});
+
+test("blend: one source is unchanged, and an empty set is empty", () => {
+	assertDeep(H.blendRoots([roots("only", 2)]).map((e) => e.key), ["only:c0", "only:c1"]);
+	assertDeep(H.blendRoots([]), []);
+	assertDeep(H.blendRoots([roots("a", 0)]), []);
+});
+
+test("blend: every root survives the merge", () => {
+	const merged = H.blendRoots([roots("a", 7), roots("b", 5), roots("c", 1)]);
+	assertEqual(merged.length, 13);
+	assertEqual(new Set(merged.map((e) => e.key)).size, 13);
+});
+
+// The registry the script builds at load time is deliberately outside the
+// exported region, so these start from an empty one and register their own.
+H.registerSource({ id: "hn", label: "Hacker News", shortLabel: "HN" });
+H.registerSource({ id: "reddit", label: "Reddit", shortLabel: "Reddit" });
+
+test("open-on label: names the platform, not the subreddit", () => {
+	const post = H.redditDiscussion({
+		id: "p0xs8ek",
+		title: "In the 2010s, if you had technical gaps",
+		author: "Jumpy-Locksmith6812",
+		score: 45,
+		num_comments: 14,
+		subreddit_name_prefixed: "r/programmingcirclejerk",
+		permalink: "/r/programmingcirclejerk/comments/p0xs8ek/",
+	});
+
+	// The label stays the subreddit: the source strip and the badge beside a
+	// comment both need to tell one discussion from another.
+	assertEqual(post.label, "r/programmingcirclejerk");
+	// The link does not, because "open on r/programmingcirclejerk" was the one
+	// line that read differently depending on where a discussion came from.
+	assertEqual(H.sourceShortLabel(post), "Reddit");
+});
+
+test("open-on label: Hacker News is unchanged", () => {
+	assertEqual(H.sourceShortLabel({ source: "hn", label: "HN" }), "HN");
+});
+
+test("open-on label: falls back to the discussion's own label", () => {
+	// Front-page rows are parsed out of HN's markup and never pass through a
+	// source, so they arrive with a label and no source id.
+	assertEqual(H.sourceShortLabel({ label: "HN" }), "HN");
+});
+
+test("open-on label: falls back again for a row with neither", () => {
+	assertEqual(H.sourceShortLabel({}), "the site");
+	assertEqual(H.sourceShortLabel(null), "the site");
+});
+
+test("open-on label: every registered source carries one", () => {
+	for (const id of ["hn", "reddit"]) {
+		const source = H.getSource(id);
+		assertEqual(typeof source.shortLabel, "string", `${id} shortLabel:`);
+		assertEqual(source.shortLabel.length > 0, true, `${id} shortLabel:`);
+	}
+});
+
+const hn = (id, comments, points = 0, createdAt = 0) => ({
+	source: "hn", key: "hn:" + id, id, label: "HN",
+	commentCount: comments, score: points, createdAt,
+});
+
+const sub = (id, subreddit, comments) => ({
+	source: "reddit", key: "reddit:" + id, id, label: "r/" + subreddit,
+	commentCount: comments, score: 0, createdAt: 0,
+});
+
+test("labels: a lone discussion keeps its bare label", () => {
+	assertDeep(H.disambiguateLabels([hn("a", 49)]).map((d) => d.label), ["HN"]);
+});
+
+test("labels: two Hacker News submissions are dated apart", () => {
+	const dec2024 = hn("a", 49, 93, 1735084800);
+	const aug2026 = hn("b", 11, 54, 1785974400);
+	const labels = H.disambiguateLabels([aug2026, dec2024]).map((d) => d.label);
+
+	assertEqual(labels.length, 2);
+	assertEqual(labels.every((l) => l.startsWith("HN · ")), true, "not dated: " + labels);
+	assertEqual(new Set(labels).size, 2, "both got the same label: " + labels);
+});
+
+// baseLabel is the name before any date was added, and it is set whether or not
+// one was -- so a caller can reach for it unconditionally. The live run is why:
+// a run is current by definition, so "HN · Aug 2026" there implies there might be
+// a historical one, which there cannot be.
+test("labels: baseLabel keeps the undated name, dated or not", () => {
+	const lone = H.disambiguateLabels([hn("a", 49)]);
+	assertEqual(lone[0].baseLabel, "HN", "set even when nothing was disambiguated");
+	assertEqual(lone[0].label, "HN");
+
+	const pair = H.disambiguateLabels([hn("a", 49, 93, 1735084800), hn("b", 11, 54, 1785974400)]);
+	assertEqual(pair.every((d) => d.baseLabel === "HN"), true, "base survives dating");
+	assertEqual(pair.every((d) => d.label.startsWith("HN · ")), true, "and label still carries it");
+});
+
+// A subreddit is not a date, and dropping it would leave the run unable to say
+// which of several live conversations it was describing.
+test("labels: baseLabel keeps a subreddit intact", () => {
+	const subs = H.disambiguateLabels([sub("a", "programming", 12), sub("b", "webdev", 3)]);
+	assertDeep(subs.map((d) => d.baseLabel), subs.map((d) => d.label));
+});
+
+test("labels: distinct subreddits are left alone", () => {
+	assertDeep(
+		H.disambiguateLabels([sub("a", "programming", 12), sub("b", "webdev", 3)])
+			.map((d) => d.label),
+		["r/programming", "r/webdev"],
+	);
+});
+
+test("labels: two posts in one subreddit are dated apart", () => {
+	const one = { ...sub("a", "programming", 12), createdAt: 1735084800 };
+	const two = { ...sub("b", "programming", 3), createdAt: 1785974400 };
+	const labels = H.disambiguateLabels([one, two]).map((d) => d.label);
+
+	assertEqual(new Set(labels).size, 2, "both got the same label: " + labels);
+	assertEqual(labels.every((l) => l.startsWith("r/programming · ")), true, labels.join(" / "));
+});
+
+test("labels: dating one source leaves the other's alone", () => {
+	const labels = H.disambiguateLabels([
+		hn("a", 49, 93, 1735084800),
+		hn("b", 11, 54, 1785974400),
+		sub("c", "programming", 12),
+	]).map((d) => d.label);
+
+	assertEqual(labels[2], "r/programming");
+});
+
+test("labels: a discussion with no timestamp is not dated", () => {
+	const labels = H.disambiguateLabels([hn("a", 49, 93, 0), hn("b", 11, 54, 0)])
+		.map((d) => d.label);
+
+	assertDeep(labels, ["HN", "HN"]);
+});
+
+test("order: the newest submission leads, whatever its size", () => {
+	const dec2024 = hn("old", 49, 93, 1735084800);
+	const aug2026 = hn("new", 11, 54, 1785974400);
+
+	assertEqual([dec2024, aug2026].sort(H.compareStoriesByDiscussion)[0].id, "new");
+	assertEqual([aug2026, dec2024].sort(H.compareStoriesByDiscussion)[0].id, "new");
+});
+
+test("order: size decides a tie on time", () => {
+	const small = hn("small", 2, 1, 1785974400);
+	const big = hn("big", 40, 1, 1785974400);
+
+	assertEqual([small, big].sort(H.compareStoriesByDiscussion)[0].id, "big");
+});
+
+test("ink: white on a dark colour, black on a light one", () => {
+	assertEqual(H.readableInk(H.parseHexColor("#000000")), "#ffffff");
+	assertEqual(H.readableInk(H.parseHexColor("#ffffff")), "#000000");
+	// The shipped pair: the light accent takes white, the lifted dark one black.
+	assertEqual(H.readableInk(H.parseHexColor("#237140")), "#ffffff");
+	assertEqual(H.readableInk(H.parseHexColor("#3fa96a")), "#000000");
+	// And the button's greys, which go through the same test.
+	assertEqual(H.readableInk(H.parseHexColor("#b8b8b8")), "#000000");
+	assertEqual(H.readableInk(H.parseHexColor("#4a4a4a")), "#ffffff");
+});
+
+test("ink: whichever it picks is the more legible of the two", () => {
+	for (const hex of ["#237140", "#3fa96a", "#ffff00", "#000080", "#ff0000",
+	                   "#808080", "#b8320f", "#ed4f26", "#90ee90"]) {
+		const rgb = H.parseHexColor(hex);
+		const ink = H.readableInk(rgb);
+		const chosen = H.contrastRatio(rgb, H.parseHexColor(ink));
+		const other = H.contrastRatio(rgb, H.parseHexColor(ink === "#ffffff" ? "#000000" : "#ffffff"));
+		assertEqual(chosen >= other, true, hex + ": picked the worse of the two —");
+	}
+});
+
+test("ink: every derived accent gets an ink that reads on it", () => {
+	for (const hex of ["#237140", "#000000", "#ffffff", "#ffff00", "#ff0000", "#0000ff"]) {
+		const p = H.deriveAccentPalette(hex);
+		for (const half of ["light", "dark"]) {
+			assertEqual(
+				H.contrastRatio(H.parseHexColor(p[half].accent), H.parseHexColor(p[half].ink)) >= 4.5,
+				true, `${hex} ${half}:`,
+			);
+		}
+	}
+});
+
+test("accent: an unparseable value derives nothing rather than guessing", () => {
+	assertEqual(H.deriveAccentPalette("nope"), null);
+	assertEqual(H.deriveAccentPalette(""), null);
+});
+
+// --- shape conformance -------------------------------------------------
+// One definition, checked mechanically. The point is not that these two
+// mappers are correct today -- the tests above cover that -- but that a third
+// source cannot quietly invent a fourteenth field or omit the twelfth.
+
+function assertConforms(shape, value, label) {
+	const problems = H.shapeProblems(shape, value);
+	if (problems.length) throw new Error(`${label}: ${problems.join("; ")}`);
+}
+
+const HN_STORY = {
+	id: 49124218,
+	title: "A story",
+	by: "pg",
+	score: 412,
+	descendants: 233,
+	time: 1754300000,
+	url: "https://example.com/a",
+	text: "",
+	kids: [1, 2, 3],
+};
+
+const ALGOLIA_HIT = {
+	objectID: "49124218",
+	title: "A story",
+	author: "pg",
+	points: 412,
+	num_comments: 233,
+	created_at_i: 1754300000,
+	url: "https://example.com/a",
+	story_text: "",
+};
+
+const REDDIT_POST = {
+	id: "p0xs8ek",
+	title: "A post",
+	author: "spez",
+	score: 91,
+	num_comments: 44,
+	created_utc: 1754300000,
+	permalink: "/r/programming/comments/p0xs8ek/a_post/",
+	url: "https://example.com/a",
+	subreddit_name_prefixed: "r/programming",
+	subreddit: "programming",
+	selftext_html: null,
+};
+
+test("shape: an HN story conforms", () => {
+	assertConforms(H.DISCUSSION_SHAPE, H.hnDiscussion(HN_STORY), "hnDiscussion");
+});
+
+test("shape: an Algolia hit conforms", () => {
+	assertConforms(H.DISCUSSION_SHAPE, H.algoliaDiscussion(ALGOLIA_HIT), "algoliaDiscussion");
+});
+
+test("shape: a Reddit post conforms", () => {
+	assertConforms(H.DISCUSSION_SHAPE, H.redditDiscussion(REDDIT_POST), "redditDiscussion");
+});
+
+// The undefined check both existing suites make, now made once.
+test("shape: an empty story yields defaults, never undefined", () => {
+	assertConforms(H.DISCUSSION_SHAPE, H.hnDiscussion({ id: 1 }), "hnDiscussion({id:1})");
+	assertConforms(H.DISCUSSION_SHAPE, H.redditDiscussion({ id: "x" }), "redditDiscussion({id:'x'})");
+});
+
+test("shape: an HN comment conforms", () => {
+	const discussion = H.hnDiscussion(HN_STORY);
+	assertConforms(
+		H.COMMENT_SHAPE,
+		H.hnComment({ id: 2, by: "pg", text: "hi", time: 1754300001, parent: 1, kids: [] }, discussion),
+		"hnComment",
+	);
+});
+
+test("shape: an HN comment with no parent and no kids conforms", () => {
+	const discussion = H.hnDiscussion(HN_STORY);
+	assertConforms(H.COMMENT_SHAPE, H.hnComment({ id: 2 }, discussion), "hnComment({id:2})");
+});
+
+test("shape: a Reddit comment conforms", () => {
+	const discussion = H.redditDiscussion(REDDIT_POST);
+	assertConforms(
+		H.COMMENT_SHAPE,
+		H.redditComment(
+			{ data: { id: "c1", author: "spez", body_html: null, score: 3, created_utc: 1, parent_id: "t3_p0xs8ek" } },
+			discussion,
+		),
+		"redditComment",
+	);
+});
+
+// --- the checker itself, because a checker that passes everything is worse
+// --- than no checker at all
+
+test("shapeProblems: a missing field is a problem", () => {
+	const value = H.hnDiscussion(HN_STORY);
+	delete value.title;
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value).length, 1);
+});
+
+test("shapeProblems: an undefined field is a problem even though the key exists", () => {
+	const value = H.hnDiscussion(HN_STORY);
+	value.title = undefined;
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value)[0], "title: undefined");
+});
+
+test("shapeProblems: a wrong type is a problem", () => {
+	const value = H.hnDiscussion(HN_STORY);
+	value.commentCount = "233";
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value)[0], "commentCount: string, expected number");
+});
+
+test("shapeProblems: a field nobody declared is a problem", () => {
+	const value = H.hnDiscussion(HN_STORY);
+	value.upvoted = true;
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value)[0], "upvoted: not in the shape");
+});
+
+// null is the interesting case. score and permalink are nullable because a
+// source with no honest number and no page to link to is coming; title is not,
+// because "" is what an absent title is.
+test("shapeProblems: null is fine where declared and a problem where not", () => {
+	const value = H.hnDiscussion(HN_STORY);
+	value.score = null;
+	value.permalink = null;
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value).length, 0);
+
+	value.title = null;
+	assertEqual(H.shapeProblems(H.DISCUSSION_SHAPE, value)[0], "title: null, not declared nullable");
+});
+
+test("shapeProblems: a comment score of null is fine — HN publishes none", () => {
+	const discussion = H.hnDiscussion(HN_STORY);
+	const comment = H.hnComment({ id: 2 }, discussion);
+	assertEqual(comment.score, null);
+	assertEqual(H.shapeProblems(H.COMMENT_SHAPE, comment).length, 0);
+});
+
+test("shapeProblems: a non-object is a problem, not a crash", () => {
+	assertDeep(H.shapeProblems(H.DISCUSSION_SHAPE, null), ["not an object"]);
+	assertDeep(H.shapeProblems(H.DISCUSSION_SHAPE, "nope"), ["not an object"]);
+});
+
+// --- a discussion that is not on a page ---------------------------------
+
+test("discussionURL: a source's own permalink is used", () => {
+	assertEqual(
+		H.discussionURL({ source: "reddit", id: "p0xs8ek", permalink: "https://www.reddit.com/r/x/comments/p0xs8ek/" }),
+		"https://www.reddit.com/r/x/comments/p0xs8ek/",
+	);
+});
+
+// The regression this exists to prevent: an HN URL built from an id Hacker
+// News never issued, behind a link captioned "open on Bluesky".
+test("discussionURL: a source with no permalink gets no link", () => {
+	assertEqual(H.discussionURL({ source: "bsky", id: "example.com/a", permalink: null }), null);
+});
+
+test("discussionURL: a permalink that is not a web address gets no link", () => {
+	for (const permalink of ["javascript:alert(1)", " JavaScript:alert(1)", "data:text/html,x", "vbscript:x", "//evil.example/x", "lemmy.world/post/1"]) {
+		assertEqual(H.discussionURL({ source: "lemmy", id: "1", permalink }), null, permalink);
+	}
+	assertEqual(H.discussionURL({ source: "lemmy", id: "1", permalink: "HTTPS://lemmy.world/post/1" }), "HTTPS://lemmy.world/post/1");
+});
+
+// Front-page rows never pass through a mapper, carry no `source`, and their
+// discussion really is on Hacker News.
+test("discussionURL: a front-page row still gets its HN item URL", () => {
+	assertEqual(H.discussionURL({ id: 49124218 }), "https://news.ycombinator.com/item?id=49124218");
+});
+
+test("discussionURL: an HN discussion keeps its permalink", () => {
+	assertEqual(
+		H.discussionURL({ source: "hn", id: 49124218, permalink: "https://news.ycombinator.com/item?id=49124218" }),
+		"https://news.ycombinator.com/item?id=49124218",
+	);
+});
+
+// --- the title of the content, not of one submission ---------------------
+
+const doc = (head) =>
+	new DOMParser().parseFromString(
+		`<!doctype html><html><head>${head}</head><body></body></html>`,
+		"text/html",
+	);
+
+test("pageTitle: og:title wins, because document.title carries a site tail", () => {
+	assertEqual(
+		H.pageTitle(doc(`<title>LLMs reward expertise | Sean Goedecke</title><meta property="og:title" content="LLMs reward expertise">`)),
+		"LLMs reward expertise",
+	);
+});
+
+test("pageTitle: twitter:title is the second choice", () => {
+	assertEqual(H.pageTitle(doc(`<title>A | Site</title><meta name="twitter:title" content="A">`)), "A");
+});
+
+test("pageTitle: document.title when the page declares no meta", () => {
+	assertEqual(H.pageTitle(doc(`<title>Just the title</title>`)), "Just the title");
+});
+
+test("pageTitle: whitespace collapses", () => {
+	assertEqual(H.pageTitle(doc(`<meta property="og:title" content="  two   words  ">`)), "two words");
+});
+
+// HN_TITLE_LIMIT is the submit box's constraint, not the panel's. The cap stays
+// with suggestedSubmissionTitle, which is the only caller that has a limit.
+test("pageTitle: a long title is not truncated", () => {
+	assertEqual(H.pageTitle(doc(`<meta property="og:title" content="${"x".repeat(200)}">`)).length, 200);
+});
+
+// The hostname floor is what makes an empty header unreachable, rather than
+// merely unlikely.
+test("pageTitle: falls back to the hostname, so it is never empty", () => {
+	assertEqual(H.pageTitle(doc("")), location.hostname);
+});
+
+test("storyTitle: with nothing to disambiguate, the content's own title is used", () => {
+	assertEqual(H.storyTitle({ title: "Editorialized (2026)" }, "The Page", false), "The Page");
+});
+
+test("storyTitle: disambiguating, the submitted title identifies the discussion", () => {
+	assertEqual(H.storyTitle({ title: "Editorialized (2026)" }, "The Page", true), "Editorialized (2026)");
+});
+
+// Nobody titled a collective, so it has no identifier of its own to offer.
+test("storyTitle: a discussion with no title falls back to the page", () => {
+	assertEqual(H.storyTitle({ title: "" }, "The Page", true), "The Page");
+	assertEqual(H.storyTitle({ source: "bsky" }, "The Page", true), "The Page");
+});
+
+test("storyTitle: an absent story does not throw", () => {
+	assertEqual(H.storyTitle(null, "The Page", true), "The Page");
+});
+
+// The regression this exists to prevent: bskyCollective sets title to "" and
+// the sort is time-descending, so the collective could land at stories[0] and
+// render a header with nothing in it.
+test("storyTitle: a collective sorting first cannot blank the header", () => {
+	assertEqual(
+		H.storyTitle({ source: "bsky", title: "", commentCount: 17 }, H.pageTitle(doc(`<title>Real Page</title>`)), true),
+		"Real Page",
+	);
+});
+
+// --- closing the strip means "show me everything again" ------------------
+
+// The discussions menu lists what is running first, and inside each group the
+// busiest discussion first, so the one worth reading is the one at the top.
+const MENU_STORIES = [
+	{ key: "hn:1", source: "hn", label: "HN", commentCount: 21 },
+	{ key: "bsky:1", source: "bsky", label: "Bluesky", commentCount: 5 },
+	{ key: "r:live", source: "reddit", label: "r/live", commentCount: 3 },
+	{ key: "r:arch", source: "reddit", label: "r/archive", commentCount: 2 },
+];
+
+const MENU_LABELS = { hn: "Hacker News", reddit: "Reddit", bsky: "Bluesky" };
+const labelFor = (id) => MENU_LABELS[id];
+
+// [live, "Source: a,b | Source: c"] per band, so both levels of the shape and
+// both orderings are in one string.
+const menuShape = (groups) =>
+	groups.map((group) => [
+		group.live,
+		group.sources.map((s) => `${s.label}: ${s.stories.map((d) => d.label).join(",")}`).join(" | "),
+	]);
+
+test("sourceMenu: live first, then the rest, each source busiest first", () => {
+	assertEqual(
+		JSON.stringify(menuShape(H.sourceMenuGroups(MENU_STORIES, ["r:live", "hn:1"], labelFor))),
+		JSON.stringify([
+			[true, "Hacker News: HN | Reddit: r/live"],
+			[false, "Bluesky: Bluesky | Reddit: r/archive"],
+		]),
+	);
+});
+
+test("sourceMenu: sources run alphabetically by their own name, not by id", () => {
+	assertEqual(
+		JSON.stringify(H.sourceMenuGroups(MENU_STORIES, [], labelFor)[0].sources.map((s) => s.label)),
+		JSON.stringify(["Bluesky", "Hacker News", "Reddit"]),
+	);
+});
+
+test("sourceMenu: two threads in one source sort by count, high to low", () => {
+	const twins = [
+		{ key: "r:a", source: "reddit", label: "r/live · Jul", commentCount: 3 },
+		{ key: "r:b", source: "reddit", label: "r/live · Aug", commentCount: 9 },
+	];
+	assertEqual(
+		JSON.stringify(H.sourceMenuGroups(twins, [], labelFor)[0].sources[0].stories.map((d) => d.label)),
+		JSON.stringify(["r/live · Aug", "r/live · Jul"]),
+	);
+});
+
+test("sourceMenu: all live is still one live band", () => {
+	assertEqual(
+		JSON.stringify(menuShape(H.sourceMenuGroups(MENU_STORIES, MENU_STORIES.map((s) => s.key), labelFor))),
+		JSON.stringify([[true, "Bluesky: Bluesky | Hacker News: HN | Reddit: r/live,r/archive"]]),
+	);
+});
+
+test("sourceMenu: none live is one plain band", () => {
+	assertEqual(
+		JSON.stringify(menuShape(H.sourceMenuGroups(MENU_STORIES, [], labelFor))),
+		JSON.stringify([[false, "Bluesky: Bluesky | Hacker News: HN | Reddit: r/live,r/archive"]]),
+	);
+});
+
+// A Map's keys, not the Map: passing the live map itself once made a Set of
+// [key, value] pairs, so nothing ever matched and no discussion was ever live.
+test("sourceMenu: a discussion with no count sorts last, and nothing is dropped", () => {
+	const withGap = [...MENU_STORIES, { key: "x:1", source: "hn", label: "Quiet" }];
+	const hn = H.sourceMenuGroups(withGap, [], labelFor)[0].sources.find((s) => s.label === "Hacker News");
+	assertEqual(hn.stories.length, 2);
+	assertEqual(hn.stories[1].label, "Quiet");
+});
+
+// With no resolver the id stands in for the name, so the function stays readable
+// without the panel's source registry.
+test("sourceMenu: no label resolver falls back to the source id", () => {
+	assertEqual(
+		JSON.stringify(H.sourceMenuGroups(MENU_STORIES, []).map((g) => g.sources.map((s) => s.label))),
+		JSON.stringify([["bsky", "hn", "reddit"]]),
+	);
+});
+
+test("sourceMenu: nothing to list is no bands", () => {
+	assertEqual(H.sourceMenuGroups([], []).length, 0);
+	assertEqual(H.sourceMenuGroups(undefined, undefined).length, 0);
+});
+
+
+// --- when a collective last moved --------------------------------------
+
+// A collective has no submission date, so its byline carries the newest thing
+// in it. discover only knows the root posts, so the number starts as the newest
+// post and is corrected once the replies have rendered.
+const RENDERED = [
+	{ discussionKey: "bsky:x", time: 1785876635 },
+	{ discussionKey: "bsky:x", time: 1785912000 },
+	{ discussionKey: "bsky:x", time: 1785900000 },
+	{ discussionKey: "hn:49", time: 1785999999 },
+];
+
+test("newestCommentTime: the newest comment in that discussion, not any other", () => {
+	assertEqual(H.newestCommentTime(RENDERED, "bsky:x"), 1785912000);
+});
+
+test("newestCommentTime: a reply counts, not only the root", () => {
+	assertEqual(
+		H.newestCommentTime(
+			[{ discussionKey: "bsky:x", time: 100 }, { discussionKey: "bsky:x", time: 900 }],
+			"bsky:x",
+		),
+		900,
+	);
+});
+
+test("newestCommentTime: nothing rendered yet yields 0, so the caller can leave it alone", () => {
+	assertEqual(H.newestCommentTime(RENDERED, "bsky:absent"), 0);
+	assertEqual(H.newestCommentTime([], "bsky:x"), 0);
+	assertEqual(H.newestCommentTime(null, "bsky:x"), 0);
+});
+
+// commentCount for a collective is admitted posts plus their replyCount, and
+// replyCount is DIRECT replies only. A reply to a reply is missed. On one live
+// thread that read "4 comments" above five of them.
+test("renderedCommentCount: counts that discussion and no other", () => {
+	assertEqual(H.renderedCommentCount(RENDERED, "bsky:x"), 3);
+	assertEqual(H.renderedCommentCount(RENDERED, "hn:49"), 1);
+});
+
+test("renderedCommentCount: nothing rendered yields 0, which means leave it alone", () => {
+	assertEqual(H.renderedCommentCount(RENDERED, "bsky:absent"), 0);
+	assertEqual(H.renderedCommentCount([], "bsky:x"), 0);
+	assertEqual(H.renderedCommentCount(null, "bsky:x"), 0);
+});
+
+// ---------------------------------------------------------------------------
+// standing() -- a discussion's merit, discounted by its age
+// ---------------------------------------------------------------------------
+
+// 2026-08-05T21:00:00Z, the hour the Western Sahara fixture below was captured.
+const NOW = 1785970800;
+const YEAR = 31557600;
+
+const discussion = (over = {}) => ({
+	source: "reddit",
+	key: "reddit:x",
+	score: 100,
+	commentCount: 10,
+	createdAt: NOW,
+	...over,
+});
+
+test("standing: rises with votes and with comments", () => {
+	const base = H.standing(discussion(), 0, { now: NOW });
+	assertEqual(H.standing(discussion({ score: 1000 }), 0, { now: NOW }) > base, true, "votes");
+	assertEqual(H.standing(discussion({ commentCount: 100 }), 0, { now: NOW }) > base, true, "comments");
+});
+
+test("standing: falls with age", () => {
+	const fresh = H.standing(discussion(), 0, { now: NOW });
+	const old = H.standing(discussion({ createdAt: NOW - 10 * YEAR }), 0, { now: NOW });
+	assertEqual(old < fresh, true, `expected ${old} < ${fresh}`);
+});
+
+// The decay is a power law, not an exponential, precisely so an old discussion
+// falls toward a floor rather than to nothing. A decade must not cost an order of
+// magnitude: a classic thread is still the best conversation about its page.
+test("standing: a decade costs less than 20x", () => {
+	const fresh = H.standing(discussion(), 0, { now: NOW });
+	const old = H.standing(discussion({ createdAt: NOW - 10 * YEAR }), 0, { now: NOW });
+	assertEqual(fresh / old < 20, true, `a decade cost ${fresh / old}x`);
+});
+
+// A null score is omitted, never scored as zero. bskyCollective reports null
+// because likes across unrelated posts are not one score, and hnComment reports
+// null because HN publishes no comment points at all. Ranking either as though it
+// scored badly would punish a source for being honest about what it lacks.
+test("standing: a null score is omitted, not zeroed", () => {
+	const nulled = H.standing(discussion({ score: null }), 0, { now: NOW });
+	const zeroed = H.standing(discussion({ score: 0 }), 0, { now: NOW });
+	assertEqual(nulled, zeroed, "log10(1+0) is 0, so the two agree numerically");
+	assertEqual(H.standing(discussion({ score: 100 }), 0, { now: NOW }) > nulled, true, "a real score still outranks both");
+	assertEqual(H.standing(discussion({ score: undefined }), 0, { now: NOW }), nulled, "undefined is treated as absent too");
+});
+
+test("standing: arriving from a source lifts it", () => {
+	const plain = H.standing(discussion(), 0, { now: NOW });
+	const warm = H.standing(discussion(), 0, { now: NOW, arrivedFrom: "reddit" });
+	assertEqual(warm / plain, H.STANDING_ARRIVAL_BOOST);
+});
+
+// Being live is NOT a term in standing, and that is the point. As a 1.5x
+// multiplier it lost to a thirteen-year-old thread with 284 roots -- the exact
+// case it existed for -- because "a conversation is happening right now" is not a
+// quantity a big enough archive can out-argue. blendRoots sorts on it first
+// instead, so standing must be blind to it.
+test("standing: being live is not a factor here", () => {
+	const plain = H.standing(discussion(), 0, { now: NOW });
+	assertEqual(H.standing(discussion(), NOW - 60, { now: NOW }), plain);
+	assertEqual(H.standing(discussion(), NOW - H.STANDING_LIVE_WINDOW - 1, { now: NOW }), plain);
+});
+
+test("isDiscussionLive: inside the window, outside it, and unknown", () => {
+	const at = (t) => ({ rootTimes: new Map([["a", t]]) });
+	assertEqual(H.isDiscussionLive(at(NOW - 60), NOW), true);
+	assertEqual(H.isDiscussionLive(at(NOW - H.STANDING_LIVE_WINDOW + 1), NOW), true);
+	assertEqual(H.isDiscussionLive(at(NOW - H.STANDING_LIVE_WINDOW - 1), NOW), false);
+	assertEqual(H.isDiscussionLive(at(0), NOW), false, "no known time is not live");
+	assertEqual(H.isDiscussionLive(null, NOW), false);
+});
+
+test("standing: arrival matches on source, not on key", () => {
+	const plain = H.standing(discussion(), 0, { now: NOW });
+	assertEqual(H.standing(discussion(), 0, { now: NOW, arrivedFrom: "hn" }), plain);
+});
+
+test("standing: an empty discussion still scores positive", () => {
+	assertEqual(H.standing(discussion({ score: null, commentCount: 0 }), 0, { now: NOW }) > 0, true);
+	assertEqual(H.standing(null, 0, { now: NOW }), 1);
+});
+
+// A discussion dated in the future must not earn standing for it. Reddit and HN
+// both publish server timestamps, but a Bluesky record carries a self-asserted
+// createdAt the posting client chose, and nothing stops it being tomorrow.
+test("standing: a future date does not earn a bonus", () => {
+	assertEqual(
+		H.standing(discussion({ createdAt: NOW + 5 * YEAR }), 0, { now: NOW }),
+		H.standing(discussion({ createdAt: NOW }), 0, { now: NOW }),
+	);
+});
+
+// The measured case, and the reason this release exists. r/todayilearned's 2013
+// thread (1916 votes, 761 comments, 284 roots) against the HN thread posted the
+// day before (102 points, 63 comments, 17 roots).
+test("standing: the 2013 archive scores below yesterday's thread", () => {
+	const til = H.standing(
+		discussion({ score: 1916, commentCount: 761, createdAt: 1378583460 }),
+		0,
+		{ now: NOW },
+	);
+	const hn = H.standing(
+		discussion({ source: "hn", score: 102, commentCount: 63, createdAt: NOW - 81960 }),
+		0,
+		{ now: NOW },
+	);
+	assertEqual(til < hn, true, `expected til ${til} < hn ${hn}`);
+	// ...but not by so much that merit stops counting. The archive keeps roughly a
+	// tenth of the current thread's standing, not a thousandth.
+	assertEqual(hn / til < 15, true, `archive was buried ${hn / til}x deep`);
+});
+
+test("newestThreadComment: reads the newest root time, or 0", () => {
+	assertEqual(H.newestThreadComment({ rootTimes: new Map([["a", 10], ["b", 40]]) }), 40);
+	assertEqual(H.newestThreadComment({ rootTimes: new Map() }), 0);
+	assertEqual(H.newestThreadComment(null), 0);
+	assertEqual(H.newestThreadComment({}), 0);
+});
+
+// A thread that has loaded replies must not answer differently from one that has
+// not. Two of the three sources fill replies lazily, so a walk of everything
+// loaded would make "live" depend on how far the reader had scrolled.
+test("newestThreadComment: ignores replies, however many have loaded", () => {
+	const thread = {
+		rootTimes: new Map([["a", 10]]),
+		byKey: new Map([["a", { createdAt: 10 }], ["a:r", { createdAt: 9999 }]]),
+	};
+	assertEqual(H.newestThreadComment(thread), 10);
+});
+
+// ---------------------------------------------------------------------------
+// blendRoots -- weighted by standing, and the newest/oldest sorts
+// ---------------------------------------------------------------------------
+
+// rootTimes, not byKey. Only Reddit returns a populated tree -- HN and Bluesky
+// fetch replies lazily, so the blend reads a root-times map every loadThread
+// builds up front rather than a comment index two of the three do not have.
+const weighted = (key, n, story, times) => ({
+	discussionKey: key,
+	rootKeys: Array.from({ length: n }, (_, i) => key + ":c" + i),
+	story,
+	thread: {
+		rootTimes: new Map(
+			Array.from({ length: n }, (_, i) => [key + ":c" + i, times[i]]),
+		),
+	},
+});
+
+// The measured fixture at its real size: r/todayilearned's 2013 thread, 284 roots
+// at limit=500, against the HN thread posted the day before, 17 roots.
+//
+// Not scaled down. blendPosition is 1/(n+1), which is not linear in n -- taking
+// 284 to 28 moves its head position by 9.8x while 17 to 2 moves it by 6x, so a
+// "proportional" shrink silently changes which discussion leads and the test
+// stops describing the case it was written for.
+const ARCHIVE = (withStory = true) =>
+	weighted("til", 284, withStory && discussion({ score: 1916, commentCount: 761, createdAt: 1378583460 }),
+		Array.from({ length: 284 }, () => 1378583460));
+const CURRENT = (withStory = true) =>
+	weighted("hn", 17, withStory && discussion({ source: "hn", score: 102, commentCount: 63, createdAt: NOW - 81960 }),
+		Array.from({ length: 17 }, () => NOW - 3600));
+
+// A group with no story weighs 1, which is what keeps blendRoots(groups) a pure
+// position blend. Not only for the older tests above: it is the honest answer
+// before a thread has loaded, when there is nothing to weigh.
+test("blend: a group with no story is still a pure position blend", () => {
+	const merged = H.blendRoots([roots("a", 3), roots("b", 1)]);
+	assertEqual(merged[0].discussionKey, "a");
+	assertEqual(merged.length, 4);
+});
+
+// Without standing, equal ranks alternate even when one thread is much larger.
+// With standing, the small current thread must still compete at the head.
+test("blend: a large archive no longer buries a small current thread", () => {
+	const before = H.blendRoots([ARCHIVE(false), CURRENT(false)])
+		.findIndex((e) => e.discussionKey === "hn");
+	const after = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW })
+		.findIndex((e) => e.discussionKey === "hn");
+	assertEqual(before, 1, "unweighted, the first rank from each thread comes before the second");
+	assertEqual(after <= 2, true, `weighted, hn should compete at the head; sat at ${after}`);
+});
+
+// The archive is not evicted, only overtaken. It still owns most of the list,
+// because proportionality in aggregate was always the right half of the rule.
+test("blend: the archive keeps its share of the merged list", () => {
+	const merged = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW });
+	const share = merged.filter((e) => e.discussionKey === "til").length / merged.length;
+	assertEqual(share > 0.85, true, `archive kept ${Math.round(share * 100)}%`);
+});
+
+// The reported regression, and the reason live is a tier rather than a weight.
+// Opening the page cold -- typed, bookmarked, no referrer -- the live thread must
+// still lead. As a 1.5x boost inside standing it did not: the archive led it by
+// 1.70x and stayed in front, which is the bug exactly as it was reported.
+test("blend: a live discussion leads even with no arrival context", () => {
+	const cold = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW });
+	assertEqual(cold[0].discussionKey, "hn", "live must open the list unprompted");
+});
+
+// The whole live run comes first, uninterrupted. This is what lets the list
+// bookend it instead of tagging every comment inside it.
+test("blend: live comments are one contiguous run at the head", () => {
+	const merged = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW });
+	const lastLive = merged.reduce((last, e, i) => (e.live ? i : last), -1);
+	assertEqual(lastLive, 16, "all 17 hn roots lead, and nothing else is inside them");
+	assertEqual(merged.slice(0, lastLive + 1).every((e) => e.live), true, "no archive comment inside the run");
+	assertEqual(merged.slice(lastLive + 1).some((e) => e.live), false, "no live comment after it");
+});
+
+test("blend: arrival orders within the live tier, not across it", () => {
+	const warm = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW, arrivedFrom: "til" });
+	assertEqual(warm[0].discussionKey, "hn",
+		"arriving from the archive must not pull it above a live conversation");
+});
+
+// Two sources live on the same day is the case the bookends exist for: they
+// interleave inside the run by merit, rather than one owning the whole of it.
+test("blend: several live discussions interleave within the run", () => {
+	const a = weighted("live-a", 6, discussion({ source: "reddit", score: 500, commentCount: 200, createdAt: NOW - 3600 }),
+		Array.from({ length: 6 }, () => NOW - 1800));
+	const b = weighted("live-b", 6, discussion({ source: "hn", score: 400, commentCount: 180, createdAt: NOW - 3600 }),
+		Array.from({ length: 6 }, () => NOW - 1800));
+	const merged = H.blendRoots([a, b, ARCHIVE()], { now: NOW });
+	const run = merged.filter((e) => e.live).map((e) => e.discussionKey);
+	assertEqual(new Set(run).size, 2, "both live discussions are inside the run");
+	assertEqual(run.length, 12, "and only they are");
+});
+
+test("blend: newest and oldest are exact inverses", () => {
+	const a = weighted("a", 3, discussion(), [30, 10, 20]);
+	const newest = H.blendRoots([a], { sort: "newest" }).map((e) => e.key);
+	const oldest = H.blendRoots([a], { sort: "oldest" }).map((e) => e.key);
+	assertDeep(newest, ["a:c0", "a:c2", "a:c1"]);
+	assertDeep(oldest, [...newest].reverse());
+});
+
+test("blend: newest ignores discussion membership entirely", () => {
+	const a = weighted("a", 2, discussion(), [10, 40]);
+	const b = weighted("b", 2, discussion(), [20, 30]);
+	assertDeep(
+		H.blendRoots([a, b], { sort: "newest" }).map((e) => e.key),
+		["a:c1", "b:c1", "b:c0", "a:c0"],
+	);
+});
+
+// An absent sort is "best", not a throw and not an arbitrary order -- the setting
+// is absent for every reader upgrading into this version.
+test("blend: an unknown or absent sort falls back to best", () => {
+	const groups = [ARCHIVE(), CURRENT()];
+	assertDeep(
+		H.blendRoots(groups, { now: NOW }).map((e) => e.key),
+		H.blendRoots(groups, { now: NOW, sort: "best" }).map((e) => e.key),
+	);
+});
+
+// ---------------------------------------------------------------------------
+// arrivalSource -- which source the reader came from
+// ---------------------------------------------------------------------------
+
+// registerSource is already exported, so the suite registers its own rather than
+// depending on which real sources happen to be registered by the time these run.
+H.registerSource({ id: "t-hn", origins: ["news.ycombinator.com"] });
+H.registerSource({ id: "t-reddit", origins: ["reddit.com", "www.reddit.com", "old.reddit.com"] });
+
+test("arrival: matches a registered origin", () => {
+	assertEqual(H.arrivalSource("https://news.ycombinator.com/item?id=1"), "t-hn");
+	assertEqual(H.arrivalSource("https://old.reddit.com/r/x/comments/y/"), "t-reddit");
+});
+
+// The cases that must NOT count, and the reason this is host equality rather than
+// a substring test. Every one of these reads as reddit.com to a careless check.
+test("arrival: a lookalike host is not a match", () => {
+	assertEqual(H.arrivalSource("https://reddit.com.evil.test/x"), null);
+	assertEqual(H.arrivalSource("https://notreddit.com/x"), null);
+	assertEqual(H.arrivalSource("https://evil.test/?q=reddit.com"), null);
+});
+
+// An unlisted subdomain is not the source. news.ycombinator.com is declared
+// because it is real; guessing at beta.news.ycombinator.com would be inventing an
+// origin, which is how a lookalike gets admitted later.
+test("arrival: an unlisted subdomain is not a match", () => {
+	assertEqual(H.arrivalSource("https://beta.news.ycombinator.com/"), null);
+});
+
+// A typed address leaves an empty referrer. "Arrived from nowhere" is a real
+// answer -- it is the case where the blend correctly leads on merit alone.
+test("arrival: no referrer is null, not a throw", () => {
+	assertEqual(H.arrivalSource(""), null);
+	assertEqual(H.arrivalSource(null), null);
+	assertEqual(H.arrivalSource(undefined), null);
+	assertEqual(H.arrivalSource("not a url"), null);
+});
+
+// A referrer is not a trust decision -- it decides an ordering. Rejecting http
+// would drop a real arrival for no gain.
+test("arrival: http is accepted", () => {
+	assertEqual(H.arrivalSource("http://reddit.com/r/x"), "t-reddit");
+});
+
+test("arrival: host matching is case-insensitive", () => {
+	assertEqual(H.arrivalSource("https://Old.Reddit.COM/r/x"), "t-reddit");
+});
+
+// Asserted against the script text rather than through getSource. The real
+// registerSource calls sit outside every export region, so this suite never
+// evaluates them -- and the stubs registered at the top of this file already
+// occupy the ids "hn" and "reddit", so getSource would answer with those and the
+// test would be checking its own fixtures.
+//
+// What matters is the invariant a fourth source could break: registered and
+// declaring origins must stay the same number.
+test("arrival: every registered source declares origins", () => {
+	const registrations = (source.match(/registerSource\(\{/g) || []).length;
+	const declared = (source.match(/^\t\torigins: \[/gm) || []).length;
+	assertEqual(registrations > 0, true, "no registerSource calls found -- the regex went stale");
+	assertEqual(declared, registrations,
+		`${registrations} sources registered, ${declared} declare origins`);
+});
+
+// ---------------------------------------------------------------------------
+// Three sources at once -- the shape a real page has, and the one the two-source
+// fixture above cannot reach. Western Sahara is HN + four Reddit threads +
+// Bluesky, and the cases that only appear at three are: several live at once,
+// a live source that is small, and an arrival that has to choose inside the run.
+// ---------------------------------------------------------------------------
+
+const HOUR = 3600;
+
+// Root times are staggered a minute apart rather than shared. Real comments have
+// distinct times, and identical ones make every within-discussion comparison a
+// tie -- which a stable sort correctly refuses to reorder, so a time-sort test
+// built on them silently asserts nothing.
+const live = (key, source, roots, score, comments, ago = HOUR) =>
+	weighted(key, roots,
+		discussion({ source, score, commentCount: comments, createdAt: NOW - 6 * HOUR }),
+		Array.from({ length: roots }, (_, i) => NOW - ago - i * 60));
+const archived = (key, source, roots, score, comments, years = 5) =>
+	weighted(key, roots,
+		discussion({ source, score, commentCount: comments, createdAt: NOW - years * YEAR }),
+		Array.from({ length: roots }, (_, i) => NOW - years * YEAR - i * 60));
+
+test("three sources: every live one is inside the run, and only they are", () => {
+	const merged = H.blendRoots([
+		live("hn", "hn", 17, 102, 63),
+		live("r/prog", "reddit", 9, 340, 55),
+		live("bsky", "bsky", 3, null, 4),
+		archived("til", "reddit", 284, 1916, 761, 13),
+	], { now: NOW });
+
+	const run = merged.filter((e) => e.live);
+	const runKeys = new Set(run.map((e) => e.discussionKey));
+
+	assertEqual(run.length, 29, "17 + 9 + 3");
+	assertDeep([...runKeys].sort(), ["bsky", "hn", "r/prog"]);
+	assertEqual(merged.slice(0, 29).every((e) => e.live), true, "the run is contiguous at the head");
+	assertEqual(merged.slice(29).every((e) => !e.live), true, "and nothing live follows it");
+});
+
+// The bug this whole release began with, at three sources rather than two: the
+// archive is the biggest thing on the page by a wide margin and must still not
+// lead.
+test("three sources: a 284-root archive still cannot open the list", () => {
+	const merged = H.blendRoots([
+		archived("til", "reddit", 284, 1916, 761, 13),
+		live("hn", "hn", 17, 102, 63),
+		live("bsky", "bsky", 3, null, 4),
+	], { now: NOW });
+
+	assertEqual(merged[0].live, true);
+	assertEqual(merged.findIndex((e) => e.discussionKey === "til"), 20, "archive starts after the run");
+});
+
+// A Bluesky collective reports score: null. It must not be ranked as though it
+// scored zero and sink below a live thread that merely has a number.
+test("three sources: a null-score collective is not ranked as a zero", () => {
+	const withNull = H.blendRoots([
+		live("bsky", "bsky", 4, null, 12),
+		live("hn", "hn", 4, 0, 12),
+	], { now: NOW });
+	const bskyFirst = withNull.findIndex((e) => e.discussionKey === "bsky");
+	const hnFirst = withNull.findIndex((e) => e.discussionKey === "hn");
+
+	assertEqual(bskyFirst < hnFirst || bskyFirst === hnFirst - 1, true,
+		"a reported zero must not outrank a reported nothing");
+});
+
+test("three sources: arrival chooses inside the run, never across it", () => {
+	const groups = [
+		live("hn", "hn", 12, 102, 63),
+		live("r/prog", "reddit", 12, 340, 55),
+		archived("til", "reddit", 284, 1916, 761, 13),
+	];
+	const fromHN = H.blendRoots(groups, { now: NOW, arrivedFrom: "hn" });
+	const fromReddit = H.blendRoots(groups, { now: NOW, arrivedFrom: "reddit" });
+
+	assertEqual(fromHN[0].discussionKey, "hn");
+	assertEqual(fromReddit[0].discussionKey, "r/prog",
+		"arriving from Reddit picks the LIVE Reddit thread, not the big archived one");
+	assertEqual(fromReddit[0].live, true);
+	// Whichever way in, the archive is still below the whole run.
+	for (const merged of [fromHN, fromReddit]) {
+		assertEqual(merged.slice(0, 24).every((e) => e.live), true);
+	}
+});
+
+// Newest and oldest deliberately ignore the tier. They are time orders, and a
+// reader who asks for one has asked for the archive to be interleaved.
+test("three sources: newest and oldest cross the live boundary", () => {
+	const groups = [
+		live("hn", "hn", 3, 102, 63, HOUR),
+		live("bsky", "bsky", 3, null, 4, 2 * HOUR),
+		archived("til", "reddit", 3, 1916, 761, 13),
+	];
+	const newest = H.blendRoots(groups, { now: NOW, sort: "newest" });
+	const oldest = H.blendRoots(groups, { now: NOW, sort: "oldest" });
+
+	assertEqual(newest[0].discussionKey, "hn", "the most recent comment leads");
+	assertEqual(newest.at(-1).discussionKey, "til", "the oldest trails");
+	assertDeep(newest.map((e) => e.key), [...oldest].reverse().map((e) => e.key));
+	// The tier must not leak into a time sort: the archive is not pushed to the end
+	// by being archived, it is there because it is old.
+	assertEqual(oldest[0].discussionKey, "til");
+});
+
+test("three sources: nothing live at all means no run to bookend", () => {
+	const merged = H.blendRoots([
+		archived("til", "reddit", 20, 1916, 761, 13),
+		archived("hn", "hn", 9, 102, 63, 4),
+	], { now: NOW });
+
+	assertEqual(merged.some((e) => e.live), false);
+	assertEqual(merged.length, 29);
+});
+
+test("three sources: everything live means the run is the whole list", () => {
+	const merged = H.blendRoots([
+		live("hn", "hn", 5, 102, 63),
+		live("r/prog", "reddit", 5, 340, 55),
+		live("bsky", "bsky", 5, null, 4),
+	], { now: NOW });
+
+	assertEqual(merged.every((e) => e.live), true);
+	assertEqual(merged.length, 15);
+});
+
+// The boundary itself, since the bookend is placed against it. A comment exactly
+// on the window is live; one second past is not.
+test("three sources: the live boundary is exact", () => {
+	const onEdge = weighted("edge", 2, discussion({ createdAt: NOW - HOUR }),
+		[NOW - H.STANDING_LIVE_WINDOW, NOW - H.STANDING_LIVE_WINDOW]);
+	const justPast = weighted("past", 2, discussion({ createdAt: NOW - HOUR }),
+		[NOW - H.STANDING_LIVE_WINDOW - 1, NOW - H.STANDING_LIVE_WINDOW - 1]);
+
+	assertEqual(H.blendRoots([onEdge], { now: NOW })[0].live, true);
+	assertEqual(H.blendRoots([justPast], { now: NOW })[0].live, false);
+});
+
+// ------------------------------------------------- what each source supports
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

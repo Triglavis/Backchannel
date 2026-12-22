@@ -13,6 +13,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  EQUIVALENCY_SHARDS: 4
+
 jobs:
   regression:
     runs-on: ubuntu-latest
@@ -21,6 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit]
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: tests
@@ -36,27 +40,27 @@ jobs:
       - run: npm ci
       - id: browser
         run: npx playwright install --with-deps ${{ matrix.browser }}
-      - if: matrix.browser == 'chromium'
+      - if: matrix.browser == 'chromium' && matrix.shard == 1
         run: npm run test:core
       - name: Run browser fixtures and record individual results
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         run: npm run test:capture
         env:
           CAPTURE_ENGINES: ${{ matrix.browser }}
-          CAPTURE_CONCURRENCY: ${{ matrix.browser == 'firefox' && '2' || '1' }}
+          CAPTURE_SHARD: ${{ matrix.shard }}
           EQUIVALENCY_RESULTS: ${{ runner.temp }}/equivalency
       - name: Upload observed test results
         if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: equivalency-events-${{ matrix.browser }}
-          path: ${{ runner.temp }}/equivalency/${{ matrix.browser }}.jsonl
+          name: equivalency-events-${{ matrix.browser }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/equivalency/${{ matrix.browser }}-${{ matrix.shard }}.jsonl
           if-no-files-found: error
           overwrite: true
           retention-days: 7
 
   account:
-    name: Account Worker
+    name: Account contract
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -102,13 +106,6 @@ jobs:
           EQUIVALENCY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           REGRESSION_JOB: ${{ needs.regression.result }}
           ACCOUNT_JOB: ${{ needs.account.result }}
-          # Native jobs and the combined report run in the private Apple project.
-          APPLE_NATIVE: unavailable
-          APPLE_PACKAGED_SAFARI: unavailable
-          APPLE_MAC_UI: unavailable
-          APPLE_IPHONE_UI: unavailable
-          APPLE_IPAD_UI: unavailable
-          APPLE_BUILDS: unavailable
       - name: Upload the full workflow and test matrix
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

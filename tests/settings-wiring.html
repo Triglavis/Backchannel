@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere settings wiring — every checkbox is reachable from all three places</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+A settings checkbox has to be in three places at once: the panel markup, the
+<code>settingsInputs</code> map that puts its stored value back when the panel
+opens, and <code>DEFAULT_SETTINGS</code>. Missing the second is invisible — the
+box works, saves, and then reads as unchecked the next time the panel is opened.
+This suite reads the markup and asks the other two about every box it finds.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const lines = src.split("\n");
+
+// DEFAULT_SETTINGS is a plain literal; the region harness reaches it.
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	return parts.join("\n");
+}
+
+// settingsInputs is nested three tabs deep inside wireSettingsPanel, so the
+// close line is matched at the declaration's own indentation rather than at one
+// tab.
+function literalBlock(name) {
+	const at = lines.findIndex((line) => new RegExp(`^\\t+const ${name} = `).test(line));
+
+	if (at < 0) throw new Error("no " + name);
+
+	const indent = /^(\t+)/.exec(lines[at])[1];
+	const closes = new RegExp(`^${indent}[\\])}]*;\\s*$`);
+	const end = lines.findIndex((line, i) => i > at && closes.test(line));
+
+	if (end < 0) throw new Error(name + " never closes");
+
+	return lines.slice(at, end + 1).join("\n");
+}
+
+function singleLineConst(name) {
+	const line = lines.find((l) => new RegExp(`^\\tconst ${name} = `).test(l));
+
+	if (!line) throw new Error("no " + name);
+
+	return line;
+}
+
+// DEFAULT_SETTINGS names two constants for its button defaults; without them the
+// literal throws, which reads as "no settings found" rather than "the harness
+// could not build".
+const H = new Function(
+	`${singleLineConst("BUTTON_SIZE_DEFAULT")}
+	${singleLineConst("BUTTON_MARK_DEFAULT")}
+	${literalBlock("DEFAULT_SETTINGS")}
+	${literalBlock("HINTED_SETTINGS")}
+	return { DEFAULT_SETTINGS, HINTED_SETTINGS };`,
+)();
+
+const flatInputs = literalBlock("settingsInputs").replace(/\s+/g, " ");
+
+const checkboxes = [];
+
+lines.forEach((line, index) => {
+	const match = /<input id="([^"]+)" data-setting="(\w+)" type="checkbox">/.exec(line);
+
+	if (match) {
+		checkboxes.push({ id: match[1], key: match[2], line: index });
+	}
+});
+
+// The element that follows the checkbox's own label, so "has a hint" is read
+// from the markup rather than listed by hand.
+function followsWithHint(at) {
+	const close = lines.findIndex((line, i) => i > at && line.trim() === "</label>");
+
+	if (close < 0) return false;
+
+	for (let i = close + 1; i < lines.length; i += 1) {
+		if (!lines[i].trim()) continue;
+
+		return lines[i].includes('class="settings-option-hint"');
+	}
+
+	return false;
+}
+
+let passed = 0;
+let failed = 0;
+const report = [];
+
+function escape(text) {
+	return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+function test(name, condition, detail = "") {
+	if (condition) {
+		passed += 1;
+		report.push(`<span class="pass">ok</span>   ${escape(name)}`);
+		return;
+	}
+
+	failed += 1;
+	report.push(`<span class="fail">FAIL</span> ${escape(name)}${detail ? "\n       " + escape(detail) : ""}`);
+}
+
+// A floor, not a count: this is here so a broken regex cannot pass by finding
+// nothing. Pinning the exact number instead just breaks every time a setting is
+// added or removed, which is what it did.
+test(
+	"the markup has checkboxes to check at all",
+	checkboxes.length >= 6 && checkboxes.some((box) => box.key === "annotations"),
+	`found ${checkboxes.length}: ${checkboxes.map((b) => b.key).join(", ")}`,
+);
+test("settingsInputs was found in the source", flatInputs.includes("shadow.querySelector"));
+
+for (const box of checkboxes) {
+	test(
+		`${box.key} is in settingsInputs, so the panel reopens with its real value`,
+		new RegExp(`\\b${box.key}:\\s*shadow\\.querySelector\\(\\s*"#${box.id}"`).test(flatInputs),
+		`no "${box.key}: shadow.querySelector(\"#${box.id}\")" entry`,
+	);
+
+	test(
+		`${box.key} has a default`,
+		Object.prototype.hasOwnProperty.call(H.DEFAULT_SETTINGS, box.key),
+		`DEFAULT_SETTINGS has no ${box.key}`,
+	);
+
+	const hinted = H.HINTED_SETTINGS.has(box.key);
+	const hasHint = followsWithHint(box.line);
+
+	test(
+		`${box.key} ${hasHint ? "has a hint, so it is in HINTED_SETTINGS" : "has no hint, so it is not in HINTED_SETTINGS"}`,
+		hinted === hasHint,
+		hasHint
+			? "its hint never dims once the option is on"
+			: "it is listed as hinted but has no hint to sync",
+	);
+}
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = report.join("\n");
+</script>
+</body>
+</html>

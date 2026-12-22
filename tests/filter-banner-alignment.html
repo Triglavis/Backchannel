@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere filter banner alignment tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// Mounts the real panel stylesheet over the focused-discussion banner and its
+// real neighbors, and reads back where each starts. The banner sits directly
+// under the page header, on the same edge the header and the LIVE mark share —
+// not out on the comment text column (#114).
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+function stripHoles(raw) {
+	let css = "", depth = 0;
+	for (let i = 0; i < raw.length; i++) {
+		if (raw[i] === "$" && raw[i + 1] === "{") { depth++; i++; continue; }
+		if (depth) { if (raw[i] === "{") depth++; else if (raw[i] === "}") depth--; continue; }
+		css += raw[i];
+	}
+	return css;
+}
+
+function namedCSS(name) {
+	const marker = "const " + name + " = `";
+	const at = source.indexOf(marker);
+	if (at < 0) throw new Error("no " + name);
+	const start = at + marker.length;
+	return stripHoles(source.slice(start, source.indexOf("`", start)));
+}
+
+const anchor = source.indexOf("#panel {");
+const open = source.lastIndexOf("<style>", anchor);
+const close = source.indexOf("</style>", open);
+const css =
+	["THEME_CSS", "CHROME_CSS"].map(namedCSS).join("\n") +
+	"\n" +
+	stripHoles(source.slice(open + "<style>".length, close));
+
+const host = document.createElement("div");
+host.style.width = "420px";
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+
+root.innerHTML = `<style>${css}</style>
+<div id="panel">
+<div id="comments">
+<div class="submission-detail">
+<div class="page-header" id="page-header">
+<div class="page-header-title">An article the page is about</div>
+<div class="page-header-meta">3 discussions | 120 comments</div>
+</div>
+</div>
+<div id="filter-banner" class="filter-banner">
+<div class="filter-banner-head" id="banner-head">
+<span class="filter-banner-title">Focused discussion</span><button id="clear-filter" class="filter-banner-icon" type="button" aria-label="Show all comments"></button>
+</div>
+<div id="filter-banner-quote" class="filter-banner-quote"><span class="filter-banner-author">someone</span>A quoted line long enough to wrap.</div>
+</div>
+<div id="comments-content">
+<div class="top-level-comments">
+<div class="live-bookend live-bookend-open"><span class="live-bookend-mark" id="live-mark">LIVE</span><span class="live-bookend-text">a discussion</span></div>
+<div class="comment"><div class="comment-layout"><span class="comment-vote-slot"></span><div class="comment-main">
+<div class="meta" id="comment-meta"><a href="#">someone</a> <span class="item-age">2 hours ago</span></div>
+<div class="comment-content"><div class="text">A comment to judge the columns against.</div></div>
+</div></div></div>
+</div>
+</div>
+</div>
+</div>`;
+
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + detail); }
+};
+
+const left = (el) => el.getBoundingClientRect().left;
+
+const bannerTitle = left(root.getElementById("banner-head"));
+const bannerQuote = left(root.getElementById("filter-banner-quote"));
+const pageHeader = left(root.getElementById("page-header"));
+const liveMark = left(root.getElementById("live-mark"));
+const commentMeta = left(root.getElementById("comment-meta"));
+
+lines.push("");
+lines.push(`banner bar    ${bannerTitle.toFixed(2)}`);
+lines.push(`banner quote  ${bannerQuote.toFixed(2)}`);
+lines.push(`page header   ${pageHeader.toFixed(2)}`);
+lines.push(`LIVE mark     ${liveMark.toFixed(2)}`);
+lines.push(`comment meta  ${commentMeta.toFixed(2)}`);
+lines.push("");
+
+test("the banner's bar starts where the page header does",
+	Math.abs(bannerTitle - pageHeader) < 0.5,
+	`banner ${bannerTitle.toFixed(2)} vs header ${pageHeader.toFixed(2)}`);
+
+test("the banner quote starts on that same edge",
+	Math.abs(bannerQuote - pageHeader) < 0.5,
+	`quote ${bannerQuote.toFixed(2)} vs header ${pageHeader.toFixed(2)}`);
+
+test("the header's edge is the LIVE mark's edge",
+	Math.abs(pageHeader - liveMark) < 0.5,
+	`header ${pageHeader.toFixed(2)} vs LIVE ${liveMark.toFixed(2)}`);
+
+test("the banner sits left of the comment text column",
+	bannerTitle < commentMeta,
+	`banner ${bannerTitle.toFixed(2)} vs meta ${commentMeta.toFixed(2)}`);
+
+document.getElementById("summary").textContent = failed
+	? failed + " FAILED, " + passed + " passed"
+	: "all " + passed + " passed";
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

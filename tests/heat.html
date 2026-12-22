@@ -1,0 +1,1019 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere heat scoring tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#fixture { position: absolute; left: -99999px; width: 600px; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<div id="fixture" aria-hidden="true"></div>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"normalizeSearchText",
+	"buildTextIndex",
+	"resolveRawPoint",
+	"createRangeFromMatch",
+	"tokenizeNormalizedText",
+	"segmentArticlePassages",
+	"buildBM25Model",
+	"scoreCommentAgainstModel",
+	"selectBestPassage",
+	"bucketAndMergeRegions",
+	"mergeOverlappingGroups",
+	"truncateText",
+	"createHighlightRect",
+	"QUOTE_FILL_OPACITY",
+	"QUOTE_ACTIVE_OPACITY",
+	"syncAppearancePreferences",
+	"detectDarkMode",
+	"setPageModeActive",
+	"isDarkBackdrop",
+	"nearestElement",
+	"isDarkColor",
+	"normalizeButtonSize",
+	"stepButtonSize",
+	"buttonFontSizeFor",
+	"normalizeButtonRadius",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message || "assertion failed");
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertDeepEqual(actual, expected, message) {
+	const a = JSON.stringify(actual);
+	const b = JSON.stringify(expected);
+	if (a !== b) throw new Error(`${message || ""} expected ${b}, got ${a}`);
+}
+
+function indexFromHTML(html) {
+	const host = document.getElementById("fixture");
+	host.innerHTML = html;
+	return H.buildTextIndex(host, { skipHidden: false });
+}
+
+function normalizedTokens(text) {
+	return H.tokenizeNormalizedText(H.normalizeSearchText(text).text);
+}
+
+// --- smoke: every export is reachable and callable ---
+
+test("smoke: normalizeSearchText", () => {
+	assertEqual(H.normalizeSearchText("Hello, World!").text, "hello world");
+});
+
+test("smoke: buildTextIndex", () => {
+	const index = indexFromHTML("<p>Alpha beta.</p>");
+	assert(index.normalizedText.includes("alpha beta"), "index missing text");
+});
+
+test("smoke: createRangeFromMatch", () => {
+	const index = indexFromHTML("<p>Alpha beta gamma.</p>");
+	const start = index.normalizedText.indexOf("beta");
+	const built = H.createRangeFromMatch(index, start, 4);
+	assertEqual(built?.range?.toString(), "beta");
+});
+
+test("smoke: tokenizeNormalizedText", () => {
+	assert(Array.isArray(H.tokenizeNormalizedText("alpha beta")), "not an array");
+});
+
+// --- tokenizer ---
+
+test("tokenizer drops tokens shorter than 3 characters", () => {
+	assertDeepEqual(normalizedTokens("a be compiler"), ["compiler"]);
+});
+
+test("tokenizer drops stopwords", () => {
+	assertDeepEqual(normalizedTokens("this is about the compiler"), ["compiler"]);
+});
+
+test("tokenizer folds regular plurals", () => {
+	assertDeepEqual(normalizedTokens("compilers"), ["compiler"]);
+});
+
+test("tokenizer folds -es plurals", () => {
+	assertDeepEqual(normalizedTokens("classes"), ["class"]);
+});
+
+test("tokenizer does not strip the second s of a double-s word", () => {
+	assertDeepEqual(normalizedTokens("class"), ["class"]);
+});
+
+test("tokenizer does not fold short words down past four characters", () => {
+	assertDeepEqual(normalizedTokens("bus gas"), ["bus", "gas"]);
+});
+
+test("tokenizer unifies singular and plural forms", () => {
+	assertDeepEqual(normalizedTokens("allocator allocators"), ["allocator", "allocator"]);
+});
+
+test("tokenizer returns empty for pure stopword text", () => {
+	assertDeepEqual(normalizedTokens("this is the one that was"), []);
+});
+
+// --- segmentation ---
+
+const LONG_A = "The garbage collector pauses whenever the nursery generation fills up completely.";
+const LONG_B = "Manual allocation avoids that pause entirely but transfers the burden onto callers.";
+const LONG_C = "Reference counting occupies a middle position with deterministic destruction costs.";
+
+test("segmentation splits on block boundaries", () => {
+	const index = indexFromHTML(`<p>${LONG_A}</p><p>${LONG_B}</p>`);
+	const passages = H.segmentArticlePassages(index);
+	assertEqual(passages.length, 2);
+});
+
+test("segmentation drops passages under the character minimum", () => {
+	const index = indexFromHTML(`<h2>Short</h2><p>${LONG_A}</p>`);
+	const passages = H.segmentArticlePassages(index);
+	assertEqual(passages.length, 1);
+});
+
+test("segmentation produces disjoint spans in document order", () => {
+	const index = indexFromHTML(`<p>${LONG_A}</p><p>${LONG_B}</p><p>${LONG_C}</p>`);
+	const passages = H.segmentArticlePassages(index);
+	assertEqual(passages.length, 3);
+
+	for (let i = 1; i < passages.length; i += 1) {
+		assert(passages[i].normStart > passages[i - 1].normEnd, `span ${i} overlaps its predecessor`);
+	}
+});
+
+test("segmentation spans round-trip to non-collapsed ranges", () => {
+	const index = indexFromHTML(`<p>${LONG_A}</p><p>${LONG_B}</p>`);
+
+	for (const passage of H.segmentArticlePassages(index)) {
+		const built = H.createRangeFromMatch(index, passage.normStart, passage.normEnd - passage.normStart + 1);
+		assert(built?.range, "span did not resolve to a range");
+		assert(built.range.toString().trim().length > 0, "range resolved but is empty");
+	}
+});
+
+test("segmentation sets length to the token count", () => {
+	const index = indexFromHTML(`<p>${LONG_A}</p>`);
+	const [passage] = H.segmentArticlePassages(index);
+	assertEqual(passage.length, passage.tokens.length);
+	assert(passage.length > 0, "passage produced no tokens");
+});
+
+test("segmentation collapses nested block wrappers into one passage", () => {
+	const index = indexFromHTML(`<div><div><p>${LONG_A}</p></div></div>`);
+	assertEqual(H.segmentArticlePassages(index).length, 1);
+});
+
+test("segmentation returns empty for an empty index", () => {
+	assertDeepEqual(H.segmentArticlePassages({ rawText: "", normalizedText: "", normalizedMap: [] }), []);
+});
+
+test("segmentation drops passages whose tokens are all stopwords", () => {
+	const filler = "this is the one that was and there were those which had been about it";
+	const index = indexFromHTML(`<p>${filler}</p><p>${LONG_A}</p>`);
+	assertEqual(H.segmentArticlePassages(index).length, 1);
+});
+
+// --- bm25 ---
+
+function passageOf(tokens) {
+	return { normStart: 0, normEnd: 0, tokens, length: tokens.length };
+}
+
+const MODEL_PASSAGES = [
+	passageOf(["garbage", "collector", "nursery", "pause"]),
+	passageOf(["manual", "allocation", "caller", "burden"]),
+	passageOf(["reference", "counting", "deterministic", "destruction"]),
+	passageOf(["garbage", "collector", "throughput", "benchmark"]),
+];
+
+test("model computes idf for every term in the corpus", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	assertEqual(model.idf.size, 14);
+});
+
+test("model gives a rarer term higher idf than a common one", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	assert(model.idf.get("nursery") > model.idf.get("garbage"), "rare term not weighted above common term");
+});
+
+test("model idf is always positive", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	for (const [term, value] of model.idf) {
+		assert(value > 0, `idf for ${term} was ${value}`);
+	}
+});
+
+test("model computes average passage length in tokens", () => {
+	assertEqual(H.buildBM25Model(MODEL_PASSAGES).avgLen, 4);
+});
+
+test("model term frequencies align positionally with passages", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	assertEqual(model.termFreqs.length, MODEL_PASSAGES.length);
+	assertEqual(model.termFreqs[0].get("garbage"), 1);
+	assertEqual(model.termFreqs[1].get("garbage"), undefined);
+});
+
+test("model counts repeated terms within one passage", () => {
+	const model = H.buildBM25Model([passageOf(["cache", "cache", "cache"]), passageOf(["disk"])]);
+	assertEqual(model.termFreqs[0].get("cache"), 3);
+});
+
+test("scoring returns one score per passage", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	assertEqual(H.scoreCommentAgainstModel(model, ["nursery"]).length, MODEL_PASSAGES.length);
+});
+
+test("scoring ranks the passage containing the query term highest", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	const scores = H.scoreCommentAgainstModel(model, ["nursery", "pause"]);
+	const best = scores.indexOf(Math.max(...scores));
+	assertEqual(best, 0);
+});
+
+test("scoring returns all zeros for a query sharing no vocabulary", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	assertDeepEqual(H.scoreCommentAgainstModel(model, ["kubernetes", "yaml"]), [0, 0, 0, 0]);
+});
+
+test("scoring never returns a negative score", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	for (const score of H.scoreCommentAgainstModel(model, ["garbage", "collector", "manual"])) {
+		assert(score >= 0, `negative score ${score}`);
+	}
+});
+
+test("scoring counts a duplicated query term only once", () => {
+	const model = H.buildBM25Model(MODEL_PASSAGES);
+	const once = H.scoreCommentAgainstModel(model, ["nursery"]);
+	const twice = H.scoreCommentAgainstModel(model, ["nursery", "nursery"]);
+	assertDeepEqual(twice, once);
+});
+
+// --- abstain ---
+
+const WIDE_PASSAGES = [
+	passageOf(["garbage", "collector", "nursery", "pause"]),
+	passageOf(["manual", "allocation", "caller", "burden"]),
+	passageOf(["reference", "counting", "deterministic", "destruction"]),
+	passageOf(["throughput", "benchmark", "latency", "percentile"]),
+	passageOf(["compiler", "inlining", "monomorphization", "codegen"]),
+	passageOf(["scheduler", "preemption", "fairness", "quantum"]),
+	passageOf(["network", "syscall", "buffer", "copy"]),
+	passageOf(["filesystem", "journal", "fsync", "durability"]),
+	passageOf(["mutex", "contention", "spinlock", "backoff"]),
+	passageOf(["tracing", "sampling", "overhead", "profiler"]),
+];
+
+function selectFor(tokens, passages = WIDE_PASSAGES) {
+	const model = H.buildBM25Model(passages);
+	return H.selectBestPassage(H.scoreCommentAgainstModel(model, tokens), model, tokens);
+}
+
+test("abstain selects the passage a focused comment matches", () => {
+	assertEqual(selectFor(["nursery", "pause"]), 0);
+});
+
+test("abstain returns null when no vocabulary is shared", () => {
+	assertEqual(selectFor(["kubernetes", "helm"]), null);
+});
+
+test("abstain returns null for a single matched term", () => {
+	assertEqual(selectFor(["nursery"]), null);
+});
+
+test("abstain returns null for a flat score distribution", () => {
+	assertEqual(selectFor(["garbage", "manual", "reference", "throughput", "compiler"]), null);
+});
+
+test("abstain returns null for an empty score array", () => {
+	assertEqual(H.selectBestPassage([], H.buildBM25Model(WIDE_PASSAGES), ["nursery"]), null);
+});
+
+test("abstain returns null when every score is identical", () => {
+	const model = H.buildBM25Model(WIDE_PASSAGES);
+	assertEqual(H.selectBestPassage(new Array(10).fill(1.5), model, ["nursery", "pause"]), null);
+});
+
+test("abstain threshold scales with passage count", () => {
+	const shortCorpus = WIDE_PASSAGES.slice(0, 5);
+	assertEqual(selectFor(["nursery", "pause"], shortCorpus), 0);
+});
+
+test("abstain requires the matched terms to be in the winning passage", () => {
+	const model = H.buildBM25Model(WIDE_PASSAGES);
+	const tokens = ["nursery", "pause"];
+	const index = H.selectBestPassage(H.scoreCommentAgainstModel(model, tokens), model, tokens);
+	let matched = 0;
+	for (const term of new Set(tokens)) {
+		if (model.termFreqs[index].get(term)) matched += 1;
+	}
+	assert(matched >= 2, `only ${matched} query terms present in winning passage`);
+});
+
+// --- bucketing and merging ---
+
+function paragraphIndex(count) {
+	const filler = [
+		"The garbage collector pauses whenever the nursery generation fills up completely here.",
+		"Manual allocation avoids that pause entirely but transfers the burden onto every caller.",
+		"Reference counting occupies a middle position with deterministic destruction costs here.",
+		"Throughput benchmarks disagree with latency percentiles about which approach wins here.",
+		"Compiler inlining and monomorphization change the shape of the generated code entirely.",
+		"Scheduler preemption and fairness quantums interact badly with long collector pauses.",
+	];
+	const html = [];
+	for (let i = 0; i < count; i += 1) html.push(`<p>${filler[i % filler.length]}</p>`);
+	return indexFromHTML(html.join(""));
+}
+
+function bucketsOf(counts) {
+	const index = paragraphIndex(counts.length);
+	const passages = H.segmentArticlePassages(index);
+	assertEqual(passages.length, counts.length, "fixture paragraph count mismatch");
+	return H.bucketAndMergeRegions(passages, counts, index).map((region) => region.bucket);
+}
+
+test("bucketing drops passages below the comment floor", () => {
+	assertDeepEqual(bucketsOf([2, 1, 0, 0, 0]), []);
+});
+
+test("bucketing assigns heavy to the page maximum", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [10, 0, 0, 0, 3], index);
+	assertEqual(regions.length, 2);
+	assertEqual(regions[0].bucket, "heavy");
+	assertEqual(regions[1].bucket, "light");
+});
+
+test("bucketing puts a mid-ratio passage in medium", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [10, 0, 5, 0, 0], index);
+	assertEqual(regions[1].bucket, "medium");
+});
+
+test("merging joins adjacent passages in the same bucket", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [4, 4, 0, 0, 0], index);
+	assertEqual(regions.length, 1);
+	assertEqual(regions[0].commentCount, 8);
+	assertEqual(regions[0].normStart, passages[0].normStart);
+	assertEqual(regions[0].normEnd, passages[1].normEnd);
+});
+
+test("merging does not join across a below-floor passage", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [4, 0, 4, 0, 0], index);
+	assertEqual(regions.length, 2);
+});
+
+test("merging does not join passages in different buckets", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [12, 3, 0, 0, 0], index);
+	assertEqual(regions.length, 2);
+	assertEqual(regions[0].bucket, "heavy");
+	assertEqual(regions[1].bucket, "light");
+});
+
+test("merging keeps the shared bucket rather than re-bucketing the sum", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	const regions = H.bucketAndMergeRegions(passages, [3, 3, 0, 0, 12], index);
+	assertEqual(regions[0].bucket, "light");
+	assertEqual(regions[0].commentCount, 6);
+});
+
+test("every emitted region meets the comment floor", () => {
+	const index = paragraphIndex(6);
+	const passages = H.segmentArticlePassages(index);
+	for (const region of H.bucketAndMergeRegions(passages, [9, 3, 2, 0, 5, 1], index)) {
+		assert(region.commentCount >= 3, `region had ${region.commentCount} comments`);
+	}
+});
+
+test("every emitted region carries a resolved range and no comment identities", () => {
+	const index = paragraphIndex(5);
+	const passages = H.segmentArticlePassages(index);
+	for (const region of H.bucketAndMergeRegions(passages, [6, 0, 4, 0, 0], index)) {
+		assert(region.range && !region.range.collapsed, "region range missing or collapsed");
+		assertDeepEqual(Object.keys(region).sort(), ["bucket", "commentCount", "normEnd", "normStart", "range"]);
+	}
+});
+
+test("bucketing returns empty when the page maximum is below the floor", () => {
+	assertDeepEqual(bucketsOf([1, 2, 2, 0, 1]), []);
+});
+
+// --- heat rect rendering ---
+
+const RECT = { left: 10, top: 20, width: 300, height: 18 };
+
+function heatRect(bucket, dark = false) {
+	return H.createHighlightRect(RECT, { interactive: false, variant: "heat", bucket, dark });
+}
+
+// CSS stores alpha as an 8-bit value, so .025 round-trips as 0.024. Compare with
+// a tolerance wider than the maximum quantization error of 0.5/255.
+function alphaOf(node) {
+	return Number(node.style.backgroundColor.match(/([\d.]+)\)$/)[1]);
+}
+
+function assertClose(actual, expected, message) {
+	if (Math.abs(actual - expected) > 0.005) {
+		throw new Error(`${message || ""} expected ~${expected}, got ${actual}`);
+	}
+}
+
+test("heat rect is a plain div, never a button", () => {
+	assertEqual(heatRect("heavy").tagName, "DIV");
+});
+
+test("heat rect is not clickable", () => {
+	const node = heatRect("heavy");
+	assertEqual(node.style.pointerEvents, "none");
+	assertEqual(node.style.cursor, "default");
+	assertEqual(node.onclick, null);
+});
+
+test("heat rect carries no title, so it advertises no affordance", () => {
+	assertEqual(heatRect("heavy").title, "");
+});
+
+test("heat rect fills match the light-mode scale", () => {
+	assertClose(alphaOf(heatRect("light")), 0.025);
+	assertClose(alphaOf(heatRect("medium")), 0.045);
+	assertClose(alphaOf(heatRect("heavy")), 0.07);
+});
+
+test("heat rect fills match the dark-mode scale", () => {
+	assertClose(alphaOf(heatRect("light", true)), 0.035);
+	assertClose(alphaOf(heatRect("medium", true)), 0.055);
+	assertClose(alphaOf(heatRect("heavy", true)), 0.075);
+});
+
+test("heat buckets are strictly ordered in both modes", () => {
+	assert(alphaOf(heatRect("light")) < alphaOf(heatRect("medium")), "light >= medium");
+	assert(alphaOf(heatRect("medium")) < alphaOf(heatRect("heavy")), "medium >= heavy");
+	assert(alphaOf(heatRect("light", true)) < alphaOf(heatRect("medium", true)), "dark light >= medium");
+	assert(alphaOf(heatRect("medium", true)) < alphaOf(heatRect("heavy", true)), "dark medium >= heavy");
+});
+
+test("heat rect falls back to light for an unknown bucket", () => {
+	assertClose(alphaOf(heatRect("bogus")), 0.025);
+});
+
+test("heaviest heat never out-shouts a quote highlight in either mode", () => {
+	// Heat carries its strength in the rect's own alpha; a quote carries it on the
+	// layer, so the comparison is heat's alpha against the quote layer's opacity.
+	assert(alphaOf(heatRect("heavy")) < H.QUOTE_FILL_OPACITY, "light-mode heavy heat >= quote fill");
+	assert(alphaOf(heatRect("heavy", true)) < H.QUOTE_FILL_OPACITY, "dark-mode heavy heat >= quote fill");
+});
+
+test("heat rect keeps full block height rather than collapsing to an underline", () => {
+	assertEqual(heatRect("heavy").style.height, "18px");
+});
+
+// Quote rects paint opaque and their layer is what is partly transparent. That is
+// the whole defence against a passage's colour depending on how many people quoted
+// it: translucent rects compounded, so one comment gave .22 and six overlapping
+// gave .78 for the same "this is quoted" mark.
+test("quote rects paint opaque so overlapping quotes cannot compound", () => {
+	const node = H.createHighlightRect(RECT, { interactive: true, variant: "highlight" });
+	assertEqual(node.tagName, "BUTTON");
+	assertEqual(node.style.pointerEvents, "auto");
+	assert(
+		!/rgba|,\s*0?\.\d+\)/.test(node.style.backgroundColor),
+		`quote rect is translucent: ${node.style.backgroundColor}`,
+	);
+});
+
+test("the heat variant is the only one carrying alpha on the rect", () => {
+	assert(/rgba/.test(heatRect("heavy").style.backgroundColor), "heat rect lost its alpha");
+});
+
+// Pointing at a quote has to be visibly different from not, and the active layer
+// stacks over the resting one rather than replacing it.
+test("the pointed-at quote is heavier than the resting one", () => {
+	const combined = 1 - (1 - H.QUOTE_FILL_OPACITY) * (1 - H.QUOTE_ACTIVE_OPACITY);
+	assert(combined > H.QUOTE_FILL_OPACITY, "active layer does not deepen the quote");
+	assert(combined < 1, "active layer makes the quote opaque");
+	assertClose(combined, 0.62, "combined pointed-at strength");
+});
+
+// It has to read as a highlighter rather than a tint. .08 was the old whisper and
+// .22 still came out a pale peach; the blend means weight costs no legibility, so
+// there is no reason to whisper.
+test("the resting quote fill is strong enough to read as a highlighter", () => {
+	assert(H.QUOTE_FILL_OPACITY >= 0.4, `resting fill is only ${H.QUOTE_FILL_OPACITY}`);
+});
+
+// Above roughly .68 a dark page's own text drops under 4.5 against its highlight.
+test("the pointed-at quote stays under the legibility ceiling", () => {
+	const combined = 1 - (1 - H.QUOTE_FILL_OPACITY) * (1 - H.QUOTE_ACTIVE_OPACITY);
+	assert(combined <= 0.68, `combined strength ${combined} passes the ceiling`);
+});
+
+test("a quote rect keeps its full line height rather than becoming a rule", () => {
+	// The underline variant is gone; a highlight must never collapse to one.
+	const node = H.createHighlightRect(RECT, { interactive: true, variant: "highlight" });
+	assertEqual(node.style.height, "18px");
+});
+
+test("a quote rect is interactive only by request", () => {
+	// Each line rect used to produce two stacked buttons, so tabbing through an
+	// annotated article stopped on every quote twice. The active layer's copies are
+	// decorative and must stay out of the way.
+	const node = H.createHighlightRect(RECT, { interactive: false, variant: "highlight" });
+	assertEqual(node.tagName, "DIV");
+	assertEqual(node.style.pointerEvents, "none");
+});
+
+// --- theme override ---
+
+function withBodyBackground(color, fn) {
+	const previous = document.body.style.backgroundColor;
+	document.body.style.backgroundColor = color;
+	try {
+		return fn();
+	} finally {
+		document.body.style.backgroundColor = previous;
+	}
+}
+
+test("theme override 'dark' returns true over a light page", () => {
+	H.syncAppearancePreferences({ theme: "dark" });
+	assertEqual(withBodyBackground("#ffffff", () => H.detectDarkMode()), true);
+});
+
+test("theme override 'light' returns false over a dark page", () => {
+	H.syncAppearancePreferences({ theme: "light" });
+	assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), false);
+});
+
+test("theme 'auto' follows the page background", () => {
+	H.syncAppearancePreferences({ theme: "auto" });
+	assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), true);
+	assertEqual(withBodyBackground("#ffffff", () => H.detectDarkMode()), false);
+});
+
+test("missing theme setting falls back to auto", () => {
+	H.syncAppearancePreferences({});
+	assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), true);
+});
+
+// --- page mode ---
+//
+// On the start page the panel is the page, and the script paints that page's
+// canvas to match the panel. Reading the background back would then be reading
+// its own paint, and the theme would never follow the system again.
+
+test("page mode ignores the page background it painted itself", () => {
+	H.syncAppearancePreferences({ theme: "auto" });
+	H.setPageModeActive(true);
+
+	try {
+		const system = window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+		assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), system);
+		assertEqual(withBodyBackground("#ffffff", () => H.detectDarkMode()), system);
+	} finally {
+		H.setPageModeActive(false);
+	}
+});
+
+test("leaving page mode restores the page background heuristic", () => {
+	H.syncAppearancePreferences({ theme: "auto" });
+	H.setPageModeActive(true);
+	H.setPageModeActive(false);
+
+	assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), true);
+	assertEqual(withBodyBackground("#ffffff", () => H.detectDarkMode()), false);
+});
+
+test("an explicit theme still wins in page mode", () => {
+	H.setPageModeActive(true);
+
+	try {
+		H.syncAppearancePreferences({ theme: "dark" });
+		assertEqual(withBodyBackground("#ffffff", () => H.detectDarkMode()), true);
+
+		H.syncAppearancePreferences({ theme: "light" });
+		assertEqual(withBodyBackground("#111111", () => H.detectDarkMode()), false);
+	} finally {
+		H.setPageModeActive(false);
+		H.syncAppearancePreferences({ theme: "auto" });
+	}
+});
+
+// --- the banner's quote ---
+//
+// The banner restates the passage under discussion, and the comment quoting it is
+// directly underneath with the words in full. So a cut that saves little costs more
+// than it saves: a 251-character quote trimmed to 220 lost its last four words --
+// an eighth of itself -- and ended mid-word on "Minimum ef…", which reads as
+// something broken rather than as a quotation carrying on.
+
+const REPORTED_QUOTE =
+	"This is a form of meditation, but I almost want to avoid that word because it " +
+	"makes people get nervous and overcomplicate it. Just think of this practice as " +
+	"existing without fear, for a few seconds at a time. Minimum effective dose is " +
+	"one half-breath.";
+
+test("a quote barely over the limit is shown whole", () => {
+	assertEqual(REPORTED_QUOTE.length, 251, "fixture drifted from the reported case");
+	assertEqual(H.truncateText(REPORTED_QUOTE, 220), REPORTED_QUOTE);
+});
+
+test("a quote under the limit is untouched", () => {
+	assertEqual(H.truncateText("Short quote.", 220), "Short quote.");
+});
+
+test("a quote well over the limit is still cut", () => {
+	const long = "word ".repeat(200).trim();
+	const cut = H.truncateText(long, 220);
+	assert(cut.length < long.length, "long quote was not cut");
+	assert(cut.endsWith("…"), "cut quote has no ellipsis");
+});
+
+test("a cut lands between words, never through one", () => {
+	const long = "alpha bravo charlie delta echo foxtrot ".repeat(20).trim();
+	const cut = H.truncateText(long, 220);
+	const lastWord = cut.slice(0, -1).trimEnd().split(" ").pop();
+	assert(
+		["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"].includes(lastWord),
+		`cut through a word, ending on ${JSON.stringify(lastWord)}`,
+	);
+});
+
+test("text with no spaces still gets cut", () => {
+	// A long URL has nowhere to break, and must not fall back to nothing.
+	const url = "https://example.com/" + "x".repeat(400);
+	const cut = H.truncateText(url, 220);
+	assertEqual(cut.length, 220);
+	assert(cut.endsWith("…"));
+});
+
+test("whitespace is collapsed before anything is measured", () => {
+	assertEqual(H.truncateText("  two   spaces\nand a break  ", 220), "two spaces and a break");
+});
+
+test("empty input does not throw", () => {
+	assertEqual(H.truncateText("", 220), "");
+	assertEqual(H.truncateText(null, 220), "");
+});
+
+// --- one passage, one discussion ---
+//
+// Two commenters quoting the same sentence rarely quote the same span of it. Keyed
+// on the exact characters matched, "It's oddly difficult to do nothing" and the
+// whole sentence it opens were two discussions about one passage, and a reader
+// following either found half the conversation with no sign of the other half.
+//
+// An index with no rawPoints makes range building decline, which leaves the merge
+// arithmetic on show without needing a laid-out article behind it.
+const NO_INDEX = { rawPoints: [] };
+
+function groupAt(startRaw, endRaw, ...commentIds) {
+	return {
+		key: `${startRaw}:${endRaw}`,
+		startRaw,
+		endRaw,
+		range: null,
+		quoteText: "",
+		fullQuoteText: "",
+		comments: commentIds.map((commentId) => ({ commentId })),
+	};
+}
+
+function idsOf(group) {
+	return group.comments.map((comment) => comment.commentId).join(",");
+}
+
+test("a clause and the whole sentence become one discussion", () => {
+	const merged = H.mergeOverlappingGroups(
+		[groupAt(100, 133, "clause"), groupAt(100, 205, "whole")],
+		NO_INDEX,
+	);
+	assertEqual(merged.length, 1);
+	assertEqual(idsOf(merged[0]), "clause,whole");
+});
+
+test("the merged discussion reaches as wide as everything in it", () => {
+	const merged = H.mergeOverlappingGroups(
+		[groupAt(100, 133, "a"), groupAt(120, 205, "b")],
+		NO_INDEX,
+	);
+	assertEqual(merged.length, 1);
+	assertEqual(merged[0].startRaw, 100);
+	assertEqual(merged[0].endRaw, 205);
+});
+
+test("a chain of overlaps collapses to one", () => {
+	// c overlaps b, which overlaps a, but c does not touch a on its own.
+	const merged = H.mergeOverlappingGroups(
+		[groupAt(0, 50, "a"), groupAt(40, 90, "b"), groupAt(80, 130, "c")],
+		NO_INDEX,
+	);
+	assertEqual(merged.length, 1);
+	assertEqual(idsOf(merged[0]), "a,b,c");
+	assertEqual(merged[0].endRaw, 130);
+});
+
+test("separate passages stay separate", () => {
+	const merged = H.mergeOverlappingGroups(
+		[groupAt(0, 50, "a"), groupAt(51, 90, "b")],
+		NO_INDEX,
+	);
+	assertEqual(merged.length, 2, "adjacent but not overlapping");
+});
+
+test("input order does not decide the result", () => {
+	const forward = H.mergeOverlappingGroups(
+		[groupAt(100, 133, "a"), groupAt(100, 205, "b")], NO_INDEX);
+	const reversed = H.mergeOverlappingGroups(
+		[groupAt(100, 205, "b"), groupAt(100, 133, "a")], NO_INDEX);
+	assertEqual(forward.length, reversed.length);
+	assertEqual(forward[0].endRaw, reversed[0].endRaw);
+});
+
+test("a comment quoting two overlapping spans is listed once", () => {
+	const merged = H.mergeOverlappingGroups(
+		[groupAt(100, 133, "same"), groupAt(120, 205, "same", "other")],
+		NO_INDEX,
+	);
+	assertEqual(merged.length, 1);
+	assertEqual(idsOf(merged[0]), "same,other");
+});
+
+test("merging leaves the originals alone", () => {
+	const source = groupAt(100, 133, "a");
+	H.mergeOverlappingGroups([source, groupAt(100, 205, "b")], NO_INDEX);
+	assertEqual(source.endRaw, 133, "source group was mutated");
+	assertEqual(idsOf(source), "a");
+});
+
+test("nothing to merge is not an error", () => {
+	assertEqual(H.mergeOverlappingGroups([], NO_INDEX).length, 0);
+});
+
+// --- backdrop detection, which is a different question from theme ---
+//
+// detectDarkMode decides what the sidebar's own chrome should look like, so it
+// obeys the reader's theme preference and, failing that, the operating system's.
+// A highlight has to answer to the paper it lands on instead. Conflating them
+// shipped a highlight that screened over white pages, where screen is a no-op, so
+// the mark vanished and only the glyphs shifted -- which read as far too subtle
+// rather than as backwards.
+
+function withFixture(html, fn) {
+	const host = document.getElementById("fixture");
+	host.innerHTML = html;
+	try {
+		return fn(host);
+	} finally {
+		host.innerHTML = "";
+	}
+}
+
+test("backdrop ignores a dark theme preference on a light page", () => {
+	H.syncAppearancePreferences({ theme: "dark" });
+	withFixture('<div style="background:#ffffff"><p id="t">quoted</p></div>', (host) => {
+		assertEqual(H.detectDarkMode(), true, "chrome should still follow the preference");
+		assertEqual(H.isDarkBackdrop(host.querySelector("#t")), false, "backdrop must follow the page");
+	});
+	H.syncAppearancePreferences({ theme: "auto" });
+});
+
+test("backdrop ignores a light theme preference on a dark page", () => {
+	H.syncAppearancePreferences({ theme: "light" });
+	withFixture('<div style="background:#111111"><p id="t">quoted</p></div>', (host) => {
+		assertEqual(H.isDarkBackdrop(host.querySelector("#t")), true);
+	});
+	H.syncAppearancePreferences({ theme: "auto" });
+});
+
+test("backdrop walks up past transparent ancestors to the painted one", () => {
+	withFixture(
+		'<div style="background:#111111"><div><span id="t">quoted</span></div></div>',
+		(host) => assertEqual(H.isDarkBackdrop(host.querySelector("#t")), true),
+	);
+});
+
+test("the nearest painted ancestor wins over a further one", () => {
+	withFixture(
+		'<div style="background:#111111"><div style="background:#ffffff"><span id="t">q</span></div></div>',
+		(host) => assertEqual(H.isDarkBackdrop(host.querySelector("#t")), false),
+	);
+});
+
+test("nearestElement lifts a text node to its element", () => {
+	withFixture('<p id="t">quoted</p>', (host) => {
+		const text = host.querySelector("#t").firstChild;
+		assertEqual(text.nodeType, 3, "fixture should hand us a text node");
+		assertEqual(H.nearestElement(text), host.querySelector("#t"));
+		assertEqual(H.nearestElement(host.querySelector("#t")), host.querySelector("#t"));
+		assertEqual(H.nearestElement(null), null);
+	});
+});
+
+test("isDarkColor abstains on a mostly transparent background", () => {
+	assertEqual(H.isDarkColor("rgba(0, 0, 0, 0.2)"), null);
+	assertEqual(H.isDarkColor("rgba(0, 0, 0, 0)"), null);
+});
+
+test("isDarkColor abstains on an unparseable value", () => {
+	assertEqual(H.isDarkColor("transparent"), null);
+	assertEqual(H.isDarkColor(""), null);
+});
+
+// --- button size model ---
+
+test("button size migrates the 1.5.4 named presets", () => {
+	assertEqual(H.normalizeButtonSize("small"), 36);
+	assertEqual(H.normalizeButtonSize("medium"), 44);
+	assertEqual(H.normalizeButtonSize("large"), 56);
+});
+
+test("button size falls back to the default for junk", () => {
+	assertEqual(H.normalizeButtonSize(undefined), 44);
+	assertEqual(H.normalizeButtonSize("enormous"), 44);
+	assertEqual(H.normalizeButtonSize(null), 44);
+	assertEqual(H.normalizeButtonSize(Number.NaN), 44);
+});
+
+test("corner radius migrates the Circle and Squircle shapes", () => {
+	assertEqual(H.normalizeButtonRadius(undefined, "circle"), 50);
+	assertEqual(H.normalizeButtonRadius(undefined, "squircle"), 30);
+	assertEqual(H.normalizeButtonRadius(undefined, undefined), 50);
+	assertEqual(H.normalizeButtonRadius(undefined, "blob"), 50);
+});
+
+test("corner radius keeps a stored percent over the old shape", () => {
+	assertEqual(H.normalizeButtonRadius(0, "squircle"), 0);
+	assertEqual(H.normalizeButtonRadius(12, "circle"), 12);
+	assertEqual(H.normalizeButtonRadius(37.6, undefined), 38);
+});
+
+test("corner radius clamps to 0 to 50 and ignores junk", () => {
+	assertEqual(H.normalizeButtonRadius(-5), 0);
+	assertEqual(H.normalizeButtonRadius(80), 50);
+	assertEqual(H.normalizeButtonRadius(Number.NaN, "squircle"), 30);
+	assertEqual(H.normalizeButtonRadius("30", undefined), 50);
+});
+
+test("button size clamps to the stepper range", () => {
+	assertEqual(H.normalizeButtonSize(1), 4);
+	assertEqual(H.normalizeButtonSize(400), 64);
+});
+
+test("button size reaches the 4px floor", () => {
+	assertEqual(H.normalizeButtonSize(4), 4);
+	assertEqual(H.normalizeButtonSize(3), 4);
+});
+
+test("button size keeps an off-step value the user typed", () => {
+	assertEqual(H.normalizeButtonSize(45), 45);
+	assertEqual(H.normalizeButtonSize(47), 47);
+	assertEqual(H.normalizeButtonSize(33), 33);
+});
+
+test("button size accepts every whole pixel in the range unchanged", () => {
+	for (let size = 4; size <= 64; size += 1) {
+		assertEqual(H.normalizeButtonSize(size), size, `size ${size}`);
+	}
+});
+
+test("button size rounds a fractional value to a whole pixel", () => {
+	assertEqual(H.normalizeButtonSize(45.4), 45);
+	assertEqual(H.normalizeButtonSize(45.6), 46);
+});
+
+// --- stepper ---
+
+test("stepping from an off-step value lands on the next step, not an offset", () => {
+	assertEqual(H.stepButtonSize(45, 1), 48);
+	assertEqual(H.stepButtonSize(45, -1), 44);
+});
+
+test("stepping from an on-step value moves a full step", () => {
+	assertEqual(H.stepButtonSize(44, 1), 48);
+	assertEqual(H.stepButtonSize(44, -1), 40);
+});
+
+test("stepping never reverses direction", () => {
+	for (let size = 4; size <= 64; size += 1) {
+		if (size < 64) assert(H.stepButtonSize(size, 1) > size, `+ shrank at ${size}`);
+		if (size > 4) assert(H.stepButtonSize(size, -1) < size, `- grew at ${size}`);
+	}
+});
+
+test("stepping clamps to the range rather than overshooting", () => {
+	assertEqual(H.stepButtonSize(63, 1), 64);
+	assertEqual(H.stepButtonSize(5, -1), 4);
+});
+
+test("stepping at the ends is a no-op, which is what disables the buttons", () => {
+	assertEqual(H.stepButtonSize(64, 1), 64);
+	assertEqual(H.stepButtonSize(4, -1), 4);
+});
+
+test("stepping always lands on a step unless clamped", () => {
+	for (let size = 5; size <= 63; size += 1) {
+		for (const direction of [1, -1]) {
+			const next = H.stepButtonSize(size, direction);
+			const onStep = next % 4 === 0;
+			const clamped = next === 4 || next === 64;
+			assert(onStep || clamped, `${size} ${direction > 0 ? "+" : "-"} gave ${next}`);
+		}
+	}
+});
+
+test("button font size stays legible at both ends of the range", () => {
+	assertEqual(H.buttonFontSizeFor(44), 13);
+	assert(H.buttonFontSizeFor(24) >= 9, "font too small at 24px");
+	assert(H.buttonFontSizeFor(24) <= 12, "font too large for a 24px button");
+	assert(H.buttonFontSizeFor(64) <= 18, "font too large at 64px");
+});
+
+test("button font size never shrinks as the button grows", () => {
+	let previous = 0;
+	for (let size = 24; size <= 64; size += 4) {
+		const current = H.buttonFontSizeFor(size);
+		assert(current >= previous, `font shrank at ${size}px`);
+		previous = current;
+	}
+});
+
+test("appearance cache normalizes a legacy stored size", () => {
+	H.syncAppearancePreferences({ buttonSize: "large" });
+	assertEqual(H.normalizeButtonSize("large"), 56);
+});
+
+// Leave the cache in its default state for any later test.
+H.syncAppearancePreferences({ theme: "auto" });
+
+document.getElementById("out").innerHTML = lines.join("\n");
+const summary = document.getElementById("summary");
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.className = failed ? "fail" : "pass";
+</script>
+</body>
+</html>

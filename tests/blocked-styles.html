@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+<title>HNewhere blocked stylesheet tests</title>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// This page's CSP carries no style-src 'unsafe-inline', which is how Mastodon
+// 4.3+ serves every page: an injected <style> is dead on arrival, shadow roots
+// included, and the panel renders as bare text (#117). Constructed stylesheets
+// are CSSOM, which CSP does not evaluate, so adoptStyles has to be the way the
+// panel's rules actually reach the page. The suite deliberately triggers CSP
+// violations, so run.mjs lists it under LOGS_ERRORS.
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"adoptStyles",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`PASS  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`FAIL  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const mount = () => {
+	const host = document.createElement("div");
+	document.body.appendChild(host);
+	const shadow = host.attachShadow({ mode: "open" });
+	shadow.innerHTML = `<style>.probe { position:fixed; }</style><div class="probe"></div>`;
+	return shadow;
+};
+
+// The instrument first: if this page's CSP let the <style> through, the tests
+// after it would pass without adoptStyles doing anything.
+test("control: this page's CSP blocks a shadow-root <style>", () => {
+	const shadow = mount();
+	assertEqual(getComputedStyle(shadow.querySelector(".probe")).position, "static");
+});
+
+test("adopted rules apply where the <style> could not", () => {
+	const shadow = mount();
+	H.adoptStyles(shadow);
+	assertEqual(getComputedStyle(shadow.querySelector(".probe")).position, "fixed");
+});
+
+test("the dead <style> is taken out once its rules are adopted", () => {
+	const shadow = mount();
+	H.adoptStyles(shadow);
+	assertEqual(shadow.querySelectorAll("style").length, 0);
+});
+
+test("a shadow root without a <style> is left alone", () => {
+	const host = document.createElement("div");
+	document.body.appendChild(host);
+	const shadow = host.attachShadow({ mode: "open" });
+	shadow.innerHTML = `<div class="probe"></div>`;
+	H.adoptStyles(shadow);
+	assertEqual(shadow.adoptedStyleSheets.length, 0);
+});
+
+document.getElementById("summary").textContent = failed
+	? `${failed} FAILED, ${passed} passed`
+	: `all ${passed} passed`;
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

@@ -1540,9 +1540,7 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
   } finally { await app.browser.close(); }
 });
 
-test.todo('Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked');
-
-test('Reader confirms the selected linked device before signing it out and preserves the current device', {timeout:15000}, async t => {
+async function deviceFixture(t, options = {}) {
   const phone = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
   const remote = {
     revision:0, ciphertext:null, email:'birb@example.com', capabilities:{emailAvailable:true, deviceStepUp:true},
@@ -1552,7 +1550,7 @@ test('Reader confirms the selected linked device before signing it out and prese
       {id:'cccccccc-cccc-4ccc-cccc-cccccccccccc', name:'iPad · Safari', current:false, lastSeenAt:Date.now()},
     ],
   };
-  const app = await launchApp({sharedStore:true, values:{[storage]:session}});
+  const app = await launchApp({sharedStore:true, values:{[storage]:session}, ...options});
   t.after(() => app.browser.close());
   await mockAccount(app, remote).start;
   const calls = [];
@@ -1577,10 +1575,68 @@ test('Reader confirms the selected linked device before signing it out and prese
     remote.devices = remote.devices.filter(device => device.current || (target !== 'others' && device.id !== target));
     return route.fulfill({status:204});
   });
-  const panel = await settings(app);
-  await app.page.evaluate(() => {
-    Object.defineProperty(navigator.credentials, 'get', { value: async () => ({ toJSON: () => ({id:'fixture-passkey'}) }) });
+  return {app, calls, phone};
+}
+
+async function confirmWithFixturePasskey(page) {
+  await page.evaluate(() => {
+    Object.defineProperty(Object.getPrototypeOf(navigator.credentials), 'get', { value: async () => ({ toJSON: () => ({id:'fixture-passkey'}) }) });
   });
+}
+
+test('Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked', {timeout:25000}, async t => {
+  const article = STORIES[0].url;
+  const shell = appURL + 'sidebar-settings';
+  const {app, calls, phone} = await deviceFixture(t, {
+    topHosts:[new URL(article).hostname], contentPages:[shell],
+    settings:{autoOpenSidebar:true,updateCheck:false},
+    pages:{[article]:{headers:{'permissions-policy':'publickey-credentials-get=()'},
+      html:'<!doctype html><article>Publisher</article>'}},
+  });
+  await mockPasskeySupport(app);
+  await app.context.route(shell, route => route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
+  app.context.setDefaultTimeout(6000);
+  const {page} = app;
+  await page.goto(article);
+  await page.getByRole('button', {name:'Open Backchannel settings'}).click();
+  await page.getByRole('button', {name:'Account',exact:true}).click();
+  const frame = () => page.frames().find(f => f.url().startsWith(shell));
+  assert(await waitFor(frame));
+  const panel = frame().locator('#settings-account-sync');
+  await panel.getByRole('button',{name:'Manage account',exact:true}).click();
+  const devices = await linkedDevicesIn(panel);
+  const signOut = devices.getByRole('button',{name:'Sign out iPhone · Safari',exact:true});
+  await signOut.evaluate(button => button.click());
+  assert.equal(app.context.pages().length, 1);
+  const [confirmation] = await Promise.all([app.context.waitForEvent('page'), signOut.click()]);
+  const target = await linkedDevicesIn(confirmation.locator('#settings-account-sync'));
+  const row = target.locator('li').filter({hasText:'iPhone · Safari'});
+  await row.getByText('Confirm with your passkey to sign out this device.').waitFor();
+  assert.equal(confirmation.url(),appURL + '#settings/account');
+  assert.equal(await confirmation.evaluate(() => Boolean(window.opener)),false);
+  assert(!await page.evaluate(id => document.documentElement.outerHTML.includes(id),phone));
+  assert.equal(await confirmation.locator('#app-rail').count(),0);
+  const button = row.getByRole('button',{name:'Sign out iPhone · Safari',exact:true});
+  await button.evaluate(element => element.click());
+  assert.deepEqual(calls,[]);
+  await confirmWithFixturePasskey(confirmation);
+  await button.click();
+  await row.waitFor({state:'detached'});
+  assert.deepEqual(calls,[['challenge',phone],['delete',phone]]);
+  await confirmation.close();
+  await page.bringToFront();
+  await frame().evaluate(() => window.dispatchEvent(new Event('focus')));
+  await signOut.waitFor({state:'detached'});
+  await devices.getByRole('button',{name:'Sign out iPad · Safari',exact:true}).waitFor();
+  assert.equal(page.url(),article);
+  assert.equal(app.store.get(storage)?.token,session.token);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Reader confirms the selected linked device before signing it out and preserves the current device', {timeout:15000}, async t => {
+  const {app, calls, phone} = await deviceFixture(t);
+  const panel = await settings(app);
+  await confirmWithFixturePasskey(app.page);
   await panel.getByRole('button',{name:'Manage account',exact:true}).click();
   const devices = await linkedDevicesIn(panel);
   const phoneButton = devices.getByRole('button',{name:'Sign out iPhone · Safari',exact:true});

@@ -357,7 +357,7 @@ for(const width of [390])test(`${width}px Reader expands article actions beside 
     const row = app.page.locator('#app-list-body .app-row').filter({hasText: story.title});
     await row.waitFor();
     assert.equal(await row.locator('.browse-more').count(), 0);
-    assert.equal(await row.evaluate(el => getComputedStyle(el).paddingInlineEnd), '16px');
+    assert.equal(await row.evaluate(el => getComputedStyle(el).paddingRight), '16px');
     await row.locator('.browse-title-link').click();
     const like=app.page.locator('#app-bar-like');
     const expand = app.page.locator('#app-bar-expand');

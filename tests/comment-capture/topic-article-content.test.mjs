@@ -108,9 +108,9 @@ for (const [theme, system, paper, scheme, background] of [
 	const rule = await style(article.locator(".bc-reader-head"), "borderBottomColor");
 	assert.equal(await style(page.locator(".app-topic-article-scroll"), "backgroundColor"), background);
 	assert.equal(await style(list, "backgroundColor"), appColor);
-	assert.equal(await style(sort, "backgroundColor"), accent);
-	assert.equal(await style(sort, "borderTopStyle"), "none");
-	assert.equal(await style(sort, "color"), contrast);
+	assert.equal(await style(sort, "backgroundColor"), await style(sources, "backgroundColor"));
+	assert.equal(await style(sort, "borderTopStyle"), "solid");
+	assert.equal(await style(sort, "color"), await style(sources, "color"));
 	assert.equal(await style(article.locator(".page-sort-label"), "color"), secondary);
 	assert.notEqual(face, uiFace);
 	assert.equal(await style(sort, "fontFamily"), uiFace);
@@ -118,12 +118,14 @@ for (const [theme, system, paper, scheme, background] of [
 	assert.equal(await style(sources, "color"), ink);
 
 	await sort.press("ArrowDown");
+	assert.equal(await style(sort, "backgroundColor"), accent);
+	assert.equal(await style(sort, "color"), contrast);
 	const options = article.getByRole("menu", { name: "Sort" });
 	const selected = options.getByRole("menuitemradio", { checked: true });
 	assert.equal(await style(options, "backgroundColor"), background);
 	assert.equal(await style(options, "borderTopColor"), rule);
 	assert.equal(await style(options.getByRole("separator"), "borderTopColor"), rule);
-	assert.equal(await style(selected, "color", "::before"), ink);
+	assert.equal(await style(selected, "color", "::before"), await style(selected, "color"));
 	assert.notEqual(await style(selected, "fontFamily"), face);
 	assert.equal(await style(selected, "fontSize"), "12px");
 	const interaction = await tab.evaluate(el => {

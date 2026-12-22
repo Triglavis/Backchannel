@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere comment collapse spacing tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// Mounts the real panel stylesheet over an expanded and a collapsed comment
+// and reads the space above each. A collapsed comment is one meta line, and
+// the full inter-comment gap above one reads as a hole (#120).
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+function stripHoles(raw) {
+	let css = "", depth = 0;
+	for (let i = 0; i < raw.length; i++) {
+		if (raw[i] === "$" && raw[i + 1] === "{") { depth++; i++; continue; }
+		if (depth) { if (raw[i] === "{") depth++; else if (raw[i] === "}") depth--; continue; }
+		css += raw[i];
+	}
+	return css;
+}
+
+function namedCSS(name) {
+	const marker = "const " + name + " = `";
+	const at = source.indexOf(marker);
+	if (at < 0) throw new Error("no " + name);
+	const start = at + marker.length;
+	return stripHoles(source.slice(start, source.indexOf("`", start)));
+}
+
+const anchor = source.indexOf("#panel {");
+const open = source.lastIndexOf("<style>", anchor);
+const close = source.indexOf("</style>", open);
+const css =
+	["THEME_CSS", "CHROME_CSS"].map(namedCSS).join("\n") +
+	"\n" +
+	stripHoles(source.slice(open + "<style>".length, close));
+
+const host = document.createElement("div");
+host.style.width = "420px";
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+
+const comment = (id, hidden) => `
+<div class="comment" id="${id}"><div class="comment-layout"><span class="comment-vote-slot"></span><div class="comment-main">
+<div class="meta"><a href="#">someone</a> <span class="item-age">2 hours ago</span> <span class="toggle">[${hidden ? "+" : "–"}]</span></div>
+<div class="comment-content${hidden ? " hidden" : ""}"><div class="text">A comment with enough text to have a body worth hiding.</div></div>
+</div></div></div>`;
+
+root.innerHTML = `<style>${css}</style>
+<div id="panel">
+<div id="comments">
+<div id="comments-content">
+<div class="top-level-comments">
+<div class="live-bookend live-bookend-open"><span class="live-bookend-mark">LIVE</span><span class="live-bookend-text">a discussion</span></div>
+${comment("first-collapsed", true)}
+${comment("expanded", false)}
+${comment("collapsed", true)}
+</div>
+<div class="top-level-comments">
+${comment("quiet-first-collapsed", true)}
+${comment("quiet-second", false)}
+</div>
+</div>
+</div>
+</div>`;
+
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + detail); }
+};
+
+const marginTop = (id) => getComputedStyle(root.getElementById(id)).marginTop;
+
+lines.push("");
+lines.push(`expanded              ${marginTop("expanded")}`);
+lines.push(`collapsed             ${marginTop("collapsed")}`);
+lines.push(`first under LIVE      ${marginTop("first-collapsed")}`);
+lines.push(`first with no LIVE    ${marginTop("quiet-first-collapsed")}`);
+lines.push("");
+
+test("an expanded comment keeps the full gap above it",
+	marginTop("expanded") === "12px",
+	`got ${marginTop("expanded")}`);
+
+test("a collapsed comment drops to a 6px gap",
+	marginTop("collapsed") === "6px",
+	`got ${marginTop("collapsed")}`);
+
+test("the first thread keeps its 12px below the LIVE strip even collapsed",
+	marginTop("first-collapsed") === "12px",
+	`got ${marginTop("first-collapsed")}`);
+
+test("the first thread keeps its 12px even without a LIVE strip",
+	marginTop("quiet-first-collapsed") === "12px",
+	`got ${marginTop("quiet-first-collapsed")}`);
+
+document.getElementById("summary").textContent = failed
+	? failed + " FAILED, " + passed + " passed"
+	: "all " + passed + " passed";
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

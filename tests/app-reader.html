@@ -1,0 +1,1110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel reader extraction: what a fetched page is reduced to</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["extractReaderArticle", "READER_MAX_BYTES", "readerIsCaption", "readerClassWords", "markReaderRoles", "readerTakeMarks", "readerIsDateLine", "readerFromStored", "paintReaderLook", "readerFontInstalled", "readerDateText", "readerUpdatedText"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { extractReaderArticle, READER_MAX_BYTES, readerIsCaption, readerClassWords, markReaderRoles, readerTakeMarks, readerIsDateLine, readerFromStored, paintReaderLook, readerFontInstalled, readerDateText, readerUpdatedText };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+const fixture = async (name) => (await fetch(`fixtures/reader/${name}.html`, { cache: "no-store" })).text();
+const extract = async (name, url) => api.extractReaderArticle(await fixture(name), url);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+const attributesIn = (root) => [...root.querySelectorAll("*")].flatMap((element) => [...element.attributes].map((attribute) => element.localName + "[" + attribute.name + "]"));
+
+await test("a blog post: title, byline and site come from the page", async () => {
+	const article = await extract("blog", "https://blog.example.com/writing-less");
+
+	assertEqual(article.title, "On writing less");
+	assertEqual(article.byline, "Julia Example");
+	assertEqual(article.site, "blog.example.com");
+	assert(article.chars >= 400, "chars " + article.chars);
+});
+
+await test("a blog post: navigation, asides, footers, scripts and buttons are gone", async () => {
+	const { content } = await extract("blog", "https://blog.example.com/writing-less");
+
+	assertEqual(content.querySelectorAll("nav, aside, footer, script, button, header").length, 0);
+	assert(!/Archive|Copyright|Share/.test(content.textContent), content.textContent);
+});
+
+await test("a blog post: the heading that repeats the title is dropped", async () => {
+	const { content } = await extract("blog", "https://blog.example.com/writing-less");
+
+	assert(![...content.querySelectorAll("h1, h2")].some((heading) => heading.textContent.trim() === "On writing less"), content.innerHTML);
+});
+
+await test("a blog post: relative links resolve and open safely", async () => {
+	const { content } = await extract("blog", "https://blog.example.com/writing-less");
+	const link = content.querySelector("a");
+
+	assertEqual(link.getAttribute("href"), "https://blog.example.com/notes/brevity");
+	assertEqual(link.getAttribute("rel"), "noopener noreferrer");
+});
+
+await test("a blog post: a lazy image takes its real source, upgraded to https", async () => {
+	const { content } = await extract("blog", "https://blog.example.com/writing-less");
+	const image = content.querySelector("img");
+
+	assertEqual(image.getAttribute("src"), "https://cdn.example.com/brevity.png");
+	assertEqual(image.getAttribute("alt"), "A short sentence");
+	assertEqual(image.getAttribute("loading"), "lazy");
+	assertEqual(image.getAttribute("referrerpolicy"), "no-referrer");
+	assert(content.querySelector("figure figcaption"), "the caption went missing");
+});
+
+const LONG = `<p>${"This sentence is ordinary article prose that continues for a while to pass the threshold. ".repeat(3)}</p>`;
+
+await test("an AMP image is read as an image, with its caption beside it", async () => {
+	const slide = (n) => `<li><figure><div class="gallery-image"><amp-img class="image" src="https://i2.example.com/photo-${n}.jpg" srcset="https://i2.example.com/photo-${n}-458.jpg 458w" alt="" layout="responsive" width="1840" height="1227"><div class="placeholder"></div></amp-img><h3>Slide ${n}</h3><figcaption><p>What slide ${n} shows, told at a little length.</p></figcaption></div></figure></li>`;
+	const html = `<!doctype html><title>Gallery</title><article><h1>Gallery</h1>${LONG}${LONG}<ol>${[1, 2, 3].map(slide).join("")}</ol></article>`;
+	const { content } = api.extractReaderArticle(html, "https://mirror.example.com/gallery");
+	const images = [...content.querySelectorAll("img")];
+
+	assertEqual(images.length, 3, "images ");
+	assertEqual(images[0].getAttribute("src"), "https://i2.example.com/photo-1.jpg");
+	assertEqual(content.querySelectorAll("amp-img").length, 0);
+	assertEqual(content.querySelectorAll("p figcaption").length, 0, "a caption inside a paragraph: ");
+	assertEqual(content.querySelectorAll("figure figcaption").length, 3);
+});
+
+await test("a photo with a short credit at the top is not taken for a section label", async () => {
+	const html = `<!doctype html><title>Possum</title><article><h1>Possum</h1><figure><div><img src="https://ichef.example.com/possum.jpg" alt="A possum on a branch"><span>Carlos Bocos</span></div><div><figcaption>The possum was thought to have been extinct for 6,000 years</figcaption></div></figure>${LONG}${LONG}</article>`;
+	const { content } = api.extractReaderArticle(html, "https://bbc.example.com/news/possum");
+
+	assertEqual(content.querySelectorAll("img").length, 1, "images ");
+	assert(content.querySelector("figure figcaption"), "lost the caption");
+});
+
+await test("a placeholder image is not shown; an image waiting behind one is", async () => {
+	const html = `<!doctype html><title>Possum</title><article><h1>Possum</h1>${LONG}<figure><img src="https://static.example.com/web/grey-placeholder.png" aria-label="image unavailable"><img src="https://ichef.example.com/possum.jpg" alt="A possum"></figure><p><img src="https://cdn.example.com/img/placeholder.gif" data-src="https://cdn.example.com/img/glider.jpg" alt="A glider"></p>${LONG}</article>`;
+	const { content } = api.extractReaderArticle(html, "https://bbc.example.com/news/possum");
+	const sources = [...content.querySelectorAll("img")].map((image) => image.getAttribute("src"));
+
+	assertEqual(JSON.stringify(sources), JSON.stringify(["https://ichef.example.com/possum.jpg", "https://cdn.example.com/img/glider.jpg"]));
+});
+
+await test("what a skip link skips goes, with the link and the note it lands on", async () => {
+	const html = `<!doctype html><title>Globe</title><article><h1>Globe</h1>${LONG}<figure><gu-island><a href="#EmailSignup-skip-link-13">skip past newsletter promotion</a><div class="dcr-1tr4stg"><div><hr><aside aria-label="newsletter promotion"><p>Sign up to Breaking News</p><img src="https://media.example.com/n.jpg" alt=""></aside></div></div><p id="EmailSignup-skip-link-13" role="note">after newsletter promotion</p></gu-island></figure><p>The globe was not relocated, and is now undergoing repair, the army said in a statement on Wednesday.</p>${LONG}</article>`;
+	const { content } = api.extractReaderArticle(html, "https://guardian.example.com/us-news/globe");
+	const text = content.textContent;
+
+	for (const gone of ["skip past", "after newsletter", "Sign up"]) assert(!text.includes(gone), "kept: " + gone);
+	assertEqual(content.querySelectorAll("hr, img, figure").length, 0, "leftovers ");
+	assert(text.includes("undergoing repair"), "lost the prose after the promotion");
+});
+
+await test("a skip link over most of the page skips nothing; a skip to the content keeps the content", async () => {
+	const html = `<!doctype html><title>Long</title><body><header><a href="#main">Skip to main content</a><a href="/">Home</a></header><main id="main"><article><h1>Long</h1><p><a href="#comments">Skip to comments</a></p>${[1, 2, 3].map((n) => `<p>Paragraph ${n} is long enough to count as the article's own prose, and it goes on for a while longer than that.</p>`).join("")}<div id="comments"><p>A comment.</p></div></article></main></body>`;
+	const { content } = api.extractReaderArticle(html, "https://blog.example.com/long");
+
+	for (const n of [1, 2, 3]) assert(content.textContent.includes(`Paragraph ${n} is long enough`), "lost paragraph " + n);
+});
+
+await test("a byline heading of an author-page link and a date gives the author, and leaves the body", async () => {
+	const html = `<!doctype html><title>Rent</title><main><article><div class="hero"><h1>It's the Rent, Actually</h1><h3>How housing is reshaping the midterm elections.</h3><h4><a href="https://inthesetimes.example.com/authors/rebecca-burns" class="text-red">Rebecca Burns</a> <span><time datetime="Oct 20, 2026, 10:30:00 AM">October 20, 2026</time></span></h4></div>${LONG}<p>Paragraph two, which mentions <a href="https://inthesetimes.example.com/authors/rebecca-burns">Rebecca Burns</a> in passing, and goes on for long enough to count as prose.</p>${LONG}</article></main>`;
+	const article = api.extractReaderArticle(html, "https://inthesetimes.example.com/article/rent");
+
+	assertEqual(article.byline, "Rebecca Burns");
+	assertEqual(article.content.querySelectorAll("h4").length, 0, "byline headings left ");
+	assert(article.content.textContent.includes("mentions Rebecca Burns in passing"), "lost the link in the prose");
+});
+
+await test("a line under a photo that ends in its credit is the photo's caption", async () => {
+	const html = `<!doctype html><title>Rent</title><article><h1>Rent</h1>${LONG}<div><img src="https://img.example.com/harris.jpg" alt=""></div><div class="text-grey">Former Democratic presidential candidate Kamala Harris speaks at a North Carolina rally in August 2024. <span class="block uppercase">PHOTO BY JACEK BOCZARSKI/ANADOLU VIA GETTY IMAGES</span></div><p>Paragraph two goes on for long enough to count as the article's own prose, and then some more.</p><div><img src="https://img.example.com/casar.jpg" alt=""></div><p>The photo by Peter Zay that ran with the story won a prize, and the paper said so in its own pages that week.</p>${LONG}</article>`;
+	const { content } = api.extractReaderArticle(html, "https://inthesetimes.example.com/article/rent");
+	const captions = [...content.querySelectorAll('[data-reader="caption"], figcaption')].map((block) => block.textContent);
+
+	assert(captions.some((text) => text.includes("PHOTO BY JACEK")), "credit not a caption: " + JSON.stringify(captions));
+	assert(!captions.some((text) => text.includes("won a prize")), "prose taken for a caption");
+});
+
+await test("a headline that repeats the title with a word or two changed is dropped", async () => {
+	const html = `<!doctype html><head><title>Trump refuses to endorse JD Vance's presidential bid in latest brutal snub of VP</title><meta property="og:title" content="Trump refuses to endorse JD Vance's presidential bid in latest brutal snub of VP"></head><body><article><figure><img src="https://i2.example.com/lead.jpg" alt=""><figcaption>Vance and Trump at the inauguration</figcaption></figure><h1>Donald Trump refuses to endorse JD Vance's 2028 presidential bid in latest brutal snub of VP</h1>${LONG}<h2>Trump and Vance first announcement</h2>${LONG.replace("This sentence", "That sentence")}</article></body>`;
+	const article = api.extractReaderArticle(html, "https://mirror.example.com/news/politics/gallery/vance");
+
+	assertEqual(article.content.querySelectorAll("h1").length, 0, "headline repeated ");
+	assert(article.content.textContent.includes("first announcement"), "lost a section heading");
+});
+
+await test("a block inside a line of text stays in the line", async () => {
+	const html = `<!doctype html><title>Credit</title><article><h1>Credit</h1>${LONG}<figure><img src="https://i2.example.com/a.jpg" alt=""><figcaption>A photo of the thing.<span class="credit"> (<div class="camera"><span></span>Image:</div>Getty Images)</span></figcaption></figure>${LONG}</article>`;
+	const { content } = api.extractReaderArticle(html, "https://mirror.example.com/credit");
+	const caption = content.querySelector("figcaption");
+
+	assertEqual(caption.querySelectorAll("p, div").length, 0, "blocks in the caption: ");
+	assert(/\(\s*Image:\s+Getty Images\)/.test(caption.textContent), caption.textContent);
+});
+
+await test("a blog post: no class, id or style survives", async () => {
+	const { content } = await extract("blog", "https://blog.example.com/writing-less");
+	const stray = attributesIn(content).filter((name) => /\[(class|id|style)\]$/.test(name));
+
+	assertEqual(stray.length, 0, stray.join(", ") + ": ");
+});
+
+await test("a news page without an article element reads from its main region", async () => {
+	const article = await extract("news", "https://news.example.com/rust");
+
+	assertEqual(article.title, "Rust in the kernel, two years on");
+	assert(/foothold in the kernel/.test(article.content.textContent), "missing the lead");
+	assert(!/Subscribe/.test(article.content.textContent), "kept the top bar");
+});
+
+await test("a news page: embeds and media are dropped, tables keep their spans", async () => {
+	const { content } = await extract("news", "https://news.example.com/rust");
+
+	assertEqual(content.querySelectorAll("iframe, video, button").length, 0);
+	assertEqual(content.querySelector("th")?.getAttribute("colspan"), "2");
+	assertEqual(content.querySelector("td[onclick]"), null);
+});
+
+await test("div paragraphs stay separate paragraphs", async () => {
+	const { content } = await extract("divs", "https://soup.example.com/");
+	const paragraphs = [...content.querySelectorAll("p")].map((p) => p.textContent.trim());
+
+	assert(paragraphs.length >= 3, JSON.stringify(paragraphs));
+	assert(paragraphs.some((text) => text.startsWith("The second paragraph")), JSON.stringify(paragraphs));
+	assert(paragraphs.some((text) => text.startsWith("An inline span")), JSON.stringify(paragraphs));
+});
+
+const textOf = (content) => content.textContent.replace(/\s+/g, " ");
+
+await test("a page with no article element: the reader takes the block that holds the prose", async () => {
+	const { content } = await extract("chrome", "https://bulletin.example.org/bad-science");
+	const text = textOf(content);
+
+	assert(/Forecasts of catastrophe/.test(text) && /the most to gain from being believed/.test(text), "lost the prose: " + text.slice(0, 200));
+
+	for (const chrome of ["Contact Sales", "Magazine", "Give Now", "Innovate Faster", "Related posts", "Another story entirely", "Subscribe to our newsletter", "All rights reserved", "Great post", "Second comment"]) {
+		assert(!text.includes(chrome), "kept: " + chrome);
+	}
+});
+
+await test("a page with no article element: the site's name comes off the title, and the heading that repeats it goes", async () => {
+	const article = await extract("chrome", "https://bulletin.example.org/bad-science");
+
+	assertEqual(article.title, "How the bad science is good for business");
+	assert(![...article.content.querySelectorAll("h1, h2")].some((heading) => /bad science/.test(heading.textContent)), article.content.innerHTML.slice(0, 300));
+});
+
+await test("a byline the page already shows is not shown twice", async () => {
+	const article = await extract("chrome", "https://bulletin.example.org/bad-science");
+
+	assertEqual(JSON.stringify(article.authors), '["Sara Example"]');
+	assertEqual(article.published, "October 2, 2026");
+	assert(!/By Sara Example/.test(textOf(article.content)), "the byline line stayed in the body");
+});
+
+await test("link lists before and after the prose go; one inside it stays", async () => {
+	const text = textOf((await extract("chrome", "https://bulletin.example.org/bad-science")).content);
+
+	assert(!/\bai\s*policy\s*risk\b/.test(text), "kept the tags: " + text.slice(0, 200));
+	assert(!text.includes("Next story in the series"), "kept the trailing list");
+	assert(text.includes("First reference worth keeping") && text.includes("Third reference worth keeping"), "lost the references");
+});
+
+await test("links that sat side by side are spaced apart", async () => {
+	const text = textOf((await extract("chrome", "https://bulletin.example.org/bad-science")).content);
+
+	assert(text.includes("alpha beta"), text.slice(text.indexOf("alpha") - 20, text.indexOf("alpha") + 30));
+});
+
+await test("a block said twice in a row is said once, and text for screen readers only is dropped", async () => {
+	const text = textOf((await extract("chrome", "https://bulletin.example.org/bad-science")).content);
+
+	assertEqual(text.split("The same sentence, said once").length - 1, 1);
+	assert(!text.includes("Opens in a new window"), "kept the screen-reader text");
+});
+
+await test("nothing empty is left behind", async () => {
+	for (const [name, url] of [["chrome", "https://bulletin.example.org/bad-science"], ["inside", "https://notes.example.com/bins"], ["blog", "https://blog.example.com/writing-less"], ["news", "https://news.example.com/rust"]]) {
+		const { content } = await extract(name, url);
+		const empty = [...content.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, ul, ol, blockquote, figure")].filter((element) => !element.textContent.trim() && !element.querySelector("img, pre, table, hr"));
+
+		assertEqual(empty.length, 0, name + " left " + empty.map((element) => element.localName).join(",") + ": ");
+	}
+});
+
+await test("inside an article element: contents, share links, sign-up, hidden text, related posts and comments go", async () => {
+	const article = await extract("inside", "https://notes.example.com/bins");
+	const text = textOf(article.content);
+
+	assertEqual(article.title, "Surely you have radios on your bins too?");
+	assert(/Forecasts of catastrophe/.test(text) && /something to sell/.test(text), "lost the prose");
+	assert(/over-engineered again/.test(text), "lost the standfirst");
+
+	for (const chrome of ["On this page", "Six bins, several schedules", "Share", "Email", "Sign up for the newsletter", "Hidden promo", "A related story", "Great post"]) {
+		assert(!text.includes(chrome), "kept: " + chrome);
+	}
+});
+
+await test("a wrapper that holds the article is kept whatever its class says", async () => {
+	const html = `<!doctype html><title>Wrapped</title><main><div class="content with-sidebar social share-enabled"><p>${"A sentence that is long enough to count as prose for the reader, repeated. ".repeat(4)}</p><p>${"Another sentence that is long enough to count as prose for the reader. ".repeat(4)}</p><p>${"A third sentence that is long enough to count as prose for the reader. ".repeat(4)}</p></div></main>`;
+	const article = api.extractReaderArticle(html, "https://wrapped.example.com/");
+
+	assert(article.chars > 600, "chars " + article.chars);
+});
+
+await test("a wrapper named like page chrome that holds most of the article is kept", async () => {
+	const prose = (n) => `<p>Paragraph ${n} is long enough to count as the article's own prose, and it goes on for a while longer than that.</p>`;
+	const html = `<!doctype html><title>Obituary</title><article><h1>Obituary</h1><div class="pmc-paywall">${[1, 2, 3, 4, 5].map(prose).join("")}<div class="related-stories"><a href="/a">Another story</a></div></div><div class="share-tools"><a href="/s">Share this</a></div></article>`;
+	const article = api.extractReaderArticle(html, "https://variety.example.com/obit");
+	const text = article.content.textContent;
+
+	for (const n of [1, 3, 5]) assert(text.includes(`Paragraph ${n} is long enough`), "lost paragraph " + n);
+	assert(!text.includes("Share this"), "kept the share tools");
+	assert(!text.includes("Another story"), "kept the related stories");
+});
+
+await test("utility classes are not names: a layout variant mentioning toc does not remove the prose", async () => {
+	const prose = (n) => `<div class="col-span-full toc-visible:@md:col-start-2 @md:col-span-6"><p>Paragraph ${n} is long enough to count as the article's own prose, and it goes on for a while longer than that.</p></div>`;
+	const html = `<!doctype html><title>Disclosure</title><main><article><h1>Disclosure</h1><div class="max-w-container toc-visible:md:grid-cols-10"><nav class="toc"><a href="#a">Coordinating a response</a></nav>${[1, 2, 3, 4, 5].map(prose).join("")}</div></article></main>`;
+	const article = api.extractReaderArticle(html, "https://openai.example.com/index/disclosure/");
+	const text = article.content.textContent;
+
+	for (const n of [1, 3, 5]) assert(text.includes(`Paragraph ${n} is long enough`), "lost paragraph " + n);
+	assert(!text.includes("Coordinating a response"), "kept the table of contents");
+});
+
+await test("an app shell with nothing in it has nothing to read", async () => {
+	const article = await extract("spa", "https://app.example.com/");
+
+	assert(article.chars < 400, "chars " + article.chars);
+	assert(!/enable JavaScript/.test(article.content.textContent), "kept the noscript text");
+});
+
+await test("hostile markup: no handler, style, script link, svg, frame, form or object survives", async () => {
+	const { content } = await extract("hostile", "https://hostile.example.com/");
+	const handlers = attributesIn(content).filter((name) => /\[(on\w+|style|srcdoc|action|data)\]$/.test(name));
+
+	assertEqual(handlers.length, 0, handlers.join(", ") + ": ");
+	assertEqual(content.querySelectorAll("svg, iframe, form, input, object, meta").length, 0);
+	assert(![...content.querySelectorAll("a")].some((a) => /^javascript:/i.test(a.getAttribute("href") || "")), "a javascript: link survived");
+	assertEqual(
+		JSON.stringify([...content.querySelectorAll("img")].map((image) => image.getAttribute("src"))),
+		JSON.stringify(["https://hostile.example.com/x", "https://img.example.com/a.png"]),
+	);
+});
+
+await test("hostile markup: extracting it runs nothing", async () => {
+	delete window.__pwned;
+	api.extractReaderArticle(await fixture("hostile"), "https://hostile.example.com/");
+	await settle();
+	assertEqual(window.__pwned, undefined);
+});
+
+await test("hostile markup: adopting the cleaned tree into the page runs nothing", async () => {
+	delete window.__pwned;
+
+	const { content } = api.extractReaderArticle(await fixture("hostile"), "https://hostile.example.com/");
+	const adopted = document.adoptNode(content);
+
+	adopted.style.cssText = "position:absolute;left:-10000px;width:400px";
+	document.body.appendChild(adopted);
+	await settle();
+	adopted.remove();
+	assertEqual(window.__pwned, undefined);
+});
+
+await test("a wrapper holding text and blocks yields sibling paragraphs, never a paragraph inside a paragraph", async () => {
+	const { content } = await extract("nested", "https://nested.example.com/post");
+	assertEqual(content.querySelectorAll("p p, p ul, p figure").length, 0, content.innerHTML + ": ");
+	assert(/Opening line of the wrapper/.test(content.textContent), "lost the wrapper's own text");
+});
+await test("inline content left at the top level sits in a paragraph", async () => {
+	const { content } = await extract("nested", "https://nested.example.com/post");
+	assertEqual([...content.childNodes].filter((n) => (n.nodeType === 3 && n.textContent.trim()) || n.nodeName === "TIME").length, 0);
+});
+await test("an empty divider between two pieces of text becomes a space", async () => {
+	const { content } = await extract("glued", "https://glued.example.com/a");
+	assert(/2026 1:21 PM EDT/.test(textOf(content)), textOf(content));
+	assert(!/20261:21/.test(textOf(content)), "still glued");
+});
+await test("a video with a poster becomes its poster image, its caption stays with it", async () => {
+	const { content } = await extract("poster", "https://poster.example.com/a");
+	assertEqual(content.querySelector("figure img")?.getAttribute("src"), "https://poster.example.com/still.webp");
+	assert(content.querySelector("figure figcaption"), "caption lost");
+});
+await test("a figure left with only its caption (a video without a poster) goes", async () => {
+	const { content } = await extract("poster", "https://poster.example.com/a");
+	assert(!/A clip with no still/.test(textOf(content)), "orphan caption kept");
+});
+await test("a figure of text with no media keeps its quote and attribution; an svg chart keeps its note", async () => {
+	const { content } = await extract("poster", "https://poster.example.com/a");
+
+	assert(/Quote text that stands alone/.test(textOf(content)) && /Speaker Name/.test(textOf(content)), "quote figure lost");
+	assert(/Chart note: the series rises/.test(textOf(content)), "svg chart note lost");
+});
+await test("a tail content card keeps its sentence; a tail category card of a link and a date goes", async () => {
+	const { content } = await extract("tail", "https://tail.example.com/a");
+
+	assert(/Benefits are shared by everyone/.test(textOf(content)), "content card removed");
+	assert(!/A related title|October 2, 2026/.test(textOf(content)), "category card stayed");
+});
+await test("when the first h1 is the site's name, the title is the h1 the document title contains", async () => {
+	const article = await extract("sitetitle", "https://go.example.dev/blog/simd");
+	assertEqual(article.title, "Arch-specific SIMD in Go");
+	assert(![...article.content.querySelectorAll("h1, h2")].some((h) => h.textContent.trim() === "Arch-specific SIMD in Go"), "title repeated in the body");
+});
+
+await test("declared author and date become the header's; the byline lines above the article leave the body", async () => {
+	const a = await extract("byline", "https://writer.example.com/p/harness");
+	assertEqual(JSON.stringify(a.authors), '["Shrivu Shankar"]');
+	assert(a.published.startsWith("2026-08-24"), a.published);
+	assert(a.avatar.includes("avatar"), a.avatar);
+	assert(!/Shrivu Shankar|Aug 24, 2026/.test(textOf(a.content).slice(0, 200)), textOf(a.content).slice(0, 200));
+});
+await test("a byline written as a list leaves the body whole", async () => {
+	const { content } = await extract("bylinelist", "https://news.example.com/klassik");
+	assert(!/\bOn ?September 27/.test(textOf(content)), textOf(content).slice(0, 300));
+	assertEqual(content.querySelectorAll("ul:empty, li:empty").length, 0);
+});
+await test("no declared author: the author block above the article gives the header its author and date", async () => {
+	const a = await extract("noauthor", "https://go.example.dev/blog/simd");
+	assertEqual(JSON.stringify(a.authors), '["Junyang Shao and David Chase"]');
+	assertEqual(a.published, "2 October 2026");
+});
+await test("with no paragraph long enough to mark the article, no lead or tail rule fires", async () => {
+	const a = await extract("shortpost", "https://short.example.com/a");
+	assert(/Line one of a short post/.test(textOf(a.content)) && /Last short line/.test(textOf(a.content)), textOf(a.content));
+});
+await test("a furniture word on the article's own wrapper marks nothing", async () => {
+	const { content } = await extract("wrapperwords", "https://wrap.example.com/a");
+	assert(textOf(content).length > 1200, String(textOf(content).length));
+});
+await test("no role mark survives into the read-out", async () => {
+	for (const name of ["byline", "bylinelist", "noauthor", "blog"]) {
+		const { content, title } = await extract(name, "https://x.example.com/a");
+		assert(!/[\uE010-\uE015]/.test(content.innerHTML + title), name);
+	}
+});
+await test("a caption is a line quoting an image's alt or a credit label, nothing else", () => {
+	const doc = new DOMParser().parseFromString("<p>Photo: the harbor at dusk</p><p>A closing paragraph about something else entirely.</p><p>The harbor at dusk, seen from the east pier</p>", "text/html");
+	const [credit, other, alt] = doc.querySelectorAll("p");
+	const keys = new Set(["theharboratduskseenfromtheeastpier"]);
+	assert(api.readerIsCaption(credit, keys), "credit label");
+	assert(!api.readerIsCaption(other, keys), "plain paragraph");
+	assert(api.readerIsCaption(alt, keys), "alt text");
+});
+await test("class and id words split on punctuation and camelCase; an id spelling the element's own text is ignored", () => {
+	const doc = new DOMParser().parseFromString('<div class="RelatedLinks__Container tag-x">a</div><h2 id="Share-the-chart">Share the chart</h2>', "text/html");
+	const [div, heading] = doc.body.children;
+	assertEqual([...api.readerClassWords(div)].sort().join(","), "container,links,related,tag,x");
+	assertEqual(api.readerClassWords(heading).size, 0);
+});
+
+const longProse = Array.from({ length: 5 }, (_, i) => `<p>Paragraph ${i + 1} of the body runs long enough to count as prose on any page: it keeps going through several clauses, each adding a little more, until it is well past the length at which a paragraph marks the article.</p>`).join("");
+const inline = (author, lead) => api.extractReaderArticle(`<!doctype html><html><head><title>A page</title><meta name="author" content="${author}"></head><body><article><h1>A page</h1>${lead}${longProse}</article></body></html>`, "https://n.example.com/a");
+
+await test("a declared name matches whole words only, and never a heading", () => {
+	assert(/Interview with Amy Smith/.test(textOf(inline("Amy Smith", "<h2>Interview with Amy Smith</h2>").content)), "heading went");
+	assert(/An atom walks into a bar/.test(textOf(inline("Tom", "<p>An atom walks into a bar</p>").content)), "atom went");
+	assert(!/Tom Jones/.test(textOf(inline("Tom Jones", "<p>Tom Jones</p>").content)), "a line that is the name stayed");
+});
+await test("the declared author stays when the body mentions it", () => {
+	const a = inline("Sara Example", "<p>Sara Example spent the spring measuring things, and what she found is below.</p>");
+	assertEqual(JSON.stringify(a.authors), '["Sara Example"]');
+	assertEqual(a.byline, "Sara Example");
+});
+await test("a card-like article after the prose is furniture; the article's own paragraphs are not", () => {
+	const doc = new DOMParser().parseFromString(`<body><article class="post">${longProse}</article><article class="card related"><p>Teaser text for another story that is not this one.</p></article></body>`, "text/html");
+	api.markReaderRoles(doc);
+	const content = doc.createElement("div");
+	content.append(...doc.body.childNodes);
+	const roles = api.readerTakeMarks(content);
+	const paragraphs = [...content.querySelectorAll("p")];
+	const teaser = paragraphs.at(-1);
+	assert(roles.get(teaser)?.has("furniture"), "teaser unmarked");
+	assert(paragraphs.slice(0, -1).every((p) => !roles.get(p)?.size), "article paragraphs marked");
+});
+
+await test("a kicker goes; the line matching the declared description becomes the subtitle", async () => {
+	const a = await extract("lead", "https://news.example.com/volcano");
+	assertEqual(a.dek, "Can undersea geothermal power help Pacific Rim nations cut down on oil imports?");
+	assert(!/Liquid hot stuff|Can undersea geothermal/.test(textOf(a.content)), textOf(a.content).slice(0, 300));
+});
+await test("a utility class is not a role: a caption in an aspect-video box stays", async () => {
+	const { content } = await extract("lead", "https://news.example.com/volcano");
+	assert(/A subsea lander drill/.test(textOf(content)), "caption removed");
+});
+await test("the first block's one-word label goes; a Reviewed by line becomes a header line", async () => {
+	const a = await extract("labels", "https://red5.example.net/blog/mpeg");
+	assert(!/^\s*Blog\b/.test(textOf(a.content)) && !/Featured Story|Reviewed by/.test(textOf(a.content)), textOf(a.content).slice(0, 200));
+	assertEqual(JSON.stringify(a.metaLines), '["Reviewed by Paul Gregoire \u00b7 Last updated June 11, 2026"]');
+});
+await test("a first paragraph the page declares as its description stays a paragraph, not a subtitle", async () => {
+	const a = await extract("ledeasdesc", "https://lede.example.com/a");
+	assertEqual(a.dek, "");
+	assert(/^A federal judge ruled/.test(textOf(a.content).trim()), textOf(a.content).slice(0, 80));
+});
+await test("a page declaring nothing loses nothing to the header rules", async () => {
+	const before = await extract("nometa", "https://plain.example.com/a");
+	assertEqual(before.dek, ""); assertEqual(before.authors.length, 0); assertEqual(before.metaLines.length, 0);
+	assert(/Posted by a person on a Tuesday/.test(textOf(before.content)), "a non-date line was removed");
+});
+await test("date lines with weekday, time and zone go; a line with words besides the date stays", () => {
+	assert(api.readerIsDateLine("Published Wed, Oct 21 2026 1:21 PM EDT Updated Wed, Oct 21 2026 4:04 PM EDT"));
+	assert(api.readerIsDateLine("Oct 21, 2026, 5:19 PM UTC"));
+	assert(api.readerIsDateLine("September 28, 2026 \u2022 6 min read"));
+	assert(!api.readerIsDateLine("Press Release | October 2, 2026"));
+});
+
+await test("furniture by compound class name goes: related, tags, topics, CTA, native ad, around-the-web", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+	const text = textOf(content);
+
+	for (const word of ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"]) {
+		assert(!text.includes(word), word + " stayed: " + text.slice(0, 300));
+	}
+
+	assert(/Dredging will begin/.test(text) && /Local businesses/.test(text), "prose was removed");
+});
+await test("a More Stories label takes its teaser image and line; the prose after it stays", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+
+	assert(!/More Stories|Teaser line/.test(textOf(content)), "label or teaser line stayed");
+	assert(!content.querySelector('img[src*="teasers"]'), "teaser image stayed");
+	assert(/Local businesses/.test(textOf(content)), "prose after the section was removed");
+});
+await test("a Next article heading and the title under it go from the tail", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+
+	assert(!/Next article|Juliet/.test(textOf(content)), textOf(content).slice(-200));
+});
+await test("an image whose alt is Comments goes", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+
+	assert(!content.querySelector('img[alt="Comments"]'), "comments image stayed");
+});
+await test("a counter line goes; the caption under it stays as a caption", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+
+	assert(!/1 of 2/.test(textOf(content)), "counter stayed");
+	assertEqual(content.querySelector('p[data-reader="caption"]')?.textContent, "A long alt text describing the dredging barge at work");
+});
+await test("headings whose id spells their text keep their sections", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+	const text = textOf(content);
+
+	assert(/Support/.test(text) && /community liaison/.test(text), "support section removed");
+	assert(/Pagination/.test(text) && /pages of ten entries/.test(text), "pagination section removed");
+});
+await test("a non-English related heading is not furniture; it and its prose stay", async () => {
+	const { content } = await extract("furniture", "https://news.example.com/harbor");
+
+	assert(/Articles li/.test(textOf(content)) && /Le port a également/.test(textOf(content)), "French heading or prose removed");
+});
+await test("a repeated file, a resizer pair and a size-suffixed pair each leave one image; the larger of an adjacent pair stays", async () => {
+	const { content } = await extract("dupes", "https://news.example.com/photos");
+
+	assertEqual(content.querySelectorAll('img[src*="photo.jpg"]').length, 1, "photo.jpg ");
+	assertEqual(content.querySelectorAll('img[src*="ap-wire.jpg"]').length, 1, "ap-wire.jpg ");
+	assertEqual(content.querySelectorAll('img[src*="/b/pic-"]').length, 1, "pic ");
+	assert(content.querySelector('img[src*="pic-1152x648"]'), "the larger copy was removed");
+});
+await test("an Image: credit after a picture is a caption, not removed and not the subtitle", async () => {
+	const a = await extract("credits", "https://news.example.com/game");
+
+	assertEqual(a.dek, "");
+	assertEqual(a.content.querySelector('p[data-reader="caption"]')?.textContent, "Image: EA");
+});
+
+await test("an author box after the article is one card: photo, name, title, bio", async () => {
+	const { content } = await extract("authorbox", "https://news.example.com/volcano");
+	const card = content.querySelector('aside[data-reader="author-card"]');
+	assert(card, content.innerHTML.slice(-600));
+	assertEqual(card.querySelector('[data-reader="author-name"]').textContent, "Jeremy Hsu");
+	assertEqual(card.querySelector('[data-reader="author-role"]').textContent, "Tech Reporter");
+	assert(card.querySelector('img[data-reader="author-photo"]'), "no photo");
+	assert(/is a reporter/.test(card.querySelector('[data-reader="author-bio"]').textContent), "no bio");
+	assert(!/36 Comments/.test(textOf(content)), "comment count kept");
+});
+await test("a title on its own line joins the card; the box printed twice is one card", async () => {
+	const { content } = await extract("authorbox2", "https://red5.example.net/blog/mpeg");
+	assertEqual(content.querySelectorAll('aside[data-reader="author-card"]').length, 1, content.innerHTML.slice(-900));
+	assertEqual(content.querySelector('[data-reader="author-role"]').textContent, "CEO at Red5");
+	assertEqual(content.querySelector('[data-reader="author-more"]').textContent, "View all of Chris Allen's posts.");
+});
+await test("bylines on related-article cards go with their section, they make no card", async () => {
+	const { content } = await extract("relatedbylines", "https://quanta.example.org/hilbert");
+	assert(!/By Robin George Andrews|By Stephen Ornes|Also in Physics/.test(textOf(content)), textOf(content).slice(-300));
+	assertEqual(content.querySelectorAll('aside[data-reader="author-card"]').length, 0);
+});
+
+await test("a date glued to the byline name is the date, not part of the name", async () => {
+	const a = await extract("gluedbyline", "https://news.example.com/pier");
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Cindy Harper"]));
+	assertEqual(a.published, "October 2, 2026");
+});
+await test("declared names that differ in case or spacing are one author", async () => {
+	const a = await extract("dupnames", "https://news.example.com/pier");
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Eleanor White", "Victoria Dye"]));
+});
+await test("a declared name loses its surrounding quotes", async () => {
+	const a = await extract("quotedname", "https://news.example.com/pier");
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Opal Wright"]));
+});
+await test("a lead author image with no author name gives no avatar", async () => {
+	const a = await extract("avataronly", "https://news.example.com/pier");
+
+	assertEqual(a.authors.length, 0);
+	assertEqual(a.avatar, "");
+});
+
+await test("a joined author list splits into names; a surname-first name stays whole", async () => {
+	const a = await extract("joinednames", "https://news.example.com/pier");
+	const b = await extract("surnamefirst", "https://news.example.com/pier");
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Eleanor White", "Victoria Dye"]));
+	assertEqual(JSON.stringify(b.authors), JSON.stringify(["Smith, John"]));
+});
+
+await test("a read-out stored from a tab keeps the card and every header field", async () => {
+	const a = await extract("authorbox2", "https://red5.example.net/blog/mpeg");
+	const fields = { authors: a.authors, published: a.published, modified: a.modified, dek: a.dek, metaLines: a.metaLines, avatar: a.avatar };
+	const back = api.readerFromStored({ title: a.title, byline: a.byline, html: a.content.innerHTML, ...fields }, "https://red5.example.net/blog/mpeg");
+
+	assertEqual(back.content.querySelectorAll('aside[data-reader="author-card"]').length, 1);
+	assertEqual(back.content.querySelector('[data-reader="author-role"]').textContent, "CEO at Red5");
+	assert(back.content.querySelector('img[data-reader="author-photo"]'), "no photo");
+	assertEqual(back.content.querySelector('[data-reader="author-more"]').textContent, "View all of Chris Allen's posts.");
+	for (const key of Object.keys(fields)) assertEqual(JSON.stringify(back[key]), JSON.stringify(fields[key]), key + " ");
+});
+await test("stored markers are kept only on their own tag, with no other attribute", () => {
+	const html = '<p data-reader="author-card" onclick="x">a</p><div data-reader="caption">b</div><aside data-reader="author-card" class="x" style="y" onclick="z"><div data-reader="author-name" id="i">N</div></aside><img data-reader="author-photo" src="javascript:alert(1)"><p data-reader="caption" class="c">c</p>';
+	const back = api.readerFromStored({ html }, "https://a.example.com/");
+	const root = back.content;
+
+	assertEqual(root.querySelectorAll("[onclick]").length, 0);
+	assertEqual(root.querySelectorAll('p[data-reader="author-card"], div[data-reader="caption"]').length, 0);
+	const card = root.querySelector('aside[data-reader="author-card"]');
+	assert(card, root.innerHTML);
+	assertEqual(card.getAttributeNames().join(","), "data-reader");
+	assertEqual(card.querySelector('div[data-reader="author-name"]').getAttributeNames().join(","), "data-reader");
+	assertEqual(root.querySelectorAll("img").length, 0);
+	assertEqual(root.querySelector('p[data-reader="caption"]').getAttributeNames().join(","), "data-reader");
+});
+await test("stored header fields are coerced and the avatar must be http(s)", () => {
+	const back = api.readerFromStored({ html: "<p>x</p>", authors: ["a".repeat(500), 5, "b"], published: { x: 1 }, metaLines: "no", avatar: "javascript:alert(1)" }, "https://a.example.com/");
+
+	assertEqual(back.avatar, "");
+	assertEqual(back.published, "");
+	assertEqual(back.authors.length, 2);
+	assertEqual(back.authors[0].length, 300);
+	assertEqual(back.metaLines.length, 0);
+});
+
+const t10 = (name) => extract("t10-" + name, "https://news.example.com/pier");
+const t10text = (a) => a.content.textContent;
+
+await test("10.1 a byline sentence gives the author and leaves the body", async () => {
+	for (const [name, who] of [["01a", "Michael Larabel"], ["01b", "Nolan Lawson"], ["01c", "Michon Scott"], ["01d", "Michal Necasek"]]) {
+		const a = await t10(name);
+
+		assertEqual(JSON.stringify(a.authors), JSON.stringify([who]), name + " ");
+		assert(!/Written|Posted|By Michon/.test(t10text(a)), name + " body: " + t10text(a).slice(0, 80));
+	}
+	assertEqual((await t10("01a")).published, "3 October 2026");
+	const d = await t10("01e");
+
+	assertEqual(JSON.stringify(d.authors), JSON.stringify(["Michael Larabel"]));
+	assert(!/Written by/.test(t10text(d)), "declared byline sentence stayed");
+});
+
+await test("10.2 a fallback author made of date words is no author", async () => {
+	const a = await t10("02");
+
+	assertEqual(a.authors.length, 0);
+	assertEqual(a.published, "September 30, 2026");
+});
+
+await test("10.3 the first lead date line gives the date when none is declared", async () => {
+	for (const [name, want] of [["03a", "2022-05-06"], ["03b", "September 28, 2026"], ["03c", "03/10/2026"]]) {
+		const a = await t10(name);
+
+		assertEqual(a.published, want, name + " ");
+		assert(!/min read|2022|2026/.test(t10text(a)), name + " body kept the date line");
+	}
+});
+
+await test("10.4 a date with a reading time, and an estimate, are date lines", () => {
+	assert(api.readerIsDateLine("October 1, 2026 \u2022 1 minute read"));
+	assert(api.readerIsDateLine("Estimated 7 minutes"));
+	assert(!api.readerIsDateLine("Estimated impact was seven minutes of delay across the line"));
+});
+
+await test("10.5 the first-block label rule skips leading image-only blocks", async () => {
+	const a = await t10("05");
+
+	assert(!/Research/.test(t10text(a)), "label stayed");
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+});
+
+await test("10.6 a first block that is a bare URL goes", async () => {
+	const a = await t10("06");
+
+	assert(!/thoughtbot/.test(t10text(a)), t10text(a).slice(0, 80));
+});
+
+await test("10.7 a first block of segments joined by arrows is a breadcrumb", async () => {
+	const a = await t10("07");
+
+	assert(!/Computer Science/.test(t10text(a)), t10text(a).slice(0, 80));
+});
+
+await test("10.8 the h1 that is not in the title leaves when a later h1 is the title", async () => {
+	const a = await t10("08");
+
+	assertEqual(a.title, "Pier reopens after repair");
+	assert(!/The Pier Blog/.test(t10text(a)), t10text(a).slice(0, 80));
+});
+
+await test("10.9 a paragraph starting with a long alt text is a caption", async () => {
+	const a = await t10("09");
+
+	assertEqual(a.content.querySelectorAll('p[data-reader="caption"]').length, 1);
+});
+
+await test("10.10 a caption that repeats an earlier caption goes", async () => {
+	const a = await t10("10");
+
+	assertEqual(a.content.querySelectorAll('p[data-reader="caption"]').length, 1);
+	assertEqual((t10text(a).match(/A crowd gathers/g) || []).length, 1);
+});
+
+await test("10.11 a short credit line right after an image is a caption", async () => {
+	const a = await t10("11");
+
+	assertEqual(a.content.querySelector('p[data-reader="caption"]')?.textContent, "Brendan McDermid | Reuters");
+});
+
+await test("10.12 a lead 'Back to' line goes", async () => {
+	assert(!/Back to Blog/.test(t10text(await t10("12"))));
+});
+
+await test("10.13 a topics label with items goes at the tail", async () => {
+	assert(!/Themes:/.test(t10text(await t10("13"))));
+});
+
+await test("10.14 'Listen to this article' goes", async () => {
+	assert(!/Listen to this/.test(t10text(await t10("14"))));
+});
+
+await test("10.15 an affiliate commission line goes", async () => {
+	assert(!/commission/.test(t10text(await t10("15"))));
+});
+
+await test("10.16 audio time codes go", async () => {
+	const a = await t10("16");
+
+	assert(!/0:00|8:53/.test(t10text(a)), t10text(a).slice(0, 60));
+});
+
+await test("10.17 a lead paragraph that is the declared author's bio goes", async () => {
+	const a = await t10("17");
+
+	assert(!/senior reporter/.test(t10text(a)), t10text(a).slice(0, 80));
+	assert(/harbor authority/.test(t10text(a)), "prose lost");
+});
+
+await test("10.18 an update line stays a header line and is never the published date", async () => {
+	const a = await extract("t10-18a", "https://news.example.com/pier");
+
+	assertEqual(a.published, "2022-05-06");
+	assertEqual(JSON.stringify(a.metaLines), JSON.stringify(["Last updated on 2024-03-13"]));
+	const b = await extract("t10-18b", "https://news.example.com/pier");
+
+	assertEqual(b.published, "");
+	assertEqual(JSON.stringify(b.metaLines), JSON.stringify(["Last Updated: THURSDAY, FEBRUARY 22, 2024"]));
+});
+
+const fx = (body, head = "") => `<!doctype html><html><head><title>A page</title>${head}</head><body><article><h1>A page</h1>${body}</article></body></html>`;
+const PR = (s) => `<p>${s} ` + "This sentence is ordinary article prose that continues for a while to pass the threshold. ".repeat(2) + "</p>";
+const ex = (body, head = "") => api.extractReaderArticle(fx(body, head), "https://x.example.com/a");
+const flat = (a) => a.content.textContent.replace(/\s+/g, " ");
+const authorMeta = `<meta name="author" content="Ann Writer">`;
+
+await test("F1 a mid-article line ending in a period is not a section label", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<p>More on that later.</p><p>First a short aside.</p><ul><li>point one</li><li>point two</li></ul><figure><img src="/a.png" alt="chart"><figcaption>A chart of the thing</figcaption></figure><blockquote><p>A short quote here.</p></blockquote>${PR("Gamma.")}${PR("Delta.")}`);
+
+	for (const part of ["More on that later.", "First a short aside.", "point two", "A chart of the thing", "A short quote here."]) {
+		assert(flat(a).includes(part), "lost " + part);
+	}
+
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+});
+
+await test("F1 a mid-article heading that matches a label keeps its prose, list and code", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h2>More on caching</h2><p>Caching is simple.</p><ul><li>LRU</li><li>LFU</li></ul><pre>cache.get(key)</pre>${PR("Gamma.")}${PR("Delta.")}`);
+
+	for (const part of ["More on caching", "Caching is simple.", "LFU", "cache.get(key)"]) {
+		assert(flat(a).includes(part), "lost " + part);
+	}
+});
+
+await test("F1 Recommended and Trending headings over plain lists stay", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h3>Recommended</h3><ul><li>The Foo 3000 blender, $99</li><li>The Bar mixer, $49</li></ul><h3>Trending</h3><ol><li>Rust</li><li>Zig</li><li>Gleam</li></ol>${PR("Gamma.")}`);
+
+	for (const part of ["Recommended", "Foo 3000", "Bar mixer", "Trending", "Gleam"]) {
+		assert(flat(a).includes(part), "lost " + part);
+	}
+});
+
+await test("F1 a mid-article label over a run of links still goes", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h3>More Stories</h3><ul><li><a href="/1">Teaser one headline</a></li><li><a href="/2">Teaser two headline</a></li><li><a href="/3">Teaser three headline</a></li></ul>${PR("Gamma.")}`);
+
+	assert(!/More Stories|Teaser/.test(flat(a)), flat(a));
+	assert(flat(a).includes("Gamma."), "prose lost");
+});
+
+await test("F1 a label in the tail over links goes, and one in the lead goes", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h3>Related</h3><ul><li><a href="/1">Teaser one</a></li><li><a href="/2">Teaser two</a></li></ul>`);
+
+	assert(!/Related|Teaser/.test(flat(a)), flat(a));
+	const b = ex(`<p>Read more</p><p>Latest news</p>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assert(!/Read more|Latest news/.test(flat(b)), flat(b));
+});
+
+await test("F3 a lead photo whose caption names the author stays and is not the avatar", () => {
+	const a = ex(`<figure><img src="https://x.example.com/storm.jpg" alt="Workers clear debris"><figcaption>Workers clear debris on Main Street. (Ann Writer / The Ledger)</figcaption></figure>${PR("Alpha.")}${PR("Beta.")}`, authorMeta);
+
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+	assertEqual(a.avatar, "");
+	assert(flat(a).includes("The Ledger"), "caption lost");
+});
+
+await test("F3 a tail photo whose caption names the author stays and is no author card", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<figure><img src="/p.jpg" alt=""><figcaption>Ann Writer at the launch</figcaption></figure>`, authorMeta);
+
+	assertEqual(a.content.querySelectorAll("aside[data-reader=author-card]").length, 0);
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+	assert(flat(a).includes("at the launch"), "caption lost");
+});
+
+await test("F4 two inline formula images differing only in the query both stay", () => {
+	const a = ex(`${PR("Alpha.")}<p>The energy is <img src="https://latex.codecogs.com/svg.image?E%3Dmc%5E2" alt="E=mc^2"> and the momentum is <img src="https://latex.codecogs.com/svg.image?p%3Dmv" alt="p=mv">.</p>${PR("Beta.")}`);
+
+	assertEqual(a.content.querySelectorAll("img").length, 2);
+});
+
+await test("F4 two chart images differing only in the query both stay", () => {
+	const a = ex(`${PR("Alpha.")}<p><img src="https://chart.googleapis.com/chart?cht=p3&chd=t:60,40" alt="pie 2024"></p><p><img src="https://chart.googleapis.com/chart?cht=p3&chd=t:30,70" alt="pie 2025"></p>${PR("Beta.")}`);
+
+	assertEqual(a.content.querySelectorAll("img").length, 2);
+});
+
+await test("F4 resizer variants of one image are still one image", () => {
+	const a = ex(`${PR("Alpha.")}<figure><img src="https://x.example.com/pic.jpg?w=400&q=80" alt=""></figure>${PR("Beta.")}<figure><img src="https://x.example.com/pic.jpg?w=1200&fm=webp" alt=""></figure>${PR("Gamma.")}<figure><img src="https://x.example.com/pic-300x200.jpg" alt=""></figure><figure><img src="https://x.example.com/pic.jpg" alt=""></figure>`);
+
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+	const b = ex(`${PR("Alpha.")}<figure><img src="https://img.example.com/resize?url=https%3A%2F%2Fcdn.example.com%2Fa.jpg&w=400" alt=""></figure>${PR("Beta.")}<figure><img src="https://img.example.com/resize?url=https%3A%2F%2Fcdn.example.com%2Fa.jpg&w=900" alt=""></figure>${PR("Gamma.")}`);
+
+	assertEqual(b.content.querySelectorAll("img").length, 1);
+});
+
+await test("F4 images with words between them are not side by side", () => {
+	const a = ex(`${PR("Alpha.")}<p><img src="https://x.example.com/a.png" alt="">and then, after much thought, <img src="https://x.example.com/a.png" alt=""></p>${PR("Beta.")}`);
+
+	assertEqual(a.content.querySelectorAll("img").length, 1);
+	const b = ex(`${PR("Alpha.")}<p><img src="https://x.example.com/a.png" alt=""> <img src="https://x.example.com/a.png" alt=""></p>${PR("Beta.")}`);
+
+	assertEqual(b.content.querySelectorAll("img").length, 1);
+});
+
+await test("F7 Ghost image and callout cards after the article stay", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}${PR("Gamma.")}<figure class="kg-card kg-image-card kg-card-hascaption"><img src="/final.png" alt=""><figcaption>The finished build, running on the bench</figcaption></figure><div class="kg-card kg-callout-card"><div class="kg-callout-text">Update: v2 ships next week, with a much longer list of changes to read.</div></div>`);
+
+	assert(flat(a).includes("The finished build"), "figcaption lost");
+	assert(flat(a).includes("v2 ships next week"), "callout lost");
+});
+
+await test("F7 Bootstrap card-text paragraphs after the article stay", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<div class="card"><div class="card-body"><p class="card-text">Thanks to Ana for review of the draft.</p><p class="card-text">Comments welcome by email.</p></div></div>`);
+
+	assert(flat(a).includes("Thanks to Ana") && flat(a).includes("Comments welcome"), flat(a));
+});
+
+await test("F7 a card of links after the article still goes", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<div class="cards"><p><a href="/1">Another story to read next</a></p><p><a href="/2">Yet another one to read</a></p></div>`);
+
+	assert(!/Another story|Yet another/.test(flat(a)), flat(a));
+});
+
+await test("F2m a list's first item is not a first-block label", () => {
+	const a = ex(`<ul><li>Faster</li><li>Smaller</li><li>Better errors</li></ul>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assert(flat(a).includes("Faster"), flat(a));
+});
+
+await test("F3m a details.disclosure explainer and a follow-up note stay", () => {
+	const a = ex(`${PR("Alpha.")}<details class="disclosure"><summary>Why we chose Postgres</summary><p>We needed transactions and the team already knew it well.</p></details>${PR("Beta.")}<div class="follow-up"><p>Follow-up, two weeks later: the fix held.</p></div>${PR("Gamma.")}`);
+
+	assert(flat(a).includes("We needed transactions"), "details lost");
+	assert(flat(a).includes("two weeks later"), "follow-up lost");
+});
+
+await test("F7m repeated short captions far apart are not de-duplicated", () => {
+	const cap = `<p>Source: Company filings</p>`;
+	const a = ex(`${PR("Alpha.")}<figure><img src="/a.png" alt=""></figure>${cap}${PR("Beta.")}${PR("Beta2.")}${PR("Beta3.")}<figure><img src="/b.png" alt=""></figure>${cap}${PR("Gamma.")}`);
+
+	assertEqual((flat(a).match(/Source: Company filings/g) || []).length, 2);
+	const b = ex(`${PR("Alpha.")}<figure><img src="/a.png" alt=""></figure>${cap}${cap}${PR("Beta.")}`);
+
+	assertEqual((flat(b).match(/Source: Company filings/g) || []).length, 1);
+});
+
+await test("F2 a book review's reviewed-item author is not the article's author", () => {
+	const a = ex(`<p>Stephen King has written more than sixty novels, and this one, his longest in a decade, shows every one of them in its bones, for better and for worse, across 900 pages.</p>${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Review","author":{"@type":"Person","name":"Jane Critic"},"itemReviewed":{"@type":"Book","name":"The Long Book","author":{"@type":"Person","name":"Stephen King"}}}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Jane Critic"]));
+	assert(flat(a).includes("Stephen King has written"), "opening paragraph lost");
+});
+
+await test("F2 comment authors in the article's metadata are not authors", () => {
+	const a = ex(`${PR("Alpha.")}<p>Bob Jones made the same point.</p>${PR("Beta.")}`, `<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"name":"Ann Writer"},"datePublished":"2026-01-02","comment":[{"@type":"Comment","author":{"name":"Bob Jones"},"datePublished":"2020-01-01"}]}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Ann Writer"]));
+	assertEqual(a.published, "2026-01-02");
+});
+
+await test("F2 the article node of a graph is read, other nodes are not", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","name":"The Ledger","creator":{"name":"Org Person"}},{"@type":"NewsArticle","author":{"@type":"Person","name":"Ann Writer"},"video":{"@type":"VideoObject","creator":{"name":"Cam Operator"}},"mainEntityOfPage":{"@type":"WebPage","author":{"name":"Page Maker"}}}]}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Ann Writer"]));
+});
+
+await test("F2 authors are capped at ten", () => {
+	const names = Array.from({ length: 14 }, (_, i) => ({ name: `Author Number${String.fromCharCode(65 + i)}` }));
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">${JSON.stringify({ "@type": "Article", author: names })}<\/script>`);
+
+	assertEqual(a.authors.length, 10);
+});
+
+await test("F1m a lead line that only starts with By is not a byline", () => {
+	const a = ex(`<p>By Friday the vote was over.</p><p>Nobody expected it.</p>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(a.authors.length, 0);
+	assert(flat(a).includes("By Friday the vote was over."), "line removed");
+	const b = ex(`<h2>By Any Means Necessary</h2>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(b.authors.length, 0);
+	assert(flat(b).includes("By Any Means Necessary"), "heading removed");
+});
+
+await test("F1m real bylines still read, with particles and initials", () => {
+	for (const [line, name] of [["By Ludwig van Beethoven", "Ludwig van Beethoven"], ["By J. R. R. Tolkien", "J. R. R. Tolkien"], ["By Ann Smith | Oct 2, 2026", "Ann Smith"]]) {
+		const a = ex(`<p>${line}</p>${PR("Alpha.")}${PR("Beta.")}`);
+
+		assertEqual(JSON.stringify(a.authors), JSON.stringify([name]), line + " ");
+	}
+});
+
+await test("F5m the date-line strip eats whole words only", () => {
+	assert(!api.readerIsDateLine("Attack 2026-10-01"), "Attack");
+	assert(!api.readerIsDateLine("Best of last week 2026-10-01"), "Best");
+	assert(!api.readerIsDateLine("Onset Sunrise 2026-10-01"), "Onset");
+	assert(api.readerIsDateLine("Posted Thursday, Oct 21, 2026 10:30 AM PST"), "posted line");
+	assert(api.readerIsDateLine("Last Updated: THURSDAY, FEBRUARY 22, 2024"), "updated line");
+	assert(api.readerIsDateLine("Published on Tue 2026-10-01 at 09:00 UTC"), "utc line");
+});
+
+await test("F5 a 30,000-item section under a label reads out in well under a few seconds", () => {
+	let marked = "";
+	let items = "";
+
+	for (let i = 0; i < 500; i++) marked += `<p class="tag">tag ${i}</p>`;
+	for (let i = 0; i < 30000; i++) items += `<li><a href="/p/${i}">Item number ${i}</a></li>`;
+
+	const html = fx(`${PR("Alpha.")}${PR("Beta.")}${marked}<h2>Latest</h2><ul>${items}</ul>${PR("Last.")}`);
+	const start = performance.now();
+
+	api.extractReaderArticle(html, "https://x.example.com/a");
+	assert(performance.now() - start < 3000, "took " + Math.round(performance.now() - start) + " ms");
+});
+
+await test("F5 ten thousand tag items are removed in a fraction of a second", () => {
+	let items = "";
+
+	for (let i = 0; i < 10000; i++) items += `<li class="tag"><a href="/t/${i}">topic-${i}</a></li>`;
+
+	const html = fx(`${PR("Alpha.")}${PR("Beta.")}<ul class="tag-list">${items}</ul>${PR("Last.")}`);
+	const start = performance.now();
+	const a = api.extractReaderArticle(html, "https://x.example.com/a");
+
+	assert(performance.now() - start < 350, "took " + Math.round(performance.now() - start) + " ms");
+	assert(!/topic-/.test(flat(a)) && flat(a).includes("Last."), "tags stayed or prose lost");
+});
+
+await test("F6m an id that spells its own text is not a role word", () => {
+	const a = ex(`${PR("Alpha.")}<h2 id="related-work">Related work</h2><p>Earlier systems took the opposite approach, and we compare against them here at some length.</p>${PR("Beta.")}`);
+
+	assert(flat(a).includes("Related work") && flat(a).includes("Earlier systems"), flat(a));
+});
+
+await test("F4m a font row shows only when its own named face exists, not a fallback", () => {
+	const real = document.createElement;
+	const stub = (installed) => {
+		document.createElement = (name) =>
+			name === "canvas"
+				? { getContext: () => ({ font: "", measureText() { const own = /^72px "([^"]+)"/.exec(this.font)?.[1]; const generic = /(serif|monospace)$/.exec(this.font)[1]; return { width: (generic === "serif" ? 100 : 200) + (own && installed.includes(own) ? 7 : 0) + (/^72px ui-serif/.test(this.font) && installed.includes("ui-serif") ? 7 : 0) }; } }) }
+				: real.call(document, name);
+	};
+
+	try {
+		stub(["Cambria", "Iowan Old Style", "Sitka Text"]);
+		assert(!api.readerFontInstalled("charter"), "Charter shown for a fallback");
+		assert(!api.readerFontInstalled("newyork"), "New York shown for a fallback");
+		stub(["Charter", "ui-serif"]);
+		assert(api.readerFontInstalled("charter"), "Charter hidden");
+		assert(api.readerFontInstalled("newyork"), "New York hidden");
+		stub(["New York"]);
+		assert(api.readerFontInstalled("newyork"), "New York by name hidden");
+	} finally {
+		document.createElement = real;
+	}
+});
+
+await test("F8m page and font choices are checked as own keys", () => {
+	const set = {};
+	const host = { classList: { contains: () => false }, style: { setProperty: (name, value) => (set[name] = value) } };
+
+	api.paintReaderLook(host, { page: "toString", font: "toString" });
+	assert(set["--reader-page"] && !/native code/.test(set["--reader-face"]), JSON.stringify(set));
+	assert(/Charter/.test(set["--reader-face"]), set["--reader-face"]);
+});
+
+await test("R1 a reportage article node is preferred over a WebPage node", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","author":{"name":"Xavier Page"},"datePublished":"2020-01-01"},{"@type":"ReportageNewsArticle","author":[{"name":"Anna Alpha"},{"name":"Bo Beta"}],"datePublished":"2026-10-20T10:00:00Z","dateModified":"2026-10-21T10:00:00Z"}]}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Anna Alpha", "Bo Beta"]));
+	assertEqual(a.published, "2026-10-20T10:00:00Z");
+	assertEqual(a.modified, "2026-10-21T10:00:00Z");
+});
+
+await test("R1 a WebPage node is used only when no article-type node exists", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">{"@type":"WebPage","author":{"name":"Xavier Page"}}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Xavier Page"]));
+});
+
+await test("R1 an article under a WebPage's mainEntity is read, with the page's date as fallback", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}`, `<script type="application/ld+json">{"@type":"WebPage","datePublished":"2026-10-20","mainEntity":{"@type":"ScholarlyArticle","author":[{"name":"Anna Alpha"}]}}<\/script>`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Anna Alpha"]));
+	assertEqual(a.published, "2026-10-20");
+});
+
+await test("R2 a lead figcaption is never a bio, a byline or a fallback author", () => {
+	const fig = (caption) => `<figure><img src="https://x.example.com/hero.jpg" alt=""><figcaption>${caption}</figcaption></figure>${PR("Alpha.")}${PR("Beta.")}`;
+	const h = ex(fig("Ann Writer is seen here at the launch event in Berlin."), authorMeta);
+
+	assert(flat(h).includes("seen here at the launch"), "bio-like caption removed");
+	const i = ex(fig("By Ann Writer"), authorMeta);
+
+	assert(flat(i).includes("By Ann Writer"), "byline-like caption removed");
+	const l = ex(fig("By Jane Photographer"));
+
+	assertEqual(l.authors.length, 0);
+	assert(flat(l).includes("By Jane Photographer"), "caption removed");
+});
+
+await test("R3 a lead line ending in a sentence after By is not a byline", () => {
+	const a = ex(`<p>By Any Means Necessary.</p>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(a.authors.length, 0);
+	assert(flat(a).includes("By Any Means Necessary."), "line removed");
+});
+
+await test("R3 a lead author block's fallback name is cut at separators and Posted", () => {
+	const a = ex(`<div class="author-block"><span>Dave Seglins · CBC News · Posted: Oct 21, 2026</span></div>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(JSON.stringify(a.authors), JSON.stringify(["Dave Seglins"]));
+	const b = ex(`<div class="byline"><span>Dave Seglins | CBC News</span></div>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(JSON.stringify(b.authors), JSON.stringify(["Dave Seglins"]));
+	const c = ex(`<div class="byline"><span>Dave Seglins Posted: Oct 21</span></div>${PR("Alpha.")}${PR("Beta.")}`);
+
+	assertEqual(JSON.stringify(c.authors), JSON.stringify(["Dave Seglins"]));
+});
+
+await test("R4 a class-marked heading or label mid-article keeps plain content", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h2 class="related">How it compares</h2><p>Two older tools exist.</p><ul><li>Tool one</li><li>Tool two</li></ul>${PR("Gamma.")}${PR("Delta.")}`);
+
+	for (const part of ["How it compares", "Two older tools", "Tool two"]) assert(flat(a).includes(part), "lost " + part);
+	const b = ex(`${PR("Alpha.")}${PR("Beta.")}<p class="related">Related</p><ul><li>Tool one</li><li>Tool two</li></ul>${PR("Gamma.")}${PR("Delta.")}`);
+
+	for (const part of ["Tool one", "Tool two"]) assert(flat(b).includes(part), "lost " + part);
+});
+
+await test("R4 a class-marked heading mid-article over a run of links still goes", () => {
+	const a = ex(`${PR("Alpha.")}${PR("Beta.")}<h2 class="related">Elsewhere</h2><ul><li><a href="/1">Story one headline</a></li><li><a href="/2">Story two headline</a></li></ul>${PR("Gamma.")}`);
+
+	assert(!/Elsewhere|Story one/.test(flat(a)), flat(a));
+});
+
+await test("a page over the size limit is not parsed", () => {
+	assertEqual(api.extractReaderArticle("x".repeat(api.READER_MAX_BYTES + 1), "https://big.example.com/"), null);
+	assertEqual(api.extractReaderArticle("", "https://empty.example.com/"), null);
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

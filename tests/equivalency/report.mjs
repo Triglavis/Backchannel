@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { engines, evaluate, obligations, readRuns, sections, surfaces, validate, verdict } from "./coverage.mjs";
+import { engines, evaluate, obligations, readRuns, sections, surfaces as browserSurfaces, validate, verdict as surfaceVerdict } from "./coverage.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const directory = "tests/equivalency";
@@ -11,23 +11,20 @@ const labels = {
   features: "Features", settings: "Settings", sources: "Sources", editions: "Editions",
   stateSharing: "State sharing", qa: "QA checklist",
 };
-const surfaceLabels = ["Manager Sidebar", "Manager Reader", "Safari Discussion", "Safari ext. Reader", "Native Mac", "Native iPhone", "Native iPad"];
+const browserLabels = ["Manager Sidebar", "Manager Reader"];
 const safe = value => String(value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll("|","\\|").replaceAll("\n"," ");
 const line = values => "| " + values.map(safe).join(" | ") + " |";
 const table = columns => [line(columns), line(columns.map(() => "---"))];
 
-function compareBase(sha, inventory, evidence) {
-  const changes = { added: [], removed: [], lost: [], lostApple: false };
+export function compareBase(sha, inventory, evidence, {cwd = root, paths = [directory], compareSurfaces = browserSurfaces} = {}) {
+  const changes = { added: [], removed: [], lost: [] };
   if (!sha || /^0+$/.test(sha)) return changes;
   if (!/^[0-9a-f]{40,64}$/i.test(sha)) throw new Error("Invalid comparison revision");
-  const apple = process.env.EQUIVALENCY_REPO === "Apple";
-  const cwd = apple ? join(root, "Apple") : root;
-  const baseline = apple ? "Integration/extra/" + directory : directory;
   const git = args => execFileSync("git", args, { cwd, encoding: "utf8" });
   git(["cat-file", "-e", sha + "^{commit}"]);
   const tracked = pathname => spawnSync("git", ["cat-file", "-e", sha + ":" + pathname], { cwd }).status === 0;
-  changes.lostApple = tracked(apple ? "Package.swift" : "Apple/Package.swift") && process.env.APPLE_NATIVE === "unavailable";
-  if (!tracked(baseline + "/inventory.json")) return changes;
+  const baseline = paths.find(path => tracked(path + "/inventory.json"));
+  if (!baseline) return changes;
   const before = file => JSON.parse(git(["show", sha + ":" + baseline + "/" + file]));
   const old = before("inventory.json");
   const previous = obligations(old, before("evidence.json"));
@@ -39,30 +36,25 @@ function compareBase(sha, inventory, evidence) {
   changes.removed = [...oldRows.keys()].filter(id => !rows.has(id));
   for (const key of previous) {
     const [id, surface] = JSON.parse(key);
-    if (rows.has(id) && rows.get(id).states?.[surfaces.indexOf(surface)] !== "N/A" && !current.has(key)) changes.lost.push(JSON.parse(key).filter(Boolean).join(" / "));
+    if (compareSurfaces.includes(surface) && rows.get(id)?.states?.[inventory.surfaces.indexOf(surface)] !== "N/A" && !current.has(key)) changes.lost.push(JSON.parse(key).filter(Boolean).join(" / "));
   }
   return changes;
 }
 
-function report() {
+export function report({
+  inventory = read("inventory.json"), evidence = read("evidence.json"),
+  surfaces = browserSurfaces, surfaceLabels = browserLabels, lanes: extra = {},
+  baseline, checks = [], notes = [], failures = [],
+} = {}) {
   const [inputDir, outputDir] = process.argv.slice(2);
-  if (!inputDir || !outputDir) throw new Error("Usage: node tests/equivalency/report.mjs RESULTS_DIRECTORY REPORT_DIRECTORY");
-  const inventory = read("inventory.json");
-  const evidence = read("evidence.json");
-  validate(inventory, evidence, root);
+  if (!inputDir || !outputDir) throw new Error("Expected results and report directories");
+  validate(inventory, evidence, root, {columns: surfaces, lanes: extra});
+  const verdict = (row, surface, part) => surfaceVerdict(row, surface, part, surfaces);
   const runs = readRuns(resolve(inputDir));
-  const apple = {};
-  for (const lane of ["native", "packaged_safari", "mac_ui", "iphone_ui", "ipad_ui"]) {
-    const values = JSON.parse(process.env["APPLE_" + lane.toUpperCase() + "_CASES"] || "[]");
-    if (!Array.isArray(values) || values.some(name => typeof name !== "string")) throw new Error("Invalid case list for " + lane);
-    apple[lane] = { status: process.env["APPLE_" + lane.toUpperCase()] || "missing", cases: new Set(values) };
-  }
-  const { rows, problems } = evaluate(inventory, evidence, runs, apple);
-  const changes = compareBase(process.env.EQUIVALENCY_BASE, inventory, evidence);
-  problems.push(...changes.lost.map(label => "Previously tested coverage removed: " + label));
-  if (changes.lostApple) problems.push("Previously available native source tree is missing");
-  if (process.env.APPLE_BUILDS && !["passed","unavailable"].includes(process.env.APPLE_BUILDS)) problems.push("Unsigned native builds: " + process.env.APPLE_BUILDS);
-  for (const job of ["REGRESSION_JOB", "ACCOUNT_JOB", "APPLE_JOB"]) {
+  const { rows, problems } = evaluate(inventory, evidence, runs, extra);
+  const changes = compareBase(process.env.EQUIVALENCY_BASE, inventory, evidence, baseline);
+  problems.push(...failures, ...changes.lost.map(label => "Previously tested coverage removed: " + label));
+  for (const job of ["REGRESSION_JOB", "ACCOUNT_JOB"]) {
     if (process.env[job] && process.env[job] !== "success") problems.push(job + ": " + process.env[job]);
   }
   const automated = rows.filter(row => row.proofs.some(proof => !proof.todo)).length;
@@ -87,9 +79,9 @@ function report() {
     for (const value of run.cases.values()) counts[value] = (counts[value] ?? 0) + 1;
     summary.push(line([engine, (run.complete ? "Complete" : "Incomplete") + " · " + Object.entries(counts).map(([s,n]) => n+" "+s).join(", ")]));
   }
-  for (const [lane,run] of Object.entries(apple)) summary.push(line([{native:"Native Swift, AppKit and WebKit fixtures on Mac",packaged_safari:"Packaged Safari bridge fixture",mac_ui:"Native macOS UI tests",iphone_ui:"iPhone simulator layout tests",ipad_ui:"iPad simulator layout tests"}[lane], run.status+" · "+run.cases.size+" passing named cases"]));
-  summary.push(line(["Unsigned macOS / iOS builds",process.env.APPLE_BUILDS || "Unreported"]),line(["Account contract",process.env.ACCOUNT_JOB || "Unreported"]));
-  summary.push("", "Live provider sign-in, installed Safari permissions, physical iPhone/iPad behavior, and signed updates have separate QA entries.");
+  for (const run of Object.values(extra)) summary.push(line([run.label, run.status+" · "+run.cases.size+" passing named cases"]));
+  summary.push(...checks.map(line),line(["Account contract",process.env.ACCOUNT_JOB || "Unreported"]));
+  summary.push("", "Live provider sign-in and installed browser permissions require separate QA checks.", ...notes);
   if (changes.added.length || changes.removed.length) summary.push("", "Inventory changes", "", "Added: " + (changes.added.join(", ") || "none"), "", "Retired: " + (changes.removed.join(", ") || "none"));
   if (problems.length) summary.push("", `**${problems.length} CI coverage problems.**`, "", ...problems.slice(0,12).map(s => "- "+safe(s)));
 
@@ -119,7 +111,7 @@ function report() {
   }
   mkdirSync(outputDir,{recursive:true});
   writeFileSync(join(outputDir,"coverage.md"),full.join("\n")+"\n");
-  const lanes = Object.fromEntries(Object.entries(apple).map(([name, lane]) => [name, { status:lane.status, passed:lane.cases.size }]));
+  const lanes = Object.fromEntries(Object.entries(extra).map(([name, lane]) => [name, { status:lane.status, passed:lane.cases.size }]));
   for (const [name, lane] of Object.entries(runs)) lanes[name]={ complete:lane.complete, cases:lane.cases.size };
   for (const row of rows) {
     const bySurface = part => Object.fromEntries(surfaces.map(s => [s,verdict(row,s,part)]));
@@ -133,7 +125,7 @@ function report() {
   if (problems.length) process.exitCode=1;
 }
 
-try { report(); } catch (error) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) try { report(); } catch (error) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,"## Equivalency report failed\n\n"+safe(error.message)+"\n");
   console.error(error);
   process.exitCode=1;

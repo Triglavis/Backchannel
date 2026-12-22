@@ -4,10 +4,10 @@
 // @version      2.0.0
 // @license      GPL-3.0-or-later
 // @copyright    2026 Triglavis LLC
-// @updateURL    https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
-// @downloadURL  https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js
-// @homepageURL  https://github.com/twalichiewicz/Backchannel
-// @supportURL   https://github.com/twalichiewicz/Backchannel/issues
+// @updateURL    https://raw.githubusercontent.com/Triglavis/Backchannel/main/HNewhere.user.js
+// @downloadURL  https://raw.githubusercontent.com/Triglavis/Backchannel/main/HNewhere.user.js
+// @homepageURL  https://github.com/Triglavis/Backchannel
+// @supportURL   https://github.com/Triglavis/Backchannel/issues
 // @description  See what everyone's talking about.
 // @include      http://*
 // @include      https://*
@@ -489,7 +489,7 @@
 	const HN_ORIGIN = "https://news.ycombinator.com";
 	// #endregion hnewhere-test-export
 
-	const REPO_URL = "https://github.com/twalichiewicz/Backchannel";
+	const REPO_URL = "https://github.com/Triglavis/Backchannel";
 
 	// #region hnewhere-test-export
 	const START_PAGE_HOST = "backchnnl.app";
@@ -4077,9 +4077,9 @@ ${links.join("\n")}
 		return { ...response, retryAt };
 	}
 
-	const UPDATE_RELEASES_URL = "https://api.github.com/repos/twalichiewicz/Backchannel/releases?per_page=30";
-	const UPDATE_SCRIPT_URL = "https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js";
-	const UPDATE_RELEASES_PAGE = "https://github.com/twalichiewicz/Backchannel/releases";
+	const UPDATE_RELEASES_URL = "https://api.github.com/repos/Triglavis/Backchannel/releases?per_page=30";
+	const UPDATE_SCRIPT_URL = "https://raw.githubusercontent.com/Triglavis/Backchannel/main/HNewhere.user.js";
+	const UPDATE_RELEASES_PAGE = "https://github.com/Triglavis/Backchannel/releases";
 	const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 	const UPDATE_CHECK_DELAY = 8000;
 	const UPDATE_REINSTALL_MANAGERS = ["Tampermonkey", "Violentmonkey", "Greasemonkey"];
@@ -9146,7 +9146,7 @@ ${
 	const BSKY_APPVIEW = "https://public.api.bsky.app/xrpc";
 	const CONSTELLATION = "https://constellation.microcosm.blue";
 
-	const CONSTELLATION_UA = `Backchannel/${SCRIPT_VERSION || "dev"} (github.com/twalichiewicz/Backchannel)`;
+	const CONSTELLATION_UA = `Backchannel/${SCRIPT_VERSION || "dev"} (github.com/Triglavis/Backchannel)`;
 
 	async function bskyJSON(url, headers, { strict = false } = {}) {
 		const attempt = async (sent) => {
@@ -20905,19 +20905,6 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		}
 	}
 
-	function setBlendNote(ui, sources, topics = []) {
-		const sourceNames = joinWithAnd(sources.map((id) => getSource(id)?.label || id));
-
-		if (topics.length) {
-			const topicNames = joinWithAnd(topics.map((id) => TOPICS.find((topic) => topic.id === id)?.label || id));
-
-			setBrowseNote(ui, `${topicNames}, from ${sourceNames}`);
-			return;
-		}
-
-		setBrowseNote(ui, sources.length < 2 ? "" : "Blended from " + sourceNames);
-	}
-
 	const BROWSE_SKELETON_WIDTHS = ["92%", "74%", "86%", "63%", "81%", "70%", "88%", "58%"];
 
 	function renderBrowseSkeleton(list, label) {
@@ -26090,7 +26077,7 @@ ${actions}
 	function settingsPrivacyHTML() {
 		return `<div id="settings-privacy" class="settings-group settings-privacy" data-app-section="disclosures">
 <div class="sources-subhead">Privacy</div>
-<div class="settings-privacy-body"><p class="privacy-meta">Triglavis\u00a0LLC &middot; backchnnl.app &middot; Last updated 24 November 2026</p>
+<div class="settings-privacy-body"><p class="privacy-meta">Triglavis\u00a0LLC &middot; backchnnl.app &middot; Last updated 21 December 2026</p>
 
         <h3>What this site collects</h3>
         <p>The promotional page uses no cookies, analytics, tracking pixels or third-party scripts. <strong>Cloudflare</strong> hosts Backchannel, handles network requests, and records operational logs.</p>
@@ -26101,6 +26088,8 @@ ${actions}
           <li>Your settings, queue, Collection, votes, notes, hidden sites and the comments you have seen are saved in your userscript manager on this device.</li>
           <li>If you set up Account\u00a0sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key stays on your devices.</li>
           <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. A link you open in the reader from Mastodon's front page is looked up on mastodon.social by its address. A source you have turned off is asked nothing.</li>
+          <li>When looking for Reddit or X discussions, Backchannel also asks <strong>discussions.backchnnl.app</strong> about eligible public links. It sends the source and article address, including the path. It removes fragments and known tracking parameters and skips links with any remaining query. Loading replies sends the source, thread ID and page cursor. These requests ask the userscript manager to omit cookies.</li>
+          <li>For X, a temporary tab searches for the address using your signed-in session. Backchannel checks public posts and shortened links with X. On a Mac, iPhone or iPad, the web Reader can also send the platform name to backchnnl.app to check for an app download.</li>
           <li>Backchannel checks saved Collection links for new discussion through Hacker\u00a0News, Bluesky's link index and the Reddit archive, when those sources are on. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it.</li>
           <li>Reader downloads a public topic index and matches links on your device. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics\u00a0Worker uses public publisher material for the brief. Reader may request previews directly from linked publishers for public Timeline rows and empty briefs. For YouTube links, Reader may request a thumbnail and a missing title from YouTube using the video ID. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia and image credits on Wikimedia\u00a0Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
           <li>When you submit a topic report, Reader gets a five-minute reporting credential from Backchannel\u00a0Accounts. Older Reader and Account versions use your session for this request. Backchannel stores the link without its query or fragment, the displayed topic, your suggestion, and a hashed account identifier for internal review. Reports expire after 90 days and are queued for removal when you delete your account.</li>
@@ -26109,7 +26098,7 @@ ${actions}
           <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, the script fetches it once, without cookies, to see whether it can be shown there and, if not, to show its text.</li>
           <li>Enhanced\u00a0PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you.</li>
         </ul>
-        <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/twalichiewicz/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+        <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/Triglavis/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 
         <h3>Optional diagnostics</h3>
         <p>If you choose to share diagnostics, Reader sends reliability reports to help us find slow or failed refreshes, discussion loads, and Account syncs. Each report contains the Backchannel version, operation, outcome, approximate duration, and the source name when relevant. Reports exclude account and device identifiers, email addresses, article URLs, searches, notes, and comment content. Cloudflare handles these requests and records operational logs. It retains the diagnostic reports for three months.</p>
@@ -26120,7 +26109,7 @@ ${actions}
         <p>Turn any source off in Settings, or hide Backchannel on any site. Removing the script or clearing your userscript manager's data removes the local copy. Delete account in Settings → Account removes the active account and synced data. Cloudflare database backups may retain earlier copies for up to 30 days.</p>
 
         <h3>Changes</h3>
-        <p>This policy changes in the open, alongside the code, and the date above moves with it. Questions go to <a href="https://github.com/twalichiewicz/Backchannel/issues">GitHub issues</a>.</p></div>
+        <p>This policy changes in the open, alongside the code, and the date above moves with it. Questions go to <a href="https://github.com/Triglavis/Backchannel/issues">GitHub issues</a>.</p></div>
 </div>`;
 	}
 
@@ -32391,7 +32380,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				),
 			);
 
-			await new Promise(requestAnimationFrame);
+			if (i + batchSize < replyKeys.length) await new Promise(requestAnimationFrame);
 		}
 	}
 
@@ -48276,6 +48265,7 @@ ${accountBackButton("account-manage-back")}
 		let emailAvailable = false;
 		let emailContinuation = false;
 		let deviceStepUp = false;
+		let deviceWindowOpen = false;
 		let busy = false;
 		let accountAvailabilityPending = false;
 		let expired = false;
@@ -48390,6 +48380,43 @@ ${accountBackButton("account-manage-back")}
 			accountLoaded = true;
 		}
 
+		function requestDeviceSignOut(event, target) {
+			if (!event.isTrusted || busy || !available || !state?.token) return;
+			if (sidebarAccountSettingsActive && deviceStepUp) {
+				const nonce = crypto.randomUUID();
+				const key = ACCOUNT_DEVICE_KEY + ":" + nonce;
+				const pending = { account: state.account, target, expires: Date.now() + 60000 };
+				GM.setValue(key, pending).then(() => {
+					window.setTimeout(() => removeStoredValue(key).catch(() => {}), 60000);
+				}).catch(() => {});
+				deviceWindowOpen = true;
+				window.open(settingsWindowURL("account") + "/" + nonce, "_blank", "noopener,noreferrer");
+				return;
+			}
+			run(() => revokeAccountSessions(target), target === "others" ? "Signing out other sessions…" : "Signing out device…", "device:" + target);
+		}
+
+		async function resumeDeviceSignOut() {
+			if (sidebarAccountSettingsActive || window !== window.top || location.origin !== START_PAGE_ORIGIN) return;
+			const nonce = /^#settings\/account\/([0-9a-f-]{36})$/.exec(location.hash)?.[1];
+			if (!nonce) return;
+			history.replaceState(null, "", settingsWindowURL("account"));
+			const key = ACCOUNT_DEVICE_KEY + ":" + nonce;
+			const pending = await load(key, null);
+			await removeStoredValue(key);
+			if (!pending || !(pending.expires > Date.now()) || !deviceStepUp || busy || expired ||
+				!state?.token || state.expiresAt <= Date.now() || pending.account !== state.account || profile?.account !== state.account) return;
+			const all = pending.target === "others";
+			const index = profile.devices?.findIndex(device => !device.current && device.id === pending.target);
+			if (!all && !(index >= 0)) return;
+			openAccountAction("manage");
+			statusArea = "device:" + pending.target;
+			status.textContent = all ? "Confirm with your passkey to sign out all other sessions." : "Confirm with your passkey to sign out this device.";
+			paint();
+			const button = all ? find("revoke-other-sessions") : find("device-list").children[index]?.querySelector("button");
+			button?.focus();
+		}
+
 		async function revokeAccountSessions(target) {
 			const token = state.token;
 			let body;
@@ -48410,9 +48437,7 @@ ${accountBackButton("account-manage-back")}
 			const revoke = find("revoke-other-sessions");
 			find("revoke-other-sessions-row").hidden = !deviceStepUp;
 			revoke.disabled = busy || !available;
-			revoke.onclick = (event) => {
-				if (event.isTrusted) run(() => revokeAccountSessions("others"), "Signing out other sessions…", "device:others");
-			};
+			revoke.onclick = (event) => requestDeviceSignOut(event, "others");
 			if (!signedIn || !Array.isArray(devices)) return null;
 			let anchor = null;
 			for (const device of devices) {
@@ -48438,10 +48463,7 @@ ${accountBackButton("account-manage-back")}
 					disconnect.textContent = "Sign out";
 					disconnect.setAttribute("aria-label", "Sign out " + device.name);
 					disconnect.disabled = busy || !available;
-					disconnect.onclick = (event) => {
-						if (!event.isTrusted) return;
-						run(() => revokeAccountSessions(device.id), "Signing out device…", "device:" + device.id);
-					};
+					disconnect.onclick = (event) => requestDeviceSignOut(event, device.id);
 					row.append(disconnect);
 				}
 				if (statusArea === "device:" + device.id) {
@@ -49367,17 +49389,21 @@ ${accountBackButton("account-manage-back")}
 					await refreshProfile(held, true);
 				}
 				return "";
-			}, "", "availability");
+			}, "", "availability").then(resumeDeviceSignOut);
 		}
 
 		if (sidebarAccountSettingsActive) {
 			find("login").onclick = openPasskeySettings;
 			find("delete").onclick = openPasskeySettings;
-			find("revoke-other-sessions").addEventListener("click", (event) => {
-				if (!deviceStepUp || !event.isTrusted) return;
-				event.stopImmediatePropagation();
-				openPasskeySettings(event);
-			}, true);
+			const refreshDevices = async () => {
+				if (!deviceWindowOpen || document.hidden || busy || !state?.token) return;
+				deviceWindowOpen = false;
+				const held = state;
+				await refreshProfile(held, true);
+				if (held.token === state?.token) paint();
+			};
+			window.addEventListener("focus", refreshDevices);
+			document.addEventListener("visibilitychange", refreshDevices);
 		}
 
 		const canSyncEdits = () => !document.hidden && !busy && !conflict && !expired && !editTimer && accountAction !== "delete";
@@ -58333,7 +58359,7 @@ ${frontPageChooserHTML()}
 			}
 		}
 
-		if (unreadOnly && !state.topicsMode && !list.querySelector(".app-row")) {
+		if (removing.size && !state.topicsMode && !list.querySelector(".app-row, .browse-feed-status")) {
 			renderAppListMessage("All caught up.");
 			paintAppTopicTabs(false);
 		}
@@ -65778,7 +65804,8 @@ ${frontPageChooserHTML()}
 		}
 
 		if (onStartPage()) {
-			const section = location.hash.match(/^#settings\/(account|general|appearance|notifications|collection|content|sources|filters|sidebar|shortcuts|disclosures)$/)?.[1];
+			const section = /^#settings\/account\/[0-9a-f-]{36}$/.test(location.hash) ? "account" :
+				location.hash.match(/^#settings\/(account|general|appearance|notifications|collection|content|sources|filters|sidebar|shortcuts|disclosures)$/)?.[1];
 			const library = location.hash.match(/^#library\/(collection|queue)$/)?.[1];
 			if (section) await runSettingsWindow(section);
 			else if (library) await runSidebarLibrary(library);

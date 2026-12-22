@@ -10,9 +10,10 @@
 //   cd tests && npm install && npm test
 //   npm run test:slow      # includes the suites that load 24 iframes
 //
-// The checked-in thread-cache suite runs in a clean checkout; additional local
-// HTML suites are included automatically when present.
+// The portable manifest is required even in a clean checkout. --all also runs
+// any installed suites that depend on local page captures.
 
+import portable from "./suites.json" with { type: "json" };
 import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile, readdir } from "node:fs/promises";
@@ -92,15 +93,13 @@ const args = new Set(process.argv.slice(2));
 const server = await serve();
 HOST = `http://${HOSTNAME}:${server.address().port}`;
 const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${HOSTNAME} 127.0.0.1`] });
-const candidates = (await readdir(HERE))
+const files = [...new Set([...portable, ...(args.has("--all") ? await readdir(HERE) : [])])]
 	.filter((f) => f.endsWith(".html") && !SKIP.has(f))
 	.filter((f) => {
 		const only = [...args].filter((a) => !a.startsWith("--"));
 		return !only.length || only.some((o) => f.includes(o));
 	})
 	.sort();
-const skippedSlow = args.has("--all") ? 0 : candidates.filter((file) => SLOW.has(file)).length;
-const files = candidates.filter((file) => args.has("--all") || !SLOW.has(file));
 if (!files.length) {
 	await browser.close();
 	server.close();
@@ -178,8 +177,7 @@ server.close();
 
 console.log(
 	`\n${failures ? `${failures} suite(s) failed` : "all suites passed"} — ` +
-		`${total} assertions across ${files.length} suites` +
-		(skippedSlow ? `, ${skippedSlow} slow suites skipped (--all to include)` : ""),
+		`${total} assertions across ${files.length} suites`,
 );
 
 process.exit(failures ? 1 : 0);

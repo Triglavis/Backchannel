@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere item actions — user gesture and the blocked popup</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+#stage { position: absolute; left: -10000px; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+A popup blocker refuses <code>window.open</code> once transient user activation
+is gone, and activation is gone as soon as the click handler reaches its first
+<code>await</code> — measured in tests/probe-gesture.mjs, where Firefox with its
+blocker restored refused every non-synchronous case. dispatchEvent returns at
+that same boundary, so a recorder wrapped around it can say whether the real
+vote path opens its window inside the gesture or after it.
+</div>
+<div id="stage"></div>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const stage = document.getElementById("stage");
+
+// The slicer from tests/hypothesis-anchor.html, with "async function" added:
+// submitVote is one, and without it the chain under test is missing its middle.
+function sliceClosure(src, seeds) {
+	const lines = src.split("\n");
+	const defs = new Map();
+	const order = new Map();
+
+	lines.forEach((l, i) => {
+		const fn = /^\t(?:async )?function (\w+)\(/.exec(l);
+
+		if (fn) {
+			const end = lines.findIndex((other, j) => j > i && other === "\t}");
+
+			if (end > i) {
+				defs.set(fn[1], lines.slice(i, end + 1).join("\n"));
+				order.set(fn[1], i);
+			}
+
+			return;
+		}
+
+		const decl = /^\t(?:const|let) (\w+)\s*=/.exec(l);
+
+		if (!decl) return;
+
+		if (l.trimEnd().endsWith(";")) {
+			defs.set(decl[1], l);
+			order.set(decl[1], i);
+			return;
+		}
+
+		for (let j = i + 1; j < Math.min(i + 80, lines.length); j++) {
+			if (/^\t[\])}]*;\s*$/.test(lines[j]) || (l.trimEnd().endsWith("=") && j === i + 1 && lines[j].trimEnd().endsWith(";"))) {
+				defs.set(decl[1], lines.slice(i, j + 1).join("\n"));
+				order.set(decl[1], i);
+				return;
+			}
+		}
+	});
+
+	const want = new Set();
+	const queue = [...seeds];
+
+	while (queue.length) {
+		const name = queue.pop();
+
+		if (want.has(name) || !defs.has(name)) continue;
+
+		want.add(name);
+
+		for (const id of new Set([...defs.get(name).matchAll(/\b(\w+)\b/g)].map((x) => x[1]))) {
+			if (defs.has(id) && !want.has(id)) queue.push(id);
+		}
+	}
+
+	return [...want]
+		.sort((a, b) => order.get(a) - order.get(b))
+		.map((name) => defs.get(name))
+		.join("\n");
+}
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const closure = sliceClosure(src, [
+	"renderVoteControls",
+	"hnVoteDescriptors",
+	"commentURL",
+	"deliverItemAction",
+	"readAuthVerdict",
+	"AUTH_PREFIX",
+]);
+
+// GM storage, async the way a userscript manager's is -- an already-resolved
+// promise would hide the very hop this suite is about.
+const store = new Map();
+
+window.GM = {
+	getValue: (key, fallback) =>
+		new Promise((resolve) => {
+			const channel = new MessageChannel();
+			channel.port1.onmessage = () =>
+				setTimeout(() => resolve(store.has(key) ? store.get(key) : fallback), 0);
+			channel.port2.postMessage("get");
+		}),
+	setValue: (key, value) => new Promise((resolve) => { store.set(key, value); setTimeout(resolve, 0); }),
+};
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return {
+			renderVoteControls,
+			deliverItemAction,
+			WRITE_BRIDGES,
+			setSidebarUI: (value) => { sidebarUI = value; },
+			hnVoteDescriptors,
+			readAuthVerdict,
+			AUTH_PREFIX,
+		};
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+// The Hacker News vote action as registered, minus the parts that talk to the
+// network. What the URL is does not matter here; that window.open receives it
+// while the press is still running does.
+api.WRITE_BRIDGES.set("hn", {
+	id: "hn",
+	origin: "https://news.ycombinator.com",
+	hosts: ["news.ycombinator.com"],
+	actions: {
+		vote: {
+			marker: "hnewhere-vote",
+			messageSource: "HNewhereVoteBridge",
+			noun: "vote",
+			url: ({ itemId }) => "https://news.ycombinator.com/item?id=" + itemId,
+			descriptors: api.hnVoteDescriptors,
+		},
+	},
+});
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function escape(text) {
+	return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+const ITEM = "43210001";
+
+function mountVoteControls() {
+	stage.innerHTML = `
+		<div class="story-vote-status" data-vote-status-id="${ITEM}"></div>
+		<div class="vote-controls" data-hn-vote-source="hn" data-hn-vote-story-id="${ITEM}" data-hn-vote-item-id="${ITEM}"></div>`;
+
+	const container = stage.querySelector(".vote-controls");
+	const body = document.createElement("div");
+
+	body.appendChild(stage.querySelector(".story-vote-status").cloneNode(true));
+	stage.querySelector(".story-vote-status").remove();
+	stage.appendChild(body);
+
+	api.setSidebarUI({ body, shadow: document.createElement("div").attachShadow({ mode: "open" }) });
+	api.renderVoteControls(container, ITEM, ITEM, { upUrl: `vote?id=${ITEM}&how=up&auth=abc` });
+
+	const button = container.querySelector(".vote-button");
+	assert(button, "renderVoteControls painted no vote button to press");
+
+	return { container, button, body };
+}
+
+// The recorder. dispatchEvent returns when the async handler reaches its first
+// await, so "during the press" and "after it" are distinguishable.
+function watchOpens(result) {
+	const opens = [];
+	const real = window.open;
+	let pressing = false;
+
+	window.open = (url, name, features) => {
+		opens.push({ url, name, features, duringPress: pressing });
+		return result;
+	};
+
+	return {
+		opens,
+		// Returns how many opens happened before dispatchEvent came back.
+		// Counting only the total cannot tell "never called" from "called a
+		// microtask too late", and those are different bugs.
+		press(button) {
+			pressing = true;
+
+			try {
+				button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+			} finally {
+				pressing = false;
+			}
+
+			return opens.length;
+		},
+		restore() {
+			window.open = real;
+		},
+	};
+}
+
+const navigations = [];
+const fakeWindow = { closed: false, close() { this.closed = true; }, set location(url) { navigations.push(String(url)); }, get location() { return ""; } };
+
+await test("pressing a vote button opens the action window inside the press", async () => {
+	const { button } = mountVoteControls();
+	const watcher = watchOpens(fakeWindow);
+
+	try {
+		const duringPress = watcher.press(button);
+
+		await new Promise((r) => setTimeout(r, 400));
+
+		const total = watcher.opens.length;
+
+		assert(total >= 1, "window.open was never called at all, so this measured nothing");
+		assert(
+			duringPress === 1,
+			`window.open ran ${total - duringPress} time(s) only after the click handler had returned — ` +
+				"with no transient activation left, a popup blocker refuses it",
+		);
+		assert(watcher.opens[0].duringPress, "the recorder disagrees with itself");
+	} finally {
+		watcher.restore();
+	}
+});
+
+await test("the window opens as about:blank in the press and is then pointed at the item action", async () => {
+	const { button } = mountVoteControls();
+	const watcher = watchOpens(fakeWindow);
+
+	try {
+		navigations.length = 0;
+		watcher.press(button);
+		await new Promise((r) => setTimeout(r, 400));
+
+		assert(watcher.opens[0]?.url === "about:blank", `opened ${watcher.opens[0]?.url} inside the press`);
+
+		const url = navigations[0] || "";
+
+		assert(url.includes(`item?id=${ITEM}`), `opened ${url}`);
+		assert(/hnewhere-vote=1/.test(url), `the bridge marker is missing from ${url}`);
+		assert(/nonce=\w/.test(url), `the nonce is missing from ${url}`);
+	} finally {
+		watcher.restore();
+	}
+});
+
+await test("a blocked window leaves the reader a link to the action", async () => {
+	const { button, body } = mountVoteControls();
+	const watcher = watchOpens(null);
+
+	try {
+		watcher.press(button);
+
+		const deadline = Date.now() + 3000;
+		let link = null;
+
+		while (Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 30));
+			link = body.querySelector(`.story-vote-status a[href]`);
+			if (link) break;
+		}
+
+		assert(link, `no link offered — the slot says "${body.querySelector(".story-vote-status")?.textContent?.trim()}"`);
+		assert(
+			link.getAttribute("href").includes(`item?id=${ITEM}`),
+			`the link points at ${link.getAttribute("href")}`,
+		);
+		assert(/hnewhere-vote=1/.test(link.getAttribute("href")), "the link carries no bridge marker, so it would not act");
+		assert(link.target === "_blank", `the link targets "${link.target}" — a same-tab jump loses the article`);
+	} finally {
+		watcher.restore();
+	}
+});
+
+await test("the message for a blocked window does not send the reader to a setting", async () => {
+	const { button, body } = mountVoteControls();
+	const watcher = watchOpens(null);
+
+	try {
+		watcher.press(button);
+
+		const deadline = Date.now() + 3000;
+		let text = "";
+
+		while (Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 30));
+			text = body.querySelector(".story-vote-status")?.textContent || "";
+			if (text.trim()) break;
+		}
+
+		assert(/blocked/i.test(text), `the slot says "${text.trim()}"`);
+		assert(
+			!/allow popups/i.test(text),
+			`the reader is still told to "allow popups", which iOS has no per-site setting for — "${text.trim()}"`,
+		);
+	} finally {
+		watcher.restore();
+	}
+});
+
+// The pre-flight check that used to read storage now reads a copy held in
+// memory, so that window.open can run inside the press. If that copy is never
+// warmed the check silently stops firing and a signed-out reader gets a popup
+// instead of the prompt.
+await test("a reader known to be signed out is asked before any window opens", async () => {
+	store.set(api.AUTH_PREFIX + "hn", { state: "out", at: Date.now() });
+	await api.readAuthVerdict("hn");
+
+	const { button, body } = mountVoteControls();
+	const watcher = watchOpens(fakeWindow);
+
+	try {
+		watcher.press(button);
+		await new Promise((r) => setTimeout(r, 400));
+
+		assert(watcher.opens.length === 0, `${watcher.opens.length} window(s) opened anyway`);
+
+		const text = body.querySelector(".story-vote-status")?.textContent || "";
+
+		assert(/sign in/i.test(text), `the slot says "${text.trim()}"`);
+	} finally {
+		watcher.restore();
+		store.delete(api.AUTH_PREFIX + "hn");
+	}
+});
+
+await test("a voted item paints one lit arrow and writes no unvote word", async () => {
+	stage.innerHTML = `
+		<div class="story-vote-status" data-vote-status-id="${ITEM}"></div>
+		<div class="vote-controls" data-hn-vote-source="hn" data-hn-vote-story-id="${ITEM}" data-hn-vote-item-id="${ITEM}"></div>`;
+
+	const body = document.createElement("div");
+
+	body.appendChild(stage.querySelector(".story-vote-status"));
+	stage.appendChild(body);
+	api.setSidebarUI({ body, shadow: document.createElement("div").attachShadow({ mode: "open" }) });
+
+	const container = stage.querySelector(".vote-controls");
+
+	api.renderVoteControls(container, ITEM, ITEM, {
+		state: "up",
+		upUrl: `vote?id=${ITEM}&how=up&auth=abc`,
+		unUrl: `vote?id=${ITEM}&how=un&auth=abc`,
+	});
+
+	const buttons = container.querySelectorAll(".vote-button");
+
+	assert(buttons.length === 1, `painted ${buttons.length} arrows, expected the one lit one`);
+	assert(buttons[0].classList.contains("vote-button-active"), "the arrow is not lit");
+	assert(buttons[0].classList.contains("vote-button-up"), "the lit arrow is not the up arrow");
+	assert(!body.textContent.includes("unvote"), "the unvote word is still written into the status");
+});
+
+stage.innerHTML = "";
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

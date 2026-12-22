@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel topic front page tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = ["frontPageFeeds", "frontPageMode", "frontPageTopicIds", "frontPageCacheKey", "TOPICS", "bskyFeedStories", "liftMergedRows", "mergeStoriesByURL"];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message || "assertion failed");
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertDeep(actual, expected, message) {
+	const left = JSON.stringify(actual);
+	const right = JSON.stringify(expected);
+	if (left !== right) {
+		throw new Error(`${message || ""} expected ${right}, got ${left}`);
+	}
+}
+
+test("sources mode lists each front-page source in order", () => {
+	assertDeep(H.frontPageFeeds({ sources: { hn: true, reddit: true } }, ["hn", "reddit"], ["hn", "reddit"]), [
+		{ source: "hn", kind: "front" },
+		{ source: "reddit", kind: "front" },
+	]);
+});
+
+test("an unset or unknown mode is sources mode", () => {
+	assertEqual(H.frontPageMode({}), "sources");
+	assertEqual(H.frontPageMode({ frontPageMode: "sideways" }), "sources");
+});
+
+test("topics mode with no topics is sources mode", () => {
+	assertEqual(H.frontPageMode({ frontPageMode: "topics", frontPageTopics: [] }), "sources");
+	assertEqual(H.frontPageMode({ frontPageMode: "topics", frontPageTopics: ["astrology"] }), "sources");
+});
+
+test("the cache key for sources mode is today's key", () => {
+	assertEqual(H.frontPageCacheKey([{ source: "hn", kind: "front" }, { source: "reddit", kind: "front" }]), "HNewhere:frontpage_cache:hn,reddit");
+});
+
+test("eight topics, in Google News's order", () => {
+	assertDeep(H.TOPICS.map((topic) => topic.label), ["World", "U.S.", "Business", "Technology", "Entertainment", "Sports", "Science", "Health"]);
+});
+
+const TOPICS_ON = (topics) => ({ frontPageMode: "topics", frontPageTopics: topics });
+
+test("a topic expands to one Reddit multi, each Lemmy community and Bluesky feed", () => {
+	const feeds = H.frontPageFeeds(TOPICS_ON(["world"]), [], ["reddit", "lemmy", "bsky"]);
+
+	assertDeep(feeds.map((feed) => [feed.source, feed.kind, feed.target]), [
+		["reddit", "subreddits", "worldnews+europe+geopolitics"],
+		["lemmy", "community", "world@lemmy.world"],
+		["lemmy", "community", "europe@feddit.org"],
+		["bsky", "feed", "at://did:plc:3sn6bogankaicebzdb7liro3/app.bsky.feed.generator/aaajaq4ut77am"],
+	]);
+	assert(feeds.every((feed) => feed.topic === "world"));
+});
+
+test("Reddit drops out while Reddit is off", () => {
+	const feeds = H.frontPageFeeds(TOPICS_ON(["sports"]), [], ["hn", "bsky"]);
+
+	assertDeep(feeds.map((feed) => feed.source), ["bsky"]);
+});
+
+test("Lemmy, Lobsters and Bluesky are asked only while they are on", () => {
+	const feeds = H.frontPageFeeds(TOPICS_ON(["world", "technology"]), [], ["hn", "reddit"]);
+
+	assertDeep([...new Set(feeds.map((feed) => feed.source))], ["reddit", "hn"]);
+});
+
+test("with no topic feed from the sources that are on, the front page is the top links", () => {
+	assertDeep(H.frontPageFeeds(TOPICS_ON(["science"]), ["hn"], ["hn"]), [{ source: "hn", kind: "front" }]);
+});
+
+test("Headlines adds the general sources alongside interests without duplicating feeds", () => {
+	const settings = { ...TOPICS_ON(["technology"]), frontPageIncludeTopLinks: true };
+	assertDeep(H.frontPageFeeds(settings, ["hn", "lemmy", "lobsters"], ["hn", "lemmy", "lobsters"]), [
+		{ topic: "technology", source: "hn", kind: "front" },
+		{ topic: "technology", source: "lemmy", kind: "community", target: "technology@lemmy.world" },
+		{ topic: "technology", source: "lobsters", kind: "front" },
+		{ source: "lemmy", kind: "front" },
+	]);
+});
+
+test("Headlines can be the only selected interest", () => {
+	const settings = { ...TOPICS_ON([]), frontPageIncludeTopLinks: true };
+	assertEqual(H.frontPageMode(settings), "topics");
+	assertDeep(H.frontPageFeeds(settings, ["hn"], ["hn"]), [{ source: "hn", kind: "front" }]);
+});
+
+test("one discussion seen on several feeds counts once and retains all of its interest views", () => {
+	const story = { source: "lemmy", id: 1, url: "https://example.org/one", title: "One link", descendants: 6 };
+	const merged = H.mergeStoriesByURL([
+		story, { ...story, topic: "technology" }, { ...story, topic: "world" }, { ...story, id: 2, topic: "world" },
+	].map((entry) => ({ story: entry, also: [] })));
+	assertEqual(merged.length, 1);
+	assertDeep(merged[0].also.map(({ id }) => id), [2]);
+	assertDeep(merged[0].story.interests, ["technology", "world"]);
+});
+
+test("Technology adds Lobsters' and HN's front pages, HN only while HN is on", () => {
+	const on = H.frontPageFeeds(TOPICS_ON(["technology"]), [], ["hn", "reddit", "lobsters"]);
+	const off = H.frontPageFeeds(TOPICS_ON(["technology"]), [], ["reddit", "lobsters"]);
+
+	assert(on.some((feed) => feed.source === "hn" && feed.kind === "front"));
+	assert(on.some((feed) => feed.source === "lobsters" && feed.kind === "front"));
+	assert(!off.some((feed) => feed.source === "hn"));
+	assert(off.some((feed) => feed.source === "lobsters"));
+});
+
+test("topics keep the order picked and drop repeats and unknowns", () => {
+	const feeds = H.frontPageFeeds(TOPICS_ON(["science", "world", "science", "astrology"]), [], ["reddit"]);
+
+	assertDeep([...new Set(feeds.map((feed) => feed.topic))], ["science", "world"]);
+});
+
+test("topic cache keys differ by topic and by which sources are on", () => {
+	const a = H.frontPageCacheKey(H.frontPageFeeds(TOPICS_ON(["science"]), [], ["reddit"]));
+	const b = H.frontPageCacheKey(H.frontPageFeeds(TOPICS_ON(["science"]), [], ["reddit", "bsky"]));
+	const c = H.frontPageCacheKey(H.frontPageFeeds(TOPICS_ON(["health"]), [], ["reddit"]));
+
+	assert(a !== b && a !== c && b !== c);
+});
+
+const post = (uri, external, counts = {}) => ({
+	post: {
+		uri,
+		author: { handle: "someone.bsky.social" },
+		indexedAt: counts.at || "2026-10-05T12:00:00.000Z",
+		likeCount: counts.likes || 0,
+		repostCount: counts.reposts || 0,
+		replyCount: counts.replies || 0,
+		embed: external ? { $type: "app.bsky.embed.external#view", external } : undefined,
+	},
+});
+
+test("Bluesky feed posts become one row per linked page", () => {
+	const rows = H.bskyFeedStories([
+		post("at://did:plc:a/app.bsky.feed.post/1", { uri: "https://example.com/story", title: "A story" }, { likes: 3, reposts: 1, replies: 2, at: "2026-10-05T12:00:00.000Z" }),
+		post("at://did:plc:b/app.bsky.feed.post/2", { uri: "https://example.com/story?utm_source=x", title: "A story" }, { likes: 5, replies: 1, at: "2026-10-05T10:00:00.000Z" }),
+		post("at://did:plc:c/app.bsky.feed.post/3", null),
+		post("at://did:plc:d/app.bsky.feed.post/4", { uri: "https://bsky.app/profile/x/post/9", title: "A post" }),
+		post("at://did:plc:e/app.bsky.feed.post/5", { uri: "https://example.org/untitled", title: "" }),
+	]);
+
+	assertEqual(rows.length, 2);
+	assertEqual(rows[0].source, "bsky");
+	assertEqual(rows[0].title, "A story");
+	assertEqual(rows[0].score, 9);
+	assertEqual(rows[0].descendants, 3);
+	assertDeep(rows[0].frontPageThreads.map(({ descendants }) => descendants), [2, 1]);
+	assertEqual(rows[0].time, Math.floor(Date.parse("2026-10-05T10:00:00.000Z") / 1000));
+	assertEqual(rows[1].title, "example.org");
+});
+
+const merged = (id, sources) => ({ story: { source: sources[0], url: `https://e.com/${id}` }, also: sources.slice(1).map((source) => ({ source, url: `https://e.com/${id}` })) });
+
+test("a story on two sources moves to half its place", () => {
+	const rows = [merged("a", ["reddit"]), merged("b", ["reddit"]), merged("c", ["reddit"]), merged("d", ["reddit"]), merged("e", ["reddit", "bsky"])];
+
+	assertDeep(H.liftMergedRows(rows).map((row) => row.story.url.slice(-1)), ["a", "b", "e", "c", "d"]);
+});
+
+test("two copies from one source do not count twice", () => {
+	const rows = [merged("a", ["reddit"]), merged("b", ["reddit"]), merged("c", ["reddit", "reddit"])];
+
+	assertDeep(H.liftMergedRows(rows).map((row) => row.story.url.slice(-1)), ["a", "b", "c"]);
+});
+
+test("with no source on, topics fetch nothing, as the picker promises", () => {
+	assertDeep(H.frontPageFeeds(TOPICS_ON(["science", "world"]), [], []), []);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

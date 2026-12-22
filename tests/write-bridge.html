@@ -1,0 +1,918 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel write-bridge tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// The seam every source's write goes through. These are the guarantees step 2
+// (Reddit) builds on: that a source declares its own doing, that a refusal comes
+// back as a result rather than an exception, and that the two shapes -- navigate
+// a form, or call an API and wait -- are both expressible.
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+const EXPORTS = [
+	"BRIDGE_NAVIGATED",
+	"BRIDGE_AWAITING_SIGN_IN",
+	"resumeShouldWait",
+	"signInNoteText",
+	"writeBridgeForHost",
+	"stageBridgeReload",
+	"takeBridgeReload",
+	"peekBridgeReload",
+	"clearBridgeReload",
+	"parseBridgeHash",
+	"bridgeHash",
+	"bindVoteStage",
+	"bindCommentStage",
+	"runWriteAction",
+	"hnVoteDescriptors",
+	"buttonVoteDescriptors",
+	"redditThing",
+	"redditVoteState",
+	"redditArrow",
+	"redditWriteError",
+	"REDDIT_VOTE_DIR",
+	"VOTE_ACTIONS",
+	"commentFailureMessage",
+	"voteFailureMessage",
+	"isSidebarLevelReason",
+	"verdictFromResult",
+	"authVerdictUsable",
+	"shouldAskToSignIn",
+	"AUTH_TTL",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const queue = [];
+
+// Queued rather than run on the spot: several of these share sessionStorage, so
+// they have to run one at a time even though they are async.
+function test(name, fn) {
+	queue.push({ name, fn });
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+let H = null;
+
+try {
+	// no-store, or the browser happily serves a cached userscript and the suite
+	// silently reports on code you are no longer editing.
+	const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+	H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+} catch (error) {
+	failed += 1;
+	lines.push(`<span class="fail">FAIL</span>  harness could not load the userscript\n        ${error.message}`);
+}
+
+if (H) {
+	const KEY = "hnewhere-write-bridge-test";
+
+	const BRIDGES = [
+		{ id: "hn", hosts: ["news.ycombinator.com"] },
+		{ id: "reddit", hosts: ["old.reddit.com", "www.reddit.com"] },
+		{ id: "malformed" },
+	];
+
+	// --- which source owns the page a popup landed on ---
+
+	test("the bridge for a page is the one that claims its host", () => {
+		assertEqual(H.writeBridgeForHost(BRIDGES, "news.ycombinator.com").id, "hn");
+	});
+
+	test("a source with several hosts is found by any of them", () => {
+		assertEqual(H.writeBridgeForHost(BRIDGES, "old.reddit.com").id, "reddit");
+		assertEqual(H.writeBridgeForHost(BRIDGES, "www.reddit.com").id, "reddit");
+	});
+
+	test("a page no source writes to has no bridge", () => {
+		assertEqual(H.writeBridgeForHost(BRIDGES, "example.com"), null);
+		assertEqual(H.writeBridgeForHost([], "news.ycombinator.com"), null);
+	});
+
+	test("a declaration with no hosts never claims a page", () => {
+		assertEqual(H.writeBridgeForHost([{ id: "malformed" }], "example.com"), null);
+		assertEqual(H.writeBridgeForHost(BRIDGES, undefined), null);
+	});
+
+	// --- the two shapes the seam has to admit ---
+
+	test("navigate-a-form withholds its result for the page load that follows", async () => {
+		const result = await H.runWriteAction(
+			{ act: () => H.BRIDGE_NAVIGATED },
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result === H.BRIDGE_NAVIGATED, true, "sentinel identity:");
+	});
+
+	// A third outcome: neither an answer nor a navigation. The action waits on
+	// the page for a sign-in, and the popup must not close on it.
+	test("awaiting a sign-in is its own outcome", async () => {
+		const result = await H.runWriteAction(
+			{ act: () => H.BRIDGE_AWAITING_SIGN_IN },
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result === H.BRIDGE_AWAITING_SIGN_IN, true);
+		assertEqual(result === H.BRIDGE_NAVIGATED, false, "distinct from navigating:");
+	});
+
+	test("the two sentinels are not the same object", () => {
+		assertEqual(H.BRIDGE_NAVIGATED === H.BRIDGE_AWAITING_SIGN_IN, false);
+	});
+
+	// Signing in passes through an interstitial that says it is signed in but
+	// does not carry the item. Answering there would close the popup before the
+	// real page ever loaded.
+	test("a page that cannot act on the item is not an answer", () => {
+		assertEqual(H.resumeShouldWait(H.BRIDGE_AWAITING_SIGN_IN), true);
+		assertEqual(H.resumeShouldWait({ ok: false, reason: "item-missing" }), true);
+	});
+
+	// Without this the popup is just the source's login page, and a reader who
+	// pressed a vote button sees a window that opened a URL and stopped.
+	test("the waiting popup says what is holding it", () => {
+		assertEqual(
+			H.signInNoteText("Reddit", "vote"),
+			"Backchannel is holding your vote. Sign in to Reddit and it will be posted from here.",
+		);
+		assertEqual(
+			H.signInNoteText("Reddit", "comment"),
+			"Backchannel is holding your comment. Sign in to Reddit and it will be posted from here.",
+		);
+	});
+
+	test("a real outcome ends the wait", () => {
+		assertEqual(H.resumeShouldWait({ ok: true, reason: "updated" }), false);
+		assertEqual(H.resumeShouldWait({ ok: false, reason: "action-unavailable" }), false);
+		assertEqual(H.resumeShouldWait({ ok: false, reason: "rate-limited" }), false);
+		assertEqual(H.resumeShouldWait(H.BRIDGE_NAVIGATED), false);
+	});
+
+	test("call-an-API-and-wait answers on the spot", async () => {
+		const result = await H.runWriteAction(
+			{ act: async () => ({ ok: true, reason: "posted" }) },
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result.ok, true);
+		assertEqual(result.reason, "posted");
+	});
+
+	test("an action is handed the payload, the draft and the page to act on", async () => {
+		const root = document.implementation.createHTMLDocument("");
+		let seen = null;
+
+		await H.runWriteAction(
+			{
+				act: (args) => {
+					seen = args;
+					return { ok: true };
+				},
+			},
+			{ payload: { nonce: "n1" }, staged: { text: "hello" }, root },
+		);
+
+		assertEqual(seen.payload.nonce, "n1");
+		assertEqual(seen.staged.text, "hello");
+		assertEqual(seen.root === root, true, "root is passed through:");
+	});
+
+	// --- a refusal is a result, not an exception ---
+
+	test("a control the reader may not use comes back as a result", async () => {
+		const result = await H.runWriteAction(
+			{ act: () => ({ ok: false, reason: "no-form" }) },
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result.ok, false);
+		assertEqual(result.reason, "no-form");
+	});
+
+	test("an action that throws becomes a result the sidebar can render", async () => {
+		const result = await H.runWriteAction(
+			{
+				act: () => {
+					throw new Error("boom");
+				},
+			},
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result.ok, false);
+		assertEqual(result.reason, "bridge-failed");
+	});
+
+	test("a request that rejects becomes one too", async () => {
+		const result = await H.runWriteAction(
+			{ act: async () => Promise.reject(new Error("offline")) },
+			{ staged: { text: "x" } },
+		);
+
+		assertEqual(result.reason, "bridge-failed");
+	});
+
+	// --- the draft a reply cannot run without ---
+
+	test("a reply with no staged draft refuses before touching the page", async () => {
+		let ran = false;
+		const result = await H.runWriteAction(
+			{
+				requiresDraft: true,
+				act: () => {
+					ran = true;
+					return { ok: true };
+				},
+			},
+			{ staged: null },
+		);
+
+		assertEqual(result.reason, "draft-missing");
+		assertEqual(ran, false, "the page was not touched:");
+	});
+
+	test("an empty draft counts as no draft", async () => {
+		const result = await H.runWriteAction(
+			{ requiresDraft: true, act: () => ({ ok: true }) },
+			{ staged: { text: "" } },
+		);
+
+		assertEqual(result.reason, "draft-missing");
+	});
+
+	test("an action that needs no draft runs without one", async () => {
+		const result = await H.runWriteAction(
+			{ act: () => ({ ok: true, reason: "submitted" }) },
+			{ staged: null },
+		);
+
+		assertEqual(result.reason, "submitted");
+	});
+
+	// --- the handoff across a navigation ---
+
+	test("a staged payload comes back once and then is gone", () => {
+		H.stageBridgeReload(KEY, { nonce: "n1", matchKey: "abc" });
+
+		const taken = H.takeBridgeReload(KEY);
+
+		assertEqual(taken.nonce, "n1");
+		assertEqual(taken.matchKey, "abc");
+		assertEqual(H.takeBridgeReload(KEY), null, "second read:");
+	});
+
+	test("nothing staged reports nothing", () => {
+		window.sessionStorage.removeItem(KEY);
+		assertEqual(H.takeBridgeReload(KEY), null);
+	});
+
+	test("a payload with no nonce is discarded, not reported against", () => {
+		window.sessionStorage.setItem(KEY, JSON.stringify({ matchKey: "abc" }));
+
+		assertEqual(H.takeBridgeReload(KEY), null);
+		assertEqual(window.sessionStorage.getItem(KEY), null, "cleared:");
+	});
+
+	// The guard the original comment asks for: a payload that cannot be parsed must
+	// not make every later page load try to report again.
+	test("unparseable staged text clears itself rather than reporting every load", () => {
+		window.sessionStorage.setItem(KEY, "{not json");
+
+		assertEqual(H.takeBridgeReload(KEY), null);
+		assertEqual(window.sessionStorage.getItem(KEY), null, "cleared:");
+	});
+
+	// --- the fragment an action carries to the page it acts on ---
+
+	const VOTE = { marker: "hnewhere-vote" };
+	const VOTE_FIELDS = ["item", "action", "voteURL"];
+
+	test("a vote's own fields survive the round trip", () => {
+		const hash = H.bridgeHash(
+			VOTE,
+			"n1",
+			{ story: "44", item: "45", action: "up", voteURL: "https://x/vote?id=45" },
+			"https://reader.example",
+		);
+		const payload = H.parseBridgeHash(VOTE.marker, VOTE_FIELDS, "#" + hash);
+
+		assertEqual(payload.nonce, "n1");
+		assertEqual(payload.origin, "https://reader.example");
+		assertEqual(payload.storyID, "44");
+		assertEqual(payload.item, "45");
+		assertEqual(payload.action, "up");
+		assertEqual(payload.voteURL, "https://x/vote?id=45");
+	});
+
+	test("a field with nothing in it is left out rather than sent empty", () => {
+		const hash = H.bridgeHash(VOTE, "n1", {
+			story: "44",
+			item: "45",
+			action: "fave",
+			voteURL: null,
+		});
+
+		assertEqual(hash.includes("voteURL"), false, "omitted from the fragment:");
+		assertEqual(
+			H.parseBridgeHash(VOTE.marker, VOTE_FIELDS, "#" + hash).voteURL,
+			null,
+		);
+	});
+
+	test("an action reads only the fields it declares", () => {
+		const hash = H.bridgeHash(VOTE, "n1", { story: "44", item: "45" });
+		const payload = H.parseBridgeHash(VOTE.marker, [], "#" + hash);
+
+		assertEqual(payload.storyID, "44");
+		assertEqual("item" in payload, false, "undeclared field absent:");
+	});
+
+	const VOTE_PAYLOAD = { nonce: "n1", origin: "https://forged.example", storyID: "44", item: "45", action: "up", voteURL: "https://forged.example/vote" };
+	const VOTE_RECORD = { kind: "vote", storyID: "44", item: "45", action: "up", voteURL: "https://news.ycombinator.com/vote?id=45", origin: "https://app.example" };
+
+	const COMMENT_PAYLOAD = { nonce: "c1", origin: "https://forged.example", storyID: "44" };
+
+	test("a comment hash with no staged comment, or another story's, binds to nothing", () => {
+		assertEqual(H.bindCommentStage(COMMENT_PAYLOAD, null), null);
+		assertEqual(H.bindCommentStage(COMMENT_PAYLOAD, { kind: "submit", storyID: "44" }), null);
+		assertEqual(H.bindCommentStage(COMMENT_PAYLOAD, { kind: "comment", storyID: "99", text: "hi" }), null);
+	});
+
+	test("a staged comment for the same story supplies the origin, not the hash", () => {
+		const bound = H.bindCommentStage(COMMENT_PAYLOAD, { kind: "comment", storyID: "44", parentId: null, text: "hi", origin: "https://app.example" });
+
+		assertEqual(bound.origin, "https://app.example");
+		assertEqual(bound.storyID, "44");
+	});
+
+	test("a vote hash with no staged record binds to nothing", () => {
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, null), null);
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, undefined), null);
+	});
+
+	test("a staged record of another kind does not authorize a vote", () => {
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, { ...VOTE_RECORD, kind: "comment" }), null);
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, { ...VOTE_RECORD, kind: undefined }), null);
+	});
+
+	test("a staged vote that disagrees with the hash on story, item or action binds to nothing", () => {
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, { ...VOTE_RECORD, storyID: "99" }), null);
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, { ...VOTE_RECORD, item: "99" }), null);
+		assertEqual(H.bindVoteStage(VOTE_PAYLOAD, { ...VOTE_RECORD, action: "down" }), null);
+	});
+
+	test("a matching staged vote supplies the origin and vote URL, not the hash", () => {
+		const bound = H.bindVoteStage(VOTE_PAYLOAD, VOTE_RECORD);
+
+		assertEqual(bound.origin, "https://app.example");
+		assertEqual(bound.voteURL, VOTE_RECORD.voteURL);
+		assertEqual(bound.nonce, "n1");
+		assertEqual(bound.item, "45");
+	});
+
+	test("another action's fragment is not this action's business", () => {
+		const hash = H.bridgeHash({ marker: "hnewhere-comment" }, "n1");
+
+		assertEqual(H.parseBridgeHash(VOTE.marker, VOTE_FIELDS, "#" + hash), null);
+	});
+
+	test("a fragment with no nonce is not a bridge fragment", () => {
+		assertEqual(H.parseBridgeHash(VOTE.marker, [], "#hnewhere-vote=1"), null);
+		assertEqual(H.parseBridgeHash(VOTE.marker, [], ""), null);
+		assertEqual(H.parseBridgeHash(VOTE.marker, [], "#"), null);
+	});
+
+	// --- a write whose landing page is not the first one it reaches ---
+
+	test("peeking leaves the payload staged for the page that follows", () => {
+		H.stageBridgeReload(KEY, { nonce: "n1", item: "45" });
+
+		assertEqual(H.peekBridgeReload(KEY).item, "45");
+		assertEqual(H.peekBridgeReload(KEY).item, "45", "still there:");
+
+		H.clearBridgeReload(KEY);
+		assertEqual(H.peekBridgeReload(KEY), null, "after clearing:");
+	});
+
+	test("peeking still drops a payload nothing can be done with", () => {
+		window.sessionStorage.setItem(KEY, "{not json");
+		assertEqual(H.peekBridgeReload(KEY), null);
+		assertEqual(window.sessionStorage.getItem(KEY), null, "cleared:");
+
+		window.sessionStorage.setItem(KEY, JSON.stringify({ item: "45" }));
+		assertEqual(H.peekBridgeReload(KEY), null, "no nonce:");
+		assertEqual(window.sessionStorage.getItem(KEY), null, "cleared:");
+	});
+
+	test("clearing what was never staged is not an error", () => {
+		window.sessionStorage.removeItem(KEY);
+		H.clearBridgeReload(KEY);
+		assertEqual(H.peekBridgeReload(KEY), null);
+	});
+
+	// --- what a reader is offered, per source ---
+
+	const actions = (list) => list.map((d) => d.action).join(",");
+
+	test("a link-voting source offers what it found links for", () => {
+		assertEqual(
+			actions(
+				H.hnVoteDescriptors(
+					{ state: "none", upUrl: "u", downUrl: "d" },
+					"Hacker News",
+				),
+			),
+			"up,down",
+		);
+	});
+
+	// A reader below the karma threshold gets no downvote link at all. The arrow
+	// must not appear just because the site has downvoting.
+	test("no link means no arrow, even though the site has one", () => {
+		assertEqual(
+			actions(H.hnVoteDescriptors({ state: "none", upUrl: "u" }, "Hacker News")),
+			"up",
+		);
+	});
+
+	test("a link-voting source keeps the voted arrow lit, and pressing it unvotes", () => {
+		const [up] = H.hnVoteDescriptors(
+			{ state: "up", upUrl: "u", unUrl: "n" },
+			"Hacker News",
+		);
+
+		assertEqual(actions([up]), "un");
+		assertEqual(up.variant, "up");
+		assertEqual(up.active, true);
+		assertEqual(up.url, "n");
+		assertEqual(up.title, "Remove upvote on Hacker News");
+
+		const [down] = H.hnVoteDescriptors(
+			{ state: "down", downUrl: "d", unUrl: "n" },
+			"Hacker News",
+		);
+
+		assertEqual(actions([down]), "un");
+		assertEqual(down.variant, "down");
+		assertEqual(down.active, true);
+		assertEqual(down.title, "Remove downvote on Hacker News");
+	});
+
+	test("a remembered vote with no unvote link still lights the arrow", () => {
+		const [up] = H.hnVoteDescriptors({ state: "up" }, "Hacker News");
+
+		assertEqual(up.action, "un");
+		assertEqual(up.url, null);
+		assertEqual(up.active, true);
+	});
+
+	test("only an unvote link leaves one neutral control", () => {
+		const [only] = H.hnVoteDescriptors({ state: "none", unUrl: "n" }, "Hacker News");
+
+		assertEqual(only.action, "un");
+		assertEqual(only.variant, "neutral");
+	});
+
+	test("nothing found offers nothing", () => {
+		assertEqual(H.hnVoteDescriptors(null, "Hacker News").length, 0);
+		assertEqual(H.hnVoteDescriptors({ state: "none" }, "Hacker News").length, 0);
+	});
+
+	test("a button-voting source keeps both arrows and marks the active one", () => {
+		const none = H.buttonVoteDescriptors({ state: "none" }, "Reddit");
+
+		assertEqual(actions(none), "up,down");
+		assertEqual(none.some((d) => d.active), false, "nothing active:");
+
+		const up = H.buttonVoteDescriptors({ state: "up" }, "Reddit");
+
+		assertEqual(actions(up), "un,down", "pressing up again clears it:");
+		assertEqual(up[0].active, true);
+
+		const down = H.buttonVoteDescriptors({ state: "down" }, "Reddit");
+
+		assertEqual(actions(down), "up,un");
+		assertEqual(down[1].active, true);
+	});
+
+	test("a button-voting source offers arrows before anything is known", () => {
+		assertEqual(actions(H.buttonVoteDescriptors(null, "Reddit")), "up,down");
+	});
+
+	// Hacker News drops the arrows entirely once you have voted, so only a
+	// bidirectional source has an arrow left over to dim.
+	test("once a vote is placed, the arrow that was not used is marked muted", () => {
+		const none = H.buttonVoteDescriptors({ state: "none" }, "Reddit");
+
+		assertEqual(none.some((d) => d.muted), false, "nothing muted before a vote:");
+
+		const up = H.buttonVoteDescriptors({ state: "up" }, "Reddit");
+
+		assertEqual(up[0].muted, false, "the arrow that was used stays lit:");
+		assertEqual(up[1].muted, true, "the opposite arrow dims:");
+
+		const down = H.buttonVoteDescriptors({ state: "down" }, "Reddit");
+
+		assertEqual(down[0].muted, true, "the opposite arrow dims:");
+		assertEqual(down[1].muted, false, "the arrow that was used stays lit:");
+	});
+
+	test("a button vote carries no link, because there is none to carry", () => {
+		for (const d of H.buttonVoteDescriptors({ state: "up" }, "Reddit")) {
+			assertEqual(d.url, null);
+		}
+	});
+
+	test("a control names the source it acts on", () => {
+		assertEqual(
+			H.buttonVoteDescriptors({ state: "none" }, "Reddit")[0].title,
+			"Upvote on Reddit",
+		);
+		assertEqual(
+			H.buttonVoteDescriptors({ state: "up" }, "Reddit")[0].title,
+			"Remove upvote on Reddit",
+		);
+		assertEqual(
+			H.hnVoteDescriptors({ state: "none", upUrl: "u" }, "Hacker News")[0].title,
+			"Upvote on Hacker News",
+		);
+	});
+
+	// --- reading Reddit's controls off the page a popup lands on ---
+	//
+	// Built to the shape in tests/fixtures/reddit-write-shape.json, captured from a
+	// real signed-in session. `midcol unvoted` and `arrow up …` are measured; the
+	// voted classes are old.reddit's own and were not exercised by that capture.
+
+	const redditPage = (things) => {
+		const doc = document.implementation.createHTMLDocument("");
+
+		doc.body.innerHTML = things
+			.map(
+				({ fullname, midcol = "midcol unvoted", arrows = ["up", "down"] }) => `
+<div class="thing" data-fullname="${fullname}">
+<div class="${midcol}">
+${arrows
+	.map(
+		(a) =>
+			`<div class="arrow ${a} login-required access-required" data-event-action="${a}vote" role="button"></div>`,
+	)
+	.join("")}
+</div>
+</div>`,
+			)
+			.join("");
+
+		return doc;
+	};
+
+	test("a bare id is resolved to whichever thing the page is showing", () => {
+		const doc = redditPage([
+			{ fullname: "t3_1tlh5aj" },
+			{ fullname: "t1_abc123" },
+		]);
+
+		assertEqual(
+			H.redditThing(doc, "1tlh5aj").getAttribute("data-fullname"),
+			"t3_1tlh5aj",
+			"post:",
+		);
+		assertEqual(
+			H.redditThing(doc, "abc123").getAttribute("data-fullname"),
+			"t1_abc123",
+			"comment:",
+		);
+	});
+
+	test("an id the page is not showing resolves to nothing", () => {
+		const doc = redditPage([{ fullname: "t3_1tlh5aj" }]);
+
+		assertEqual(H.redditThing(doc, "nothere"), null);
+		assertEqual(H.redditThing(doc, ""), null);
+		assertEqual(H.redditThing(doc, null), null);
+	});
+
+	test("the state Reddit is showing is read off the container it reflects it in", () => {
+		assertEqual(
+			H.redditVoteState(
+				H.redditThing(redditPage([{ fullname: "t3_a" }]), "a"),
+			),
+			"none",
+		);
+		assertEqual(
+			H.redditVoteState(
+				H.redditThing(
+					redditPage([{ fullname: "t3_a", midcol: "midcol likes" }]),
+					"a",
+				),
+			),
+			"up",
+		);
+		assertEqual(
+			H.redditVoteState(
+				H.redditThing(
+					redditPage([{ fullname: "t3_a", midcol: "midcol dislikes" }]),
+					"a",
+				),
+			),
+			"down",
+		);
+	});
+
+	test("a thing with no vote column has no state to report", () => {
+		const doc = document.implementation.createHTMLDocument("");
+
+		doc.body.innerHTML = '<div class="thing" data-fullname="t3_a"></div>';
+
+		assertEqual(H.redditVoteState(H.redditThing(doc, "a")), null);
+		assertEqual(H.redditVoteState(null), null);
+	});
+
+	// The heart of it: a subreddit with downvotes off, or an archived post, simply
+	// has no such arrow. That is a normal outcome to report, not an error.
+	test("an arrow that is not there is not offered", () => {
+		const doc = redditPage([{ fullname: "t3_a", arrows: ["up"] }]);
+		const thing = H.redditThing(doc, "a");
+
+		assertEqual(Boolean(H.redditArrow(thing, "up")), true);
+		assertEqual(H.redditArrow(thing, "down"), null, "downvotes off:");
+	});
+
+	test("no arrows at all means nothing can be done here", () => {
+		const doc = redditPage([{ fullname: "t3_a", arrows: [] }]);
+		const thing = H.redditThing(doc, "a");
+
+		assertEqual(H.redditArrow(thing, "up"), null);
+		assertEqual(H.redditArrow(thing, "down"), null);
+		assertEqual(H.redditArrow(thing, "un"), null);
+	});
+
+	test("clearing a vote needs whichever arrow is there", () => {
+		const doc = redditPage([{ fullname: "t3_a", arrows: ["up"] }]);
+
+		assertEqual(Boolean(H.redditArrow(H.redditThing(doc, "a"), "un")), true);
+	});
+
+	// Favoriting writes the local list now, so nothing beyond the three vote
+	// directions crosses the bridge from any source.
+	test("a favorite is not a vote", () => {
+		assertEqual(H.VOTE_ACTIONS.join(","), "up,down,un");
+		assertEqual(H.VOTE_ACTIONS.includes("fave"), false);
+		assertEqual(H.VOTE_ACTIONS.includes("unfave"), false);
+	});
+
+	test("flag is not an action any source accepts", () => {
+		assertEqual(H.VOTE_ACTIONS.includes("flag"), false);
+		assertEqual(H.VOTE_ACTIONS.includes("unflag"), false);
+	});
+
+	test("a direction is sent as the number Reddit expects", () => {
+		assertEqual(H.REDDIT_VOTE_DIR.up, "1");
+		assertEqual(H.REDDIT_VOTE_DIR.down, "-1");
+		assertEqual(H.REDDIT_VOTE_DIR.un, "0");
+	});
+
+	test("Reddit's own words reach the reader", () => {
+		assertEqual(
+			H.redditWriteError([["RATELIMIT", "you are doing that too much", "ratelimit"]])
+				.reason,
+			"rate-limited",
+		);
+		assertEqual(
+			H.redditWriteError([["USER_REQUIRED", "please login to do that", null]]).reason,
+			"not-logged-in",
+		);
+
+		// Unmapped on purpose: Reddit has many, and inventing wording for each would
+		// tell the reader something Reddit did not say.
+		const other = H.redditWriteError([
+			["THREAD_LOCKED", "this thread is locked", null],
+		]);
+
+		assertEqual(other.reason, "rejected");
+		assertEqual(other.message, "this thread is locked");
+	});
+
+	test("a refusal with nothing said still refuses", () => {
+		assertEqual(H.redditWriteError([]).reason, "rejected");
+		assertEqual(H.redditWriteError(null).reason, "rejected");
+		assertEqual(H.redditWriteError(undefined).message, undefined);
+	});
+
+	// --- whether a reader can act on a source ---
+
+	test("a refusal to act on a session is what marks a reader signed out", () => {
+		assertEqual(H.verdictFromResult({ ok: false, reason: "not-logged-in" }), "out");
+		assertEqual(H.verdictFromResult({ ok: false, reason: "awaiting-sign-in" }), "out");
+	});
+
+	test("an action that went through marks them signed in", () => {
+		assertEqual(H.verdictFromResult({ ok: true, reason: "updated" }), "in");
+		assertEqual(H.verdictFromResult({ ok: true, reason: "posted" }), "in");
+	});
+
+	// A rate limit, a missing arrow and a blocked popup say nothing about a
+	// session. Letting them write a verdict would forget a real one.
+	test("everything else leaves the verdict alone", () => {
+		assertEqual(H.verdictFromResult({ ok: false, reason: "rate-limited" }), null);
+		assertEqual(H.verdictFromResult({ ok: false, reason: "action-unavailable" }), null);
+		assertEqual(H.verdictFromResult({ ok: false, reason: "popup-blocked" }), null);
+		assertEqual(H.verdictFromResult({ ok: false, reason: "timeout" }), null);
+		assertEqual(H.verdictFromResult(null), null);
+	});
+
+	// Asymmetric on purpose: a wrong "out" nags a reader who is already signed
+	// in, so it expires in minutes. A wrong "in" costs one popup.
+	test("signed-out expires quickly and signed-in lasts", () => {
+		assertEqual(H.AUTH_TTL.out, 3 * 60 * 1000);
+		assertEqual(H.AUTH_TTL.in, 12 * 60 * 60 * 1000);
+
+		const t = 1000000;
+
+		assertEqual(H.authVerdictUsable({ state: "out", at: t }, t + 1000), true);
+		assertEqual(H.authVerdictUsable({ state: "out", at: t }, t + 179000), true);
+		assertEqual(H.authVerdictUsable({ state: "out", at: t }, t + 181000), false);
+		assertEqual(H.authVerdictUsable({ state: "in", at: t }, t + 11 * 3600000), true);
+		assertEqual(H.authVerdictUsable({ state: "in", at: t }, t + 13 * 3600000), false);
+	});
+
+	test("a verdict that was never written is not usable", () => {
+		assertEqual(H.authVerdictUsable(null, 1), false);
+		assertEqual(H.authVerdictUsable({ state: "out" }, 1), false);
+		assertEqual(H.authVerdictUsable({ at: 1 }, 2), false);
+		assertEqual(H.authVerdictUsable({ state: "nonsense", at: 1 }, 2), false);
+	});
+
+	test("a fresh signed-out verdict is what stops a pointless popup", () => {
+		const t = 1000000;
+
+		assertEqual(H.shouldAskToSignIn({ state: "out", at: t }, t + 1000), true);
+	});
+
+	test("nothing else stops it", () => {
+		const t = 1000000;
+
+		assertEqual(H.shouldAskToSignIn({ state: "in", at: t }, t + 1000), false);
+		assertEqual(H.shouldAskToSignIn({ state: "out", at: t }, t + 600000), false);
+		assertEqual(H.shouldAskToSignIn(null, t), false);
+	});
+
+	// --- what the reader is told ---
+
+	test("a comment failure names the source it came from", () => {
+		assertEqual(
+			H.commentFailureMessage({ reason: "not-logged-in" }, "Reddit"),
+			"Log in to Reddit in the popup, then submit again.",
+		);
+		assertEqual(
+			H.commentFailureMessage({ reason: "rate-limited" }, "Reddit"),
+			"Reddit is rate limiting comments. Wait a moment and try again.",
+		);
+	});
+
+	test("Hacker News wording is what it was", () => {
+		assertEqual(
+			H.commentFailureMessage({ reason: "not-logged-in" }, "Hacker News"),
+			"Log in to Hacker News in the popup, then submit again.",
+		);
+		assertEqual(
+			H.commentFailureMessage({ reason: "no-form" }, "Hacker News"),
+			"Could not find the comment box on Hacker News. The thread may be locked.",
+		);
+		assertEqual(
+			H.commentFailureMessage({ reason: "unconfirmed" }, "Hacker News"),
+			"Submitted, but Hacker News did not show the comment back. Check the thread before reposting.",
+		);
+	});
+
+	test("a popup that never opened names no source, because none was reached", () => {
+		assertEqual(
+			H.commentFailureMessage({ reason: "popup-blocked" }, "Reddit"),
+			"Your browser blocked the popup. Allow popups for this site and try again.",
+		);
+	});
+
+	// A vote that failed used to look exactly like one that worked: a window that
+	// opened and closed. Every one of these was read and dropped.
+	test("a vote that failed says why, naming the source", () => {
+		assertEqual(
+			H.voteFailureMessage({ reason: "not-logged-in" }, "Reddit"),
+			"Sign in to Reddit to vote.",
+		);
+		assertEqual(
+			H.voteFailureMessage({ reason: "awaiting-sign-in" }, "Reddit"),
+			"Sign in to Reddit to vote.",
+		);
+		assertEqual(
+			H.voteFailureMessage({ reason: "action-unavailable" }, "Reddit"),
+			"Reddit is not offering that vote here.",
+		);
+		assertEqual(
+			H.voteFailureMessage({ reason: "timeout" }, "Reddit"),
+			"Reddit did not respond in time.",
+		);
+		assertEqual(
+			H.voteFailureMessage({ reason: "rate-limited" }, "Reddit"),
+			"Reddit is rate limiting votes. Wait a moment and try again.",
+		);
+	});
+
+	// A blocked popup is not something about the comment that was pressed, so it
+	// does not belong in that comment's byline.
+	test("what went wrong between here and the source belongs to the sidebar", () => {
+		assertEqual(H.isSidebarLevelReason("popup-blocked"), true);
+		assertEqual(H.isSidebarLevelReason("timeout"), true);
+		assertEqual(H.isSidebarLevelReason("rate-limited"), true);
+		assertEqual(H.isSidebarLevelReason("no-bridge"), true);
+		assertEqual(H.isSidebarLevelReason("bridge-failed"), true);
+	});
+
+	test("what went wrong with this item stays on this item", () => {
+		assertEqual(H.isSidebarLevelReason("action-unavailable"), false);
+		assertEqual(H.isSidebarLevelReason("not-logged-in"), false);
+		assertEqual(H.isSidebarLevelReason("awaiting-sign-in"), false);
+		assertEqual(H.isSidebarLevelReason("item-missing"), false);
+		assertEqual(H.isSidebarLevelReason(undefined), false);
+	});
+
+	// The message stops there because the vote path now hands the reader a link
+	// to the action instead of a setting to go and find; see
+	// tests/item-action-gesture.html.
+	test("a blocked popup names no source, because none was reached", () => {
+		assertEqual(
+			H.voteFailureMessage({ reason: "popup-blocked" }, "Reddit"),
+			"Your browser blocked the popup.",
+		);
+	});
+
+	test("a vote failure nobody wrote a message for still says something", () => {
+		assertEqual(H.voteFailureMessage({ reason: "weird" }, "Reddit"), "That vote did not go through.");
+		assertEqual(H.voteFailureMessage(null, "Reddit"), "That vote did not go through.");
+	});
+
+	test("a reason nobody wrote a message for still says something", () => {
+		assertEqual(
+			H.commentFailureMessage({ reason: "no-bridge" }, "Reddit"),
+			"Comment did not go through — your draft is saved.",
+		);
+	});
+
+	for (const { name, fn } of queue) {
+		try {
+			await fn();
+			passed += 1;
+			lines.push(`<span class="pass">PASS</span>  ${name}`);
+		} catch (error) {
+			failed += 1;
+			lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+		}
+	}
+}
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} failed</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

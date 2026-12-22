@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel blocked-site tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 64ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Hiding Backchannel used to mean one thing: the whole hostname. Issue #76 is what
+that costs — hiding it from <code>macrumors.com</code> also hid it on every
+article underneath, which is where the discussions are. These pin the two
+meanings apart, and the awkward case is the homepage: normalizeURL reduces
+<code>https://macrumors.com/</code> to the bare host, so the entry that means
+"this page" would otherwise be spelled exactly like the one that means "this
+site".
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"normalizeURL",
+	"blockedPageEntry",
+	"pageIsBlocked",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+// A name the userscript does not define yet resolves to undefined rather than
+// throwing out of the Function constructor, so one missing export fails its own
+// test instead of blanking the page.
+const H = new Function(
+	`${extractRegions(source)}\nreturn {${EXPORTS.map(
+		(name) => `${name}: typeof ${name} === "undefined" ? undefined : ${name}`,
+	).join(",")}};`,
+)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const HOME = "https://macrumors.com/";
+const ARTICLE = "https://macrumors.com/2026/08/08/claude-code-adds-cross-session-messaging/";
+
+// --- the two meanings ------------------------------------------------------
+
+// Every entry saved before this release is a bare hostname, and it has to go on
+// meaning what it meant: the whole site.
+test("a bare hostname hides every page on the site", () => {
+	const entries = new Set(["macrumors.com"]);
+
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", HOME), true);
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", ARTICLE), true);
+});
+
+test("a page entry hides that page and nothing else", () => {
+	const entries = new Set([H.blockedPageEntry(ARTICLE)]);
+
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", ARTICLE), true);
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", HOME), false, "the homepage should be untouched");
+});
+
+// The case issue #76 is actually about: hiding it on the front page of a site
+// while still being offered discussions on the articles.
+test("hiding the homepage leaves the articles alone", () => {
+	const entries = new Set([H.blockedPageEntry(HOME)]);
+
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", HOME), true);
+	assertEqual(H.pageIsBlocked(entries, "macrumors.com", ARTICLE), false, "an article should still be read");
+});
+
+// The whole reason the entries carry a prefix. Without it both of these would be
+// the string "macrumors.com" and the second could not be expressed.
+test("the homepage entry is spelled differently from the whole-site entry", () => {
+	assertEqual(H.blockedPageEntry(HOME) === "macrumors.com", false, "collided with the site entry");
+	assertEqual(H.pageIsBlocked(new Set([H.blockedPageEntry(HOME)]), "macrumors.com", ARTICLE), false);
+});
+
+// --- the same page, written differently ------------------------------------
+
+test("a page entry survives a trailing slash and a tracking parameter", () => {
+	const entries = new Set([H.blockedPageEntry(ARTICLE)]);
+
+	assertEqual(
+		H.pageIsBlocked(entries, "macrumors.com", ARTICLE.replace(/\/$/, "")),
+		true,
+		"same page without the trailing slash",
+	);
+	assertEqual(
+		H.pageIsBlocked(entries, "macrumors.com", ARTICLE + "?utm_source=rss"),
+		true,
+		"same page with a campaign tag",
+	);
+});
+
+test("a different site with the same path is not hidden", () => {
+	const entries = new Set([H.blockedPageEntry(ARTICLE)]);
+
+	assertEqual(
+		H.pageIsBlocked(entries, "example.com", "https://example.com/2026/08/08/claude-code-adds-cross-session-messaging/"),
+		false,
+	);
+});
+
+test("an empty list hides nothing", () => {
+	assertEqual(H.pageIsBlocked(new Set(), "macrumors.com", ARTICLE), false);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} failed</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

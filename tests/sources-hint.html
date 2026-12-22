@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel source-hint collapse test</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+:root { --muted:#888; --surface:#fff; --surface-text:#111; --surface-divider:#ddd; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 62ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Extracts the real <code>syncSourceHint</code> and the real collapse rule from the
+file and drives the live-toggle path (the one that failed): checking a box must
+add <code>is-acknowledged</code> and collapse that source's caveat; unchecking
+must restore it. All sources, Lemmy included.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+function grab(re) {
+	const m = src.match(re);
+	if (!m) throw new Error("not found: " + re);
+	return m[0];
+}
+// The real rules + the real function, straight from the shipped file.
+const css = [
+	grab(/\.settings-option-hint \{[\s\S]*?\}/),
+	grab(/\.settings-option:has\(input\[data-source\]:checked\) \+ \.settings-option-hint,[\s\S]*?\}/),
+].join("\n");
+const style = document.createElement("style");
+style.textContent = css;
+document.head.appendChild(style);
+
+const syncSourceHint = new Function(grab(/function syncSourceHint\([\s\S]*?\n\t\}/) + "\nreturn syncSourceHint;")();
+
+function sourceMarkup(id, label, caveat) {
+	return `
+<label class="settings-option">
+<input id="setting-source-${id}" data-source="${id}" type="checkbox">
+<span>${label} <span class="op-pill">BETA</span></span>
+</label>
+<div class="settings-option-hint">${caveat}</div>`;
+}
+const SOURCES = [
+	["reddit", "Reddit", "Sends each page you visit to reddit.com."],
+	["lobsters", "Lobsters", "Sends the domain of each page you visit to lobste.rs."],
+	["wikipedia", "Wikipedia", "Sends each page you visit to Wikipedia's API."],
+	["lemmy", "Lemmy", "Sends each page you visit to lemmy.world, a large Lemmy instance whose federation reaches across the network. No account, signed in or out."],
+];
+const host = document.createElement("div");
+host.innerHTML = SOURCES.map(([id, label, caveat]) => sourceMarkup(id, label, caveat)).join("");
+document.body.appendChild(host);
+
+let passed = 0, failed = 0;
+const lines = [];
+function test(name, fn) {
+	try { fn(); passed++; lines.push(`<span class="pass">PASS</span>  ${name}`); }
+	catch (e) { failed++; lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${e.message}`); }
+}
+function assertEqual(a, e, m) { if (a !== e) throw new Error(`${m||""} expected ${JSON.stringify(e)}, got ${JSON.stringify(a)}`); }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const hintFor = (id) => host.querySelector(`input[data-source="${id}"]`).closest(".settings-option").nextElementSibling;
+
+test("all caveats start visible", () => {
+	for (const [id] of SOURCES) {
+		assertEqual(getComputedStyle(hintFor(id)).maxHeight !== "0px", true, id + " open:");
+	}
+});
+
+// The exact failing path: toggle the box live, sync via the real JS, and the
+// caveat must collapse from the class alone -- no :has() live re-evaluation.
+for (const [id] of SOURCES) {
+	const box = host.querySelector(`input[data-source="${id}"]`);
+	const hint = hintFor(id);
+
+	box.checked = true;
+	syncSourceHint(box);
+	await wait(400);
+	test(`${id}: checking collapses its caveat (JS class, live)`, () => {
+		assertEqual(hint.classList.contains("is-acknowledged"), true, id + " class added:");
+		assertEqual(getComputedStyle(hint).maxHeight, "0px", id + " max-height:");
+		assertEqual(getComputedStyle(hint).opacity, "0", id + " opacity:");
+	});
+
+	box.checked = false;
+	syncSourceHint(box);
+	await wait(400);
+	test(`${id}: unchecking restores its caveat`, () => {
+		assertEqual(hint.classList.contains("is-acknowledged"), false, id + " class removed:");
+		assertEqual(getComputedStyle(hint).maxHeight !== "0px", true, id + " restored:");
+	});
+}
+
+// The three settings hints ride the same class, for the same reason: WebKit does
+// not re-evaluate :has(:checked) when the box is unchecked, so a hint gated on the
+// selector alone stays hidden. Unchecking is the direction that has to be proved.
+const syncOptionHint = new Function(
+	grab(/function syncOptionHint\([\s\S]*?\n\t\}/) + "\nreturn syncOptionHint;",
+)();
+
+const settingsHost = document.createElement("div");
+settingsHost.innerHTML = `
+<label class="settings-option">
+<input id="setting-annotations" type="checkbox">
+<span>Enable annotations</span>
+</label>
+<div class="settings-option-hint">Highlights the passages commenters quote.</div>
+<label class="settings-option">
+<input id="setting-pdf-reader" type="checkbox">
+<span>Enhanced PDF support</span>
+</label>
+<div class="settings-option-hint">The default PDF reader will be replaced with pdf.js.</div>
+<label class="settings-option">
+<input id="setting-notepad" type="checkbox">
+<span>Enable notepad</span>
+</label>
+<div class="settings-option-hint">Write your own notes on any article or PDF.</div>`;
+document.body.appendChild(settingsHost);
+
+for (const id of ["setting-annotations", "setting-pdf-reader", "setting-notepad"]) {
+	const box = settingsHost.querySelector("#" + id);
+	const anchor = box.closest(".settings-option");
+	const hint = anchor.nextElementSibling;
+
+	test(`${id}: its hint starts open`, () => {
+		assertEqual(getComputedStyle(hint).maxHeight !== "0px", true, id + " open:");
+	});
+
+	// The claim is "collapsed", not "exactly 0.000px at this instant" -- these are
+	// mid-transition reads, and a loaded machine lands a hair short of the end.
+	box.checked = true;
+	syncOptionHint(box);
+	await wait(700);
+	test(`${id}: ticking collapses its hint from the class alone`, () => {
+		const cs = getComputedStyle(hint);
+		assertEqual(hint.classList.contains("is-acknowledged"), true, id + " class added:");
+		assertEqual(parseFloat(cs.maxHeight) < 1, true, id + " collapsed, got " + cs.maxHeight);
+		assertEqual(parseFloat(cs.opacity) < 0.05, true, id + " faded, got " + cs.opacity);
+	});
+
+	box.checked = false;
+	syncOptionHint(box);
+	await wait(700);
+	test(`${id}: unticking brings the hint back`, () => {
+		const cs = getComputedStyle(hint);
+		assertEqual(hint.classList.contains("is-acknowledged"), false, id + " class removed:");
+		assertEqual(parseFloat(cs.maxHeight) > 1, true, id + " reopened, got " + cs.maxHeight);
+		assertEqual(parseFloat(cs.opacity) > 0.95, true, id + " opaque again, got " + cs.opacity);
+		assertEqual(hint.getBoundingClientRect().height > 1, true, id + " has real height:");
+	});
+}
+
+test("a checkbox with no hint after it is left alone", () => {
+	const lone = document.createElement("label");
+	lone.className = "settings-option";
+	lone.innerHTML = `<input type="checkbox"><span>No hint here</span>`;
+	settingsHost.appendChild(lone);
+	const box = lone.querySelector("input");
+	box.checked = true;
+	assertEqual(syncOptionHint(box), true, "still reports its state:");
+	assertEqual(lone.classList.contains("is-checked"), true, "and still marks its anchor:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

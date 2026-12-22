@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel sanitizeHTML tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 62ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+<code>sanitizeHTML</code> is the last thing standing between a remote comment
+body and an <code>.innerHTML</code> on whatever origin the panel is open on.
+Its output feeds <code>bodyHTML</code> from ten upstreams, two of them
+unaffiliated relays. These assert the allowlist as an invariant over the whole
+returned tree rather than over the nodes the input happened to start with.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"sanitizeHTML",
+	"escapeHTML",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, label) {
+	if (actual !== expected) {
+		throw new Error(`${label} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const ALLOWED = new Set([
+	"A", "P", "PRE", "CODE", "B", "STRONG", "I", "EM",
+	"BLOCKQUOTE", "BR", "TT", "UL", "OL", "LI", "HR", "IMG",
+]);
+
+function inspect(html) {
+	const template = document.createElement("template");
+	template.innerHTML = html;
+
+	const tags = [];
+	const handlers = [];
+	const hrefs = [];
+	const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_ELEMENT);
+
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		tags.push(node.tagName);
+
+		for (const attr of node.attributes) {
+			if (/^on/i.test(attr.name)) handlers.push(`${node.tagName}[${attr.name}]`);
+			if (attr.name === "href") hrefs.push(attr.value);
+		}
+	}
+
+	return { tags, handlers, hrefs };
+}
+
+// Every one of these is a disallowed wrapper around something dangerous. The
+// wrapper is what matters: the child only reaches the output by being spliced
+// into a position the traversal has already passed.
+const ATTACKS = {
+	"div > img onerror": `<div><img src=x onerror="window.__fired('a')"></div>`,
+	"font > img onerror": `<font><img src=x onerror="window.__fired('b')"></font>`,
+	"span > svg onload": `<span><svg onload="window.__fired('c')"></svg></span>`,
+	"span > video onerror": `<span><video src=x onerror="window.__fired('d')"></video></span>`,
+	"div > details ontoggle": `<div><details open ontoggle="window.__fired('e')"></details></div>`,
+	"div > iframe srcdoc": `<div><iframe srcdoc="&lt;script&gt;parent.__fired('f')&lt;/script&gt;"></iframe></div>`,
+	"div > div > img (depth 2)": `<div><div><img src=x onerror="window.__fired('g')"></div></div>`,
+	"p > div > img (foster)": `<p><div><img src=x onerror="window.__fired('h')"></div></p>`,
+	"allowed sibling first": `<b>ok</b><div><img src=x onerror="window.__fired('i')"></div>`,
+	"div > a javascript:": `<div><a href="javascript:window.__fired('j')">c</a></div>`,
+	"div > style": `<div><style>body{background:red}</style></div>`,
+	"div > form": `<div><form action="https://evil.test"><input name="p"></form></div>`,
+	"div > fixed overlay": `<div><div style="position:fixed;inset:0">x</div></div>`,
+	"section > object data": `<section><object data="javascript:window.__fired('k')"></object></section>`,
+	"div > math > mtext": `<div><math><mtext><img src=x onerror="window.__fired('l')"></mtext></math></div>`,
+};
+
+for (const [name, payload] of Object.entries(ATTACKS)) {
+	test(`no event handler survives: ${name}`, () => {
+		const found = inspect(H.sanitizeHTML(payload));
+		assertEqual(found.handlers.join(","), "", "handlers:");
+	});
+
+	test(`allowlist holds over whole output: ${name}`, () => {
+		const found = inspect(H.sanitizeHTML(payload));
+		const outside = found.tags.filter((tag) => !ALLOWED.has(tag));
+		assertEqual(outside.join(","), "", "tags outside allowlist:");
+	});
+
+	test(`no scripting URL survives: ${name}`, () => {
+		const found = inspect(H.sanitizeHTML(payload));
+		const bad = found.hrefs.filter((href) => !/^https?:/i.test(href));
+		assertEqual(bad.join(","), "", "non-http hrefs:");
+	});
+}
+
+// The shapes real upstreams actually send. Wikipedia wraps talk text in <div>,
+// Mastodon wraps mentions in <span class="h-card">, Reddit wraps bodies in
+// <div class="md"> — all three are disallowed wrappers, so unwrapping has to
+// keep working or those sources render empty.
+const KEEPS = {
+	"hn paragraph and link":
+		[`<p>hello <a href="https://example.com/x">link</a></p>`,
+		 `<p>hello <a href="https://example.com/x" target="_blank" rel="noopener noreferrer">link</a></p>`],
+	"hn code block":
+		[`<pre><code>const a = 1;</code></pre>`, `<pre><code>const a = 1;</code></pre>`],
+	"hn emphasis":
+		[`<i>em</i> and <b>bold</b>`, `<i>em</i> and <b>bold</b>`],
+	"wikipedia div wrapper":
+		[`<div><p>talk page text</p></div>`, `<p>talk page text</p>`],
+	"reddit md wrapper":
+		[`<div class="md"><p>hi</p><pre><code>x</code></pre></div>`, `<p>hi</p><pre><code>x</code></pre>`],
+	"lists":
+		[`<ul><li>one</li><li>two</li></ul>`, `<ul><li>one</li><li>two</li></ul>`],
+	"blockquote":
+		[`<blockquote>quoted</blockquote>`, `<blockquote>quoted</blockquote>`],
+	"top-level javascript: href becomes text":
+		[`<a href="javascript:alert(1)">text</a>`, `text`],
+};
+
+for (const [name, [input, expected]] of Object.entries(KEEPS)) {
+	test(`preserved: ${name}`, () => {
+		assertEqual(H.sanitizeHTML(input), expected, "output:");
+	});
+}
+
+const attributesOf = (html, selector) => {
+	const template = document.createElement("template");
+	template.innerHTML = html;
+	const element = template.content.querySelector(selector);
+	return element ? Object.fromEntries([...element.attributes].map((attr) => [attr.name, attr.value])) : null;
+};
+
+test("an https image is kept, with only what the sanitizer wrote on it", () => {
+	const out = H.sanitizeHTML(`<p><img src="https://example.com/a.png" alt="a cat" onerror="window.__fired('img')" onload="window.__fired('img2')" srcset="https://evil.test/x 2x" style="position:fixed;inset:0" width="9999" class="x"></p>`);
+	assertEqual(JSON.stringify(attributesOf(out, "img")), JSON.stringify({ src: "https://example.com/a.png", alt: "a cat", loading: "lazy", referrerpolicy: "no-referrer" }));
+});
+
+for (const [name, src] of Object.entries({ "http": "http://example.com/a.png", "relative": "a.png", "protocol-relative": "//example.com/a.png", "data": "data:image/png;base64,AAAA", "javascript": "javascript:window.__fired('src')", "blob": "blob:https://example.com/1", "empty": "" })) {
+	test(`an image whose source is ${name} is dropped`, () => {
+		const out = H.sanitizeHTML(`<p>before <img src="${src}" alt="alt text" onerror="window.__fired('drop')"> after</p>`);
+		assertEqual(/<img/i.test(out), false, "an img survived: " + out);
+		assertEqual(/before/.test(out) && /after/.test(out), true, "the text around it: " + out);
+	});
+}
+
+test("with images off, a linked image is the link it used to be", () => {
+	const out = H.sanitizeHTML(`<p>see <a href="https://example.com/a.png"><img src="https://example.com/a.png" alt="a cat"></a></p>`, { images: false });
+	assertEqual(out, `<p>see <a href="https://example.com/a.png" target="_blank" rel="noopener noreferrer">a cat</a></p>`);
+});
+
+test("with images off, a linked image with no alt text reads image", () => {
+	const out = H.sanitizeHTML(`<a href="https://example.com/a.png"><img src="https://example.com/a.png" alt=""></a>`, { images: false });
+	assertEqual(out, `<a href="https://example.com/a.png" target="_blank" rel="noopener noreferrer">image</a>`);
+});
+
+test("with images off, an image outside a link is dropped", () => {
+	const out = H.sanitizeHTML(`<p>before <img src="https://example.com/a.png" alt="a cat" onerror="window.__fired('off')"> after</p>`, { images: false });
+	assertEqual(/<img/i.test(out) || /a cat/.test(out), false, out);
+});
+
+test("mastodon h-card: promoted anchor still gets rel and target", () => {
+	const out = H.sanitizeHTML(
+		`<p>hi <span class="h-card"><a href="https://m.social/@x">@x</a></span> there</p>`,
+	);
+
+	assertEqual(
+		out,
+		`<p>hi <a href="https://m.social/@x" target="_blank" rel="noopener noreferrer">@x</a> there</p>`,
+		"output:",
+	);
+});
+
+test("text content of an unwrapped element is kept", () => {
+	assertEqual(H.sanitizeHTML(`<div>keep me</div>`), "keep me", "output:");
+});
+
+test("deeply nested disallowed wrappers terminate", () => {
+	let payload = "x";
+
+	for (let index = 0; index < 2000; index += 1) payload = `<div>${payload}</div>`;
+
+	const started = performance.now();
+	assertEqual(H.sanitizeHTML(payload), "x", "output:");
+	assertEqual(performance.now() - started < 5000, true, "finished under 5s:");
+});
+
+// A nextSibling rewrite of cleanNode has to advance the cursor in the branch
+// that replaces a bad-href anchor too. Getting that wrong spins the renderer
+// on input any commenter can send, so it is worth a clock.
+test("bad-href anchor inside a wrapper does not spin", () => {
+	const started = performance.now();
+	const out = H.sanitizeHTML(`<div><a href="javascript:alert(1)">t</a><a href="data:text/html,x">u</a></div>`);
+
+	assertEqual(out, "tu", "output:");
+	assertEqual(performance.now() - started < 2000, true, "finished under 2s:");
+});
+
+test("empty and nullish input", () => {
+	assertEqual(H.sanitizeHTML(""), "", "empty string:");
+	assertEqual(H.sanitizeHTML(null), "", "null:");
+	assertEqual(H.sanitizeHTML(undefined), "", "undefined:");
+});
+
+// sanitizeHTML parses into a <template>, whose contents belong to an inert
+// document. Moving a node into a fragment owned by the live document adopts it
+// out of that inertness and the load fires, so this asserts the call itself
+// runs nothing even when its return value is thrown away.
+const fired = [];
+window.__fired = (tag) => fired.push(tag);
+
+for (const payload of Object.values(ATTACKS)) H.sanitizeHTML(payload);
+
+await new Promise((resolve) => setTimeout(resolve, 1500));
+
+test("sanitizing alone executes nothing", () => {
+	assertEqual(fired.join(","), "", "handlers that ran during sanitizeHTML:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

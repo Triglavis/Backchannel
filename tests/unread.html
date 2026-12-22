@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere unread markers — first visit, being on screen, and order on return</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+/* A real scroller, offscreen rather than hidden: an IntersectionObserver rooted
+   in a display:none element reports nothing as intersecting. */
+#comments { position: absolute; left: -10000px; width: 320px; height: 200px; overflow: auto; }
+.comment { height: 100px; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Three things about the green unread mark: a discussion opened for the first time
+has nothing to be new against, a comment sitting on screen has been seen without
+having to be scrolled past, and on a return visit the reader can ask for what is
+new to come first.
+</div>
+<div id="comments"><div class="body"></div></div>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const scroller = document.getElementById("comments");
+const body = scroller.querySelector(".body");
+
+// The slicer from tests/hypothesis-anchor.html, with "async function" added.
+function sliceClosure(src, seeds) {
+	const lines = src.split("\n");
+	const defs = new Map();
+	const order = new Map();
+
+	lines.forEach((l, i) => {
+		const fn = /^\t(?:async )?function (\w+)\(/.exec(l);
+
+		if (fn) {
+			const end = lines.findIndex((other, j) => j > i && other === "\t}");
+
+			if (end > i) {
+				defs.set(fn[1], lines.slice(i, end + 1).join("\n"));
+				order.set(fn[1], i);
+			}
+
+			return;
+		}
+
+		const decl = /^\t(?:const|let) (\w+)\s*=/.exec(l);
+
+		if (!decl) return;
+
+		if (l.trimEnd().endsWith(";")) {
+			defs.set(decl[1], l);
+			order.set(decl[1], i);
+			return;
+		}
+
+		for (let j = i + 1; j < Math.min(i + 80, lines.length); j++) {
+			if (/^\t[\])}]*;\s*$/.test(lines[j])) {
+				defs.set(decl[1], lines.slice(i, j + 1).join("\n"));
+				order.set(decl[1], i);
+				return;
+			}
+		}
+	});
+
+	const want = new Set();
+	const queue = [...seeds];
+
+	while (queue.length) {
+		const name = queue.pop();
+
+		if (want.has(name) || !defs.has(name)) continue;
+
+		want.add(name);
+
+		for (const id of new Set([...defs.get(name).matchAll(/\b(\w+)\b/g)].map((x) => x[1]))) {
+			if (defs.has(id) && !want.has(id)) queue.push(id);
+		}
+	}
+
+	return [...want]
+		.sort((a, b) => order.get(a) - order.get(b))
+		.map((name) => defs.get(name))
+		.join("\n");
+}
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const closure = sliceClosure(src, [
+	"isNewComment",
+	"blendRoots",
+	"observeNewCommentForScroll",
+	"stopObservingNewComments",
+	"suppressNewCommentAutoClear",
+]);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return {
+			isNewComment,
+			blendRoots,
+			observeNewCommentForScroll,
+			stopObservingNewComments,
+			suppressNewCommentAutoClear,
+			setSidebarUI: (value) => { sidebarUI = value; },
+		};
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+api.setSidebarUI({ body });
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function escape(text) {
+	return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) {
+		throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+	}
+}
+
+// ---- a first visit has nothing to be new against ----
+
+await test("a discussion never opened marks nothing unread", () => {
+	assertEqual(api.isNewComment({ createdAt: 1_700_000_000 }, 0), false);
+});
+
+await test("a comment posted since the last visit is unread", () => {
+	assertEqual(api.isNewComment({ createdAt: 1_700_000_500 }, 1_700_000_000), true);
+});
+
+await test("a comment that was already there is not unread", () => {
+	assertEqual(api.isNewComment({ createdAt: 1_699_999_500 }, 1_700_000_000), false);
+});
+
+await test("a comment with no timestamp is not unread", () => {
+	assertEqual(api.isNewComment({}, 1_700_000_000), false);
+});
+
+// ---- being on screen is being read ----
+
+const DWELL_WAIT = 1600;
+
+function mountComments(count) {
+	api.stopObservingNewComments();
+	body.replaceChildren();
+	scroller.scrollTop = 0;
+
+	const made = [];
+
+	for (let i = 0; i < count; i += 1) {
+		const div = document.createElement("div");
+
+		div.className = "comment new-comment";
+		div.dataset.index = String(i);
+		div.textContent = "comment " + i;
+		body.appendChild(div);
+		made.push(div);
+	}
+
+	for (const div of made) {
+		api.observeNewCommentForScroll(div);
+	}
+
+	return made;
+}
+
+function isRead(element) {
+	return element.classList.contains("comment-new-seen");
+}
+
+await test("the harness is running where a pointer hovers, so a touch-only rule would not count", () => {
+	assert(
+		window.matchMedia("(hover: hover)").matches,
+		"this browser reports no hover, so it cannot tell a desktop rule from a touch one",
+	);
+});
+
+await test("a comment sitting on screen goes read without being scrolled past", async () => {
+	const made = mountComments(6);
+
+	await new Promise((r) => setTimeout(r, DWELL_WAIT));
+
+	assert(isRead(made[0]), "the comment at the top of the scroller is still unread");
+	assert(isRead(made[1]), "the second visible comment is still unread");
+	assertEqual(scroller.scrollTop, 0, "the scroller moved, so this measured scrolling past instead: ");
+});
+
+await test("a comment below the fold stays unread", async () => {
+	const made = mountComments(6);
+
+	await new Promise((r) => setTimeout(r, DWELL_WAIT));
+
+	assert(!isRead(made[4]), "a comment that was never on screen was marked read");
+	assert(!isRead(made[5]), "a comment that was never on screen was marked read");
+});
+
+await test("a comment that passes through too quickly stays unread", async () => {
+	const made = mountComments(8);
+
+	scroller.scrollTop = 400;
+	await new Promise((r) => setTimeout(r, 120));
+	scroller.scrollTop = 0;
+	await new Promise((r) => setTimeout(r, DWELL_WAIT));
+
+	assert(!isRead(made[5]), "a comment that flashed past for 120ms was marked read");
+});
+
+api.stopObservingNewComments();
+body.replaceChildren();
+
+// ---- what is new comes first, when asked ----
+
+function group(discussionKey, times, { story = null, seenTime = 0 } = {}) {
+	return {
+		discussionKey,
+		rootKeys: Object.keys(times),
+		story,
+		seenTime,
+		thread: { rootTimes: new Map(Object.entries(times).map(([key, at]) => [key, at])) },
+	};
+}
+
+const NOW = 1_700_000_000;
+const LAST_VISIT = NOW - 3600;
+
+// Source order is a, b, c; b and c arrived since the last visit.
+const RETURN_VISIT = [
+	group("d1", { a: NOW - 7200, b: NOW - 600, c: NOW - 300 }, { seenTime: LAST_VISIT }),
+];
+
+const order = (entries) => entries.map((entry) => entry.key).join("");
+
+await test("without the setting, order does not care what is unread", () => {
+	assertEqual(order(api.blendRoots(RETURN_VISIT, { sort: "best", now: NOW })), "abc");
+});
+
+await test("with the setting, what arrived since the last visit comes first", () => {
+	assertEqual(
+		order(api.blendRoots(RETURN_VISIT, { sort: "best", now: NOW, unreadFirst: true })),
+		"bca",
+	);
+});
+
+await test("on a first visit the setting changes nothing, because nothing is new", () => {
+	const firstVisit = [group("d1", { a: NOW - 7200, b: NOW - 600, c: NOW - 300 }, { seenTime: 0 })];
+
+	assertEqual(order(api.blendRoots(firstVisit, { sort: "best", now: NOW, unreadFirst: true })), "abc");
+});
+
+await test("the setting reorders a newest sort too", () => {
+	assertEqual(
+		order(api.blendRoots(RETURN_VISIT, { sort: "oldest", now: NOW, unreadFirst: true })),
+		"bca",
+	);
+});
+
+await test("a live discussion still runs ahead of a quiet one, so its bookends stay whole", () => {
+	// live: newest root within the 24h window. quiet: nothing for a week.
+	const live = group("live", { p: NOW - 300 }, { story: { createdAt: NOW - 600, score: 10, commentCount: 1 } });
+	const quiet = group(
+		"quiet",
+		{ q: NOW - 700_000 },
+		{ story: { createdAt: NOW - 800_000, score: 10, commentCount: 1 }, seenTime: NOW - 900_000 },
+	);
+
+	const entries = api.blendRoots([quiet, live], { sort: "best", now: NOW, unreadFirst: true });
+
+	assertEqual(entries[0].live, true, "the live discussion did not come first: ");
+	assertEqual(entries[0].key, "p");
+	assert(entries[1].key === "q", `expected the quiet root second, got ${entries[1].key}`);
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

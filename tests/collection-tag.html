@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel collection tag tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sidebarFixtureCSS } from "./sidebar-fixture-css.mjs";
+
+// The collection tag at the top of a collected page's discussion: the pure
+// model's copy, then the tag mounted over the real panel stylesheet.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+function extractRegions(src) {
+	const parts = [];
+	let cursor = 0;
+	for (;;) {
+		const open = src.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = src.indexOf(MARK_CLOSE, open);
+		parts.push(src.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+	return parts.join("\n");
+}
+function fn(name) {
+	let start = source.indexOf(`\n\tfunction ${name}(`);
+	if (start < 0) start = source.indexOf(`\n\tasync function ${name}(`);
+	if (start < 0) throw new Error(`no ${name}`);
+	let depth = 0, j = source.indexOf("(", start);
+	for (; j < source.length; j++) {
+		if (source[j] === "(") depth++;
+		else if (source[j] === ")" && --depth === 0) break;
+	}
+	depth = 0;
+	for (j = source.indexOf("{", j); j < source.length; j++) {
+		if (source[j] === "{") depth++;
+		else if (source[j] === "}" && --depth === 0) return source.slice(start, j + 1);
+	}
+	throw new Error(`unterminated ${name}`);
+}
+const css = sidebarFixtureCSS(source);
+
+let passed = 0, failed = 0;
+const lines = [];
+const test = (name, ok, detail = "") => {
+	if (ok) { passed++; lines.push("PASS  " + name); }
+	else { failed++; lines.push("FAIL  " + name + "\n        " + String(detail).replace(/&/g, "&amp;").replace(/</g, "&lt;")); }
+};
+
+// ---- the model ----
+const T = new Function(`${extractRegions(source)}\nreturn { collectionTagModel, collectionTagItemHTML, collectionDate };`)();
+const DAY = 86400000;
+const NOW = Date.UTC(2026, 9, 8, 15, 0, 0);
+test("a date this year reads month and day; another year adds the year", T.collectionDate(Date.UTC(2026, 9, 3, 12), NOW) === "Oct 3" && T.collectionDate(Date.UTC(2025, 9, 3, 12), NOW) === "Oct 3, 2025", T.collectionDate(Date.UTC(2026, 9, 3, 12), NOW) + " / " + T.collectionDate(Date.UTC(2025, 9, 3, 12), NOW));
+
+const tagDoc = {
+	key: "example.com/a", url: "https://example.com/a", title: "Page A", site: "example.com",
+	discussions: [{ key: "hn:1", source: "hn", id: "1", url: "https://example.com/a", title: "Story A", addedAt: Date.UTC(2026, 9, 4, 12) }],
+	quotes: [{ key: "hn:101", focus: "hn:101", source: "hn", by: "bob", text: "The land-value argument holds up better than I expected it to, and here is a long tail that the tag cuts short before it runs on forever", addedAt: Date.UTC(2026, 9, 5, 12) }],
+	notes: [{ id: "n2", text: "Second note", created: Date.UTC(2026, 9, 6, 12) / 1000 }, { id: "n1", text: "First note", created: Date.UTC(2026, 9, 2, 12) / 1000 }],
+	collected: { key: "example.com/a", addedAt: Date.UTC(2026, 9, 3, 12), viewedAt: Date.UTC(2026, 9, 4, 12), lastViewedAt: Date.UTC(2026, 9, 6, 12) },
+};
+const inputs = (extra = {}) => ({ now: NOW, previousView: NOW - 2 * DAY, firstViewedAt: Date.UTC(2026, 9, 4, 12), newComments: 14, newDiscussions: 1, discussionCounts: new Map([["hn:1", 12]]), replyCounts: new Map([["hn:101", 3]]), labelFor: (id) => ({ hn: "Hacker News" })[id] || id, ...extra });
+const model = T.collectionTagModel(tagDoc, inputs());
+test("it says the page is in the Collection", model.title === "In your Collection");
+test("its dates are when it was collected, first viewed and last viewed", model.dates === "Saved Oct 2 · first viewed Oct 4 · last viewed 2 days ago", model.dates);
+test("its changes are counted since the last view", model.changes === "Since you were here: 14 new comments · 1 new discussion", model.changes);
+test("with nothing new it says so", T.collectionTagModel(tagDoc, inputs({ newComments: 0, newDiscussions: 0 })).changes === "Nothing new since you were here");
+test("on a first view it claims no changes", T.collectionTagModel(tagDoc, inputs({ previousView: 0 })).changes === null && !/last viewed/.test(T.collectionTagModel(tagDoc, inputs({ previousView: 0 })).dates));
+test("an unknown first view is left out rather than guessed", T.collectionTagModel(tagDoc, inputs({ firstViewedAt: 0 })).dates === "Saved Oct 2 · last viewed 2 days ago", T.collectionTagModel(tagDoc, inputs({ firstViewedAt: 0 })).dates);
+test("the legacy Unwatch flag does not affect the Collection tag", JSON.stringify(T.collectionTagModel({ ...tagDoc, collected: { ...tagDoc.collected, unwatched: true } }, inputs())) === JSON.stringify(model));
+const yours = model.yours;
+test("a favorited discussion lists its new comments", yours[0]?.kind === "discussion" && yours[0].label === "Hacker News discussion" && yours[0].detail === "12 new comments", JSON.stringify(yours[0]));
+test("a kept comment lists its new replies, its author, and a short excerpt", yours[1]?.kind === "quote" && yours[1].key === "hn:101" && yours[1].by === "bob" && yours[1].detail === "3 new replies" && yours[1].text.length <= 121 && yours[1].text.endsWith("…"), JSON.stringify(yours[1]));
+test("each note lists its date, newest first", yours[2]?.kind === "note" && yours[2].text === "Second note" && yours[2].detail === "Oct 6" && yours[3]?.text === "First note", JSON.stringify(yours.slice(2)));
+test("a kept comment with no new replies carries no count", T.collectionTagModel(tagDoc, inputs({ replyCounts: new Map() })).yours[1].detail === "");
+const earlier = T.collectionTagModel(tagDoc, inputs({ firstViewedAt: NOW, previousView: NOW - 23 * DAY })).dates;
+test("an earlier visit moves first viewed back to it, so first is never after last", earlier === `Saved Oct 2 · first viewed ${T.collectionDate(NOW - 23 * DAY, NOW)} · last viewed 23 days ago`, earlier);
+const tagRows = new DOMParser().parseFromString([
+	T.collectionTagItemHTML({ kind: "discussion", key: "hn:1", label: "HN discussion", detail: "" }),
+	T.collectionTagItemHTML({ kind: "quote", key: "hn:2", text: "a quote", by: "x", detail: "" }),
+	T.collectionTagItemHTML({ kind: "note", key: "n1", text: "a note", detail: "" }),
+].join(""), "text/html");
+const tagLabels = [...tagRows.querySelectorAll(".collection-tag-kind")].map((el) => el.textContent);
+test("a saved discussion and a saved comment both read Saved; a note reads Note", JSON.stringify(tagLabels) === JSON.stringify(["Saved", "Saved", "Note"]), JSON.stringify(tagLabels));
+const pageFave = { ...tagDoc, discussions: [{ key: "example.com/a", url: "https://example.com/a", source: "", title: "Page A", addedAt: Date.UTC(2026, 9, 4, 12) }] };
+test("a favorite of the page itself reads This page, with no count", (() => { const item = T.collectionTagModel(pageFave, inputs()).yours[0]; return item.kind === "discussion" && item.label === "This page" && item.detail === ""; })(), JSON.stringify(T.collectionTagModel(pageFave, inputs()).yours[0]));
+const mergedPages = { ...tagDoc, discussions: [pageFave.discussions[0], { ...pageFave.discussions[0], key: "www.example.com/a", url: "https://www.example.com/a" }, ...tagDoc.discussions] };
+const mergedLabels = T.collectionTagModel(mergedPages, inputs()).yours.filter((item) => item.kind === "discussion").map((item) => item.label);
+test("two saves of the page itself, from folders that merged, are one This page row", JSON.stringify(mergedLabels) === JSON.stringify(["This page", "Hacker News discussion"]), JSON.stringify(mergedLabels));
+const manyNotes = { ...tagDoc, notes: Array.from({ length: 8 }, (_, i) => ({ id: "n" + i, text: "Note " + i, created: (NOW - i * DAY) / 1000 })) };
+test("past five notes the rest are counted, not listed", (() => { const items = T.collectionTagModel(manyNotes, inputs()).yours.filter((item) => item.kind === "note" || item.kind === "more"); return items.length === 6 && items[5].kind === "more" && items[5].label === "and 3 more notes"; })());
+
+// ---- the tag, over the real stylesheet ----
+const tagCalls = { menus: [], focus: [] };
+const D = new Function("tagCalls", `${extractRegions(source)}
+	const openCardMenu = (button, doc, options) => { tagCalls.menus.push({ key: doc.key, inTag: Boolean(options?.inTag) }); };
+	const applyCommentFocus = (key) => { tagCalls.focus.push(key); };
+	${fn("collectionTagElement")}
+	return { collectionTagElement };`)(tagCalls);
+const host = document.createElement("div");
+host.style.width = "420px";
+document.body.appendChild(host);
+const root = host.attachShadow({ mode: "open" });
+root.innerHTML = `<style>${css}</style><style>#panel { position:static; width:420px; }</style><div id="panel"><div class="sidebar-body"></div></div>`;
+const tag = D.collectionTagElement(model, tagDoc);
+root.querySelector(".sidebar-body").appendChild(tag);
+test("the tag is one section headed In your Collection", tag.matches("section.collection-tag") && tag.querySelector(".collection-tag-title")?.textContent === "In your Collection" && tag.getAttribute("aria-label") === "In your Collection");
+test("it shows its dates and its changes", tag.querySelector(".collection-tag-dates")?.textContent === model.dates && tag.querySelector(".collection-tag-changes")?.textContent === model.changes);
+test("it lists what is yours, one line each", tag.querySelectorAll(".collection-tag-yours > li").length === 4, String(tag.querySelectorAll(".collection-tag-yours > li").length));
+test("each row's label sits level with the first line of what it labels", (() => { const row = tag.querySelector('.collection-tag-item[data-kind="quote"]'); const kind = row?.querySelector(".collection-tag-kind").getBoundingClientRect(); const jump = row?.querySelector(".collection-tag-jump").getBoundingClientRect(); return Boolean(kind && jump) && jump.height > 20 && Math.abs(kind.top - jump.top) <= 3; })(), (() => { const row = tag.querySelector('.collection-tag-item[data-kind="quote"]'); return `label top ${row?.querySelector(".collection-tag-kind").getBoundingClientRect().top} quote top ${row?.querySelector(".collection-tag-jump").getBoundingClientRect().top} quote height ${row?.querySelector(".collection-tag-jump").getBoundingClientRect().height}`; })());
+test("a kept comment is a button that jumps to it", (() => { const jump = tag.querySelector('.collection-tag-jump[data-comment-key="hn:101"]'); jump?.click(); return Boolean(jump) && tagCalls.focus.join() === "hn:101"; })());
+test("its menu is the card's menu without Open", (() => { tag.querySelector(".collection-tag-more")?.click(); return tagCalls.menus.length === 1 && tagCalls.menus[0].inTag && tagCalls.menus[0].key === "example.com/a"; })());
+test("the tag is set on the panel's surface with a rounded edge", (() => { const style = getComputedStyle(tag); return style.backgroundColor !== "rgba(0, 0, 0, 0)" && parseFloat(style.borderTopLeftRadius) >= 6; })());
+const quiet = D.collectionTagElement(T.collectionTagModel({ ...tagDoc, quotes: [], notes: [], discussions: [], collected: { ...tagDoc.collected, unwatched: true } }, inputs({ previousView: 0 })), tagDoc);
+test("a page with nothing kept shows no chip, saved items, or change count", quiet.querySelector(".collection-tag-chip") === null && quiet.querySelector(".collection-tag-yours") === null && quiet.querySelector(".collection-tag-changes") === null);
+test("the text is escaped, never markup", (() => { const hostile = D.collectionTagElement(T.collectionTagModel({ ...tagDoc, quotes: [{ ...tagDoc.quotes[0], text: "<img src=x onerror=alert(1)>", by: "<b>x</b>" }] }, inputs()), tagDoc); return hostile.querySelector("img") === null && hostile.querySelector(".collection-tag-yours b") === null; })());
+
+// ---- painting: what counts as new since the last view ----
+const P = new Function(`${extractRegions(source)}
+	appState = { view: "all" };
+	let openCollectedDocument = null;
+	let collectionTagContext = null;
+	let collectedArrival = { key: "", at: 0, before: Promise.resolve(null) };
+	const openCardMenu = () => {};
+	const applyCommentFocus = () => {};
+	${fn("collectionTagElement")}
+	${fn("paintCollectionTag")}
+	return { paintCollectionTag, set: (doc, arrival) => { openCollectedDocument = doc; collectedArrival = arrival; } };`)();
+const ago = (minutes) => Math.floor((Date.now() - minutes * 60000) / 1000);
+const paintHost = document.createElement("div");
+document.body.appendChild(paintHost);
+const paintBody = document.createElement("div");
+paintHost.appendChild(paintBody);
+paintBody.innerHTML = `<div class="submission-details"></div><div class="top-level-comments">
+	<div class="comment" data-story-id="1" data-comment-id="hn:11" data-created-at="${ago(5)}"><div class="children"><div class="comment" data-story-id="1" data-comment-id="hn:12" data-created-at="${ago(3)}"></div></div></div>
+	<div class="comment" data-story-id="1" data-comment-id="hn:13" data-created-at="${ago(60 * 24 * 5)}"></div>
+	<div class="comment new-comment" data-story-id="2" data-comment-id="lo:21" data-created-at="${ago(10)}"></div>
+	<div class="comment" data-story-id="2" data-comment-id="lo:22" data-created-at="${ago(9)}"></div>
+</div>`;
+const dayMs = 86400000;
+const paintDoc = { key: "example.com/p", url: "https://example.com/p", title: "P", site: "example.com", discussions: [{ key: "hn:1", source: "hn", id: "1", addedAt: Date.now() - 9 * dayMs }], quotes: [{ key: "hn:11", focus: "hn:11", by: "bob", text: "kept", addedAt: Date.now() - 9 * dayMs }], notes: [], collected: { key: "example.com/p", addedAt: Date.now() - 9 * dayMs, viewedAt: Date.now() - 9 * dayMs, lastViewedAt: Date.now() - 2 * dayMs } };
+P.set(paintDoc, { key: "example.com/p", keys: new Set(["example.com/p"]), at: Date.now(), before: Promise.resolve({ viewedAt: Date.now() - 9 * dayMs, lastViewedAt: Date.now() - 2 * dayMs }) });
+await P.paintCollectionTag({ body: paintBody }, [{ key: "hn:1", id: "1", createdAt: ago(60 * 24 * 9) }, { key: "lo:2", id: "2", createdAt: ago(60 * 24 * 9) }], new Map([["hn:1", 0], ["lo:2", ago(30)]]));
+const painted = paintBody.querySelector(".collection-tag");
+test("a discussion you never opened counts the comments posted since your last view of the page", /Since you were here: 3 new comments/.test(painted?.textContent || ""), (painted?.textContent || "no tag").replace(/\s+/g, " "));
+test("a kept comment there counts its replies since then", /1 new reply/.test(painted?.textContent || ""), (painted?.textContent || "").replace(/\s+/g, " "));
+test("the tag lands after the story block, above the comments", painted?.previousElementSibling?.classList.contains("submission-details") === true);
+const aliasDoc = { ...paintDoc, collected: { ...paintDoc.collected, addresses: ["example.com/p", "www.example.com/p"] } };
+const paintStories = [{ key: "hn:1", id: "1", createdAt: ago(60 * 24 * 9) }, { key: "lo:2", id: "2", createdAt: ago(60 * 24 * 9) }];
+const paintSeen = new Map([["hn:1", 0], ["lo:2", ago(30)]]);
+const lastVisit = Promise.resolve({ viewedAt: Date.now() - 9 * dayMs, lastViewedAt: Date.now() - 60000 });
+P.set(aliasDoc, { key: "www.example.com/p", keys: new Set(["www.example.com/p"]), at: Date.now(), before: lastVisit });
+await P.paintCollectionTag({ body: paintBody }, paintStories, paintSeen);
+const viaAlias = (paintBody.querySelector(".collection-tag")?.textContent || "").replace(/\s+/g, " ");
+test("arriving by an address its folder goes by counts from that visit", /Since you were here: 1 new comment\b/.test(viaAlias), viaAlias || "no tag");
+P.set(aliasDoc, { key: "other.test/x", keys: new Set(["other.test/x"]), at: Date.now(), before: lastVisit });
+await P.paintCollectionTag({ body: paintBody }, paintStories, paintSeen);
+const viaOther = (paintBody.querySelector(".collection-tag")?.textContent || "").replace(/\s+/g, " ");
+test("an arrival at some other page is not this page's", /Since you were here: 3 new comments/.test(viaOther), viaOther || "no tag");
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

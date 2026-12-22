@@ -1608,14 +1608,12 @@ test("right-clicking a topic row opens its menu and can select its links", async
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		await group.waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
-		await list.evaluate((body) => {
-			body.addEventListener("contextmenu", (event) => {
-				body.dataset.contextMenuHandled = String(event.defaultPrevented);
-			}, { once: true });
+		await list.evaluate(body => {
+			body.addEventListener("contextmenu", event => { body.contextMenuEvent = event; }, {capture:true, once:true});
 		});
 		await group.locator(".app-topic-media").click({ button: "right" });
 		await menu.waitFor();
-		assert.equal(await list.getAttribute("data-context-menu-handled"), "true");
+		assert.equal(await list.evaluate(body => body.contextMenuEvent.defaultPrevented), true);
 		assert.equal(await menu.getAttribute("aria-label"), "This topic");
 		assert.equal(await guideLink.count(), 0);
 		await page.keyboard.press("Escape");
@@ -1971,7 +1969,7 @@ test("an unread topic can reveal its read links without asking for public covera
 		await earlierLink.waitFor();
 		await expectSourceTitles(page, [guide.title, report.title, earlier.title]);
 		assert.equal(app.requests.filter(({ url }) => url.startsWith(coverageURL)).length, 0);
-		assert(await waitFor(async () => await rail(page, "all").locator(".rail-badge").textContent() === ""));
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -3789,7 +3787,7 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 		await group.press("Enter");
 		await expectSourceTitles(page, [guide.title, report.title]);
 		assert.equal(await group.getAttribute("aria-current"), "true");
-		assert(await waitFor(async () => await rail(page, "all").locator(".rail-badge").textContent() === ""));
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		await page.keyboard.press("Escape");
 		await expectTopicStatus(group, "Read");
 		const checkView = async (view, heading) => {
@@ -3810,7 +3808,7 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 		await list.getByText("All caught up.", { exact: true }).waitFor();
 		await showAllFrontPages(page);
 		await expectTopicStatus(group, "Read");
-		assert(await waitFor(async () => await rail(page, "all").locator(".rail-badge").textContent() === ""));
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		await page.evaluate(() => {
 			const today = Date.now;
 			Date.now = () => today() + 120 * 86_400_000;

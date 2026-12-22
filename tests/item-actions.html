@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere favorite/flag anchor tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"HN_ORIGIN",
+	"itemActionLinksHTML",
+	"saveButtonHTML",
+	"savedKeyFor",
+	"textExcerpt",
+	"unescapeHTML",
+	"normalizeURL",
+	"savedCovers",
+	"paintSaveControls",
+	"addToSaved",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const doc = (html) => new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+// --- the buttons the sidebar renders ---
+
+const links = (...args) => H.itemActionLinksHTML(...args);
+const buttons = (html) =>
+	[...doc(html).querySelectorAll("[data-item-action]")]
+		.map((button) => button.dataset.itemAction)
+		.join(",");
+
+test("favorite is offered on Hacker News", () => {
+	assertEqual(buttons(links("123", "hn")), "save");
+});
+
+// Favouriting writes a local list, so it is offered wherever there is an item
+// to name -- not only where an account can be written to.
+test("favorite is offered on every other source", () => {
+	assertEqual(buttons(links("3lc7", "bluesky")), "save");
+	assertEqual(buttons(links("abc", "lobsters")), "save");
+	assertEqual(buttons(links("t3_x", "reddit")), "save");
+});
+
+test("no source offers flag", () => {
+	assertEqual(/flag/.test(links("123", "hn")), false);
+	assertEqual(/flag/.test(links("3lc7", "bluesky")), false);
+});
+
+// Rows standing in for something that is not a discussion pass no id at all.
+test("a row with no item of its own gets no favorite button", () => {
+	assertEqual(buttons(links("", "")), "");
+	assertEqual(links("", ""), "");
+});
+
+test("the favorite key defaults to source:id and carries what the collection shows", () => {
+	const button = doc(
+		links("123", "hn", {
+			url: "https://example.com/a",
+			title: "A story",
+			site: "example.com",
+		}),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveKey, "hn:123");
+	assertEqual(button.dataset.saveUrl, "https://example.com/a");
+	assertEqual(button.dataset.saveTitle, "A story");
+	assertEqual(button.dataset.saveSite, "example.com");
+	assertEqual(button.dataset.saveKind, "discussion");
+});
+
+// Without kind the entry defaults to discussion and lands under the wrong
+// subhead in the collection.
+test("a comment carries its kind and its parent", () => {
+	const button = doc(
+		links("9", "bluesky", { kind: "comment", parent: "42" }),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveKind, "comment");
+	assertEqual(button.dataset.saveParent, "42");
+});
+
+test("a title with markup in it is escaped, not rendered", () => {
+	const button = doc(
+		links("1", "hn", { title: `<img src=x onerror=alert(1)>` }),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveTitle, `<img src=x onerror=alert(1)>`);
+	assertEqual(doc(links("1", "hn", { title: `<img src=x>` })).querySelector("img"), null);
+});
+
+// --- the line a comment or a note is shown as ---
+
+// A comment and a note are both a piece of writing rather than a headline, so
+// the row shows the writing itself, cut to a line.
+
+test("short text is left alone", () => {
+	assertEqual(H.textExcerpt("A short remark.", 80), "A short remark.");
+});
+
+test("markup is read as the text it renders, not as tags", () => {
+	assertEqual(H.textExcerpt("<p>Hello <em>there</em></p>", 80), "Hello there");
+	assertEqual(H.textExcerpt("<p>One</p><p>Two</p>", 80), "One Two");
+	assertEqual(H.textExcerpt("a<br>b", 80), "a b");
+});
+
+test("entities decode the way the page showed them", () => {
+	assertEqual(
+		H.textExcerpt("doesn&#x27;t work &#8212; ever", 80),
+		"doesn't work — ever",
+	);
+	assertEqual(H.textExcerpt("A &quot;quote&quot; &amp; more", 80), 'A "quote" & more');
+});
+
+test("a script tag is text, never something that runs", () => {
+	// Split so this file's own parser does not see a closing script tag.
+	const evil = "<scr" + "ipt>alert(1)</scr" + "ipt>hi";
+
+	assertEqual(/</.test(H.textExcerpt(evil, 80)), false);
+});
+
+test("unescaping is done on the string: no element is made for it", () => {
+	const made = [];
+	const real = document.createElement;
+
+	document.createElement = function (...args) {
+		made.push(String(args[0]));
+		return real.apply(document, args);
+	};
+
+	try {
+		assertEqual(
+			H.unescapeHTML("&lt;div class=&quot;md&quot;&gt;&lt;p&gt;a &amp;amp; b&lt;/p&gt;&lt;/div&gt;"),
+			'<div class="md"><p>a &amp; b</p></div>',
+		);
+	} finally {
+		document.createElement = real;
+	}
+
+	assertEqual(made.join(","), "");
+});
+
+test("unescaping decodes once: numbers, and the names sources send", () => {
+	assertEqual(H.unescapeHTML("&#39; &#x27; &#X2F; &#8217; &apos; &quot; a&nbsp;b"), "' ' / \u2019 ' \" a\u00a0b");
+	assertEqual(H.unescapeHTML("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+	assertEqual(H.unescapeHTML("a &lt; b &gt; c"), "a < b > c");
+});
+
+test("unescaping leaves what it does not know as it is", () => {
+	assertEqual(H.unescapeHTML("&bogus; &amp &#0; &#xD800; &#x110000; & ;"), "&bogus; &amp &#0; &#xD800; &#x110000; & ;");
+	assertEqual(H.unescapeHTML(null), "");
+	assertEqual(H.unescapeHTML(undefined), "");
+	assertEqual(H.unescapeHTML(""), "");
+});
+
+test("unescaping hostile text gives the text back and nothing else", () => {
+	const evil = "</textarea><img src=x onerror=\"window.__unescaped = 1\">&lt;b&gt;";
+
+	assertEqual(H.unescapeHTML(evil), "</textarea><img src=x onerror=\"window.__unescaped = 1\"><b>");
+	assertEqual(window.__unescaped, undefined);
+});
+
+test("whitespace collapses to single spaces", () => {
+	assertEqual(H.textExcerpt("  a\n\n   b  \t c ", 80), "a b c");
+});
+
+test("long text is cut and marked as cut", () => {
+	const cut = H.textExcerpt("word ".repeat(40), 40);
+
+	assertEqual(cut.length <= 41, true, cut.length + " chars");
+	assertEqual(cut.endsWith("…"), true, cut);
+});
+
+// Cutting mid-word reads as a typo rather than as a truncation.
+test("the cut lands on a word boundary", () => {
+	assertEqual(H.textExcerpt("alpha bravo charlie delta", 14), "alpha bravo…");
+});
+
+// A single word longer than the limit has no boundary to fall back to.
+test("one long word is cut where it must be", () => {
+	const cut = H.textExcerpt("a".repeat(60), 20);
+
+	assertEqual(cut.endsWith("…"), true);
+	assertEqual(cut.length <= 21, true, cut.length + " chars");
+});
+
+test("nothing in, nothing out", () => {
+	assertEqual(H.textExcerpt("", 80), "");
+	assertEqual(H.textExcerpt(null, 80), "");
+	assertEqual(H.textExcerpt(undefined, 80), "");
+	assertEqual(H.textExcerpt("   ", 80), "");
+});
+
+// --- what a row is keyed under ---
+
+// A row carrying a source is a discussion on that source. A row without one is
+// a page: a collected page waiting for a discussion, or a page you noted. Those
+// are keyed on the page, which is what the header keys a blended page on, so
+// favoriting the same page from either place is one entry rather than two.
+
+test("a discussion is keyed source:id", () => {
+	assertEqual(H.savedKeyFor({ source: "bsky", id: "3lc7", url: "https://bsky.app/x" }), "bsky:3lc7");
+	assertEqual(H.savedKeyFor({ source: "hn", id: "123", url: "https://news.ycombinator.com/item?id=123" }), "hn:123");
+});
+
+// normalizeURL is what the Collection keys on: host and path, no scheme, with
+// tracking parameters dropped. The favorite key has to be the same string.
+test("a page is keyed on its address", () => {
+	assertEqual(
+		H.savedKeyFor({ source: "", id: "anything", url: "https://example.com/a" }),
+		"example.com/a",
+	);
+	assertEqual(
+		H.savedKeyFor({ source: "", id: "x", url: "https://example.com/a?utm_source=n" }),
+		"example.com/a",
+	);
+});
+
+// The bug. A noted row's id is its notes storage key, and calling it Hacker
+// News's made "hn:HNewhere:notes:url:https://example.com/a" -- neither a
+// Hacker News item nor the key the header stored the same page under.
+test("a noted row is keyed on the page, not on its notes storage key", () => {
+	const key = H.savedKeyFor({
+		source: "",
+		id: "HNewhere:notes:url:https://example.com/a",
+		url: "https://example.com/a",
+	});
+
+	assertEqual(key, "example.com/a");
+	assertEqual(key.startsWith("hn:"), false);
+	assertEqual(key.includes("HNewhere:notes:"), false);
+});
+
+// A row for a page with no discussion carries no source either.
+test("a page row whose id is its address is keyed on the page", () => {
+	assertEqual(
+		H.savedKeyFor({ source: "", id: "example.com/a", url: "https://example.com/a" }),
+		"example.com/a",
+	);
+});
+
+// The seam this exists to close.
+test("a noted row and its page header agree on the key", () => {
+	const fromHeader = H.normalizeURL("https://example.com/a?utm_source=x");
+	const fromNotedRow = H.savedKeyFor({
+		source: "",
+		id: "HNewhere:notes:url:https://example.com/a",
+		url: "https://example.com/a?utm_source=x",
+	});
+
+	assertEqual(fromNotedRow, fromHeader);
+});
+
+test("a page with no address falls back to its id, never to a bare prefix", () => {
+	assertEqual(H.savedKeyFor({ source: "", id: "abc", url: "" }), "abc");
+	assertEqual(H.savedKeyFor({ source: "", id: "abc" }), "abc");
+	assertEqual(H.savedKeyFor({ source: "", id: "", url: "" }), "");
+});
+
+test("a source is never invented for a row that has none", () => {
+	for (const story of [
+		{ source: "", id: "x", url: "https://example.com/a" },
+		{ id: "x", url: "https://example.com/a" },
+		{ source: null, id: "x", url: "https://example.com/a" },
+	]) {
+		assertEqual(H.savedKeyFor(story).startsWith("hn:"), false, JSON.stringify(story));
+	}
+});
+
+// --- a page, which has no item of its own ---
+
+// A blended discussion is several sources at once, so there is no single item
+// to name. It is keyed on the page, the way the Collection is.
+test("a page is favorited under its own key", () => {
+	const button = doc(
+		H.saveButtonHTML({
+			key: "https://example.com/a",
+			url: "https://example.com/a",
+			title: "A page",
+			site: "example.com",
+		}),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.itemAction, "save");
+	assertEqual(button.dataset.saveKey, "https://example.com/a");
+	assertEqual(button.dataset.itemActionId, "https://example.com/a");
+	assertEqual(button.textContent, "save");
+});
+
+test("a page reads its label back off the same list", () => {
+	const root = doc(H.saveButtonHTML({ key: "https://example.com/a" }));
+
+	H.paintSaveControls(root, [{ key: "https://example.com/a" }]);
+	assertEqual(root.querySelector("[data-item-action]").textContent, "unsave");
+});
+
+// The click handler finds buttons by data-item-action-id, so a page button with
+// no id would render and never respond.
+test("every favorite button carries the id the click handler looks for", () => {
+	for (const html of [
+		links("123", "hn"),
+		H.saveButtonHTML({ key: "https://example.com/a" }),
+	]) {
+		assertEqual(Boolean(doc(html).querySelector("[data-item-action-id]")), true);
+	}
+});
+
+test("a page with no key gets no button", () => {
+	assertEqual(H.saveButtonHTML({ key: "" }), "");
+	assertEqual(H.saveButtonHTML({}), "");
+});
+
+// --- the label, read off the local list ---
+
+const painted = (html, entries) => {
+	const root = doc(html);
+	H.paintSaveControls(root, entries);
+	return root.querySelector("[data-item-action]");
+};
+
+test("an item on the list says unfavorite", () => {
+	const button = painted(links("123", "hn"), [{ key: "hn:123" }]);
+	assertEqual(button.textContent, "unsave");
+	assertEqual(button.classList.contains("item-action-on"), true);
+});
+
+// The same post can be keyed by its source on one surface and by its page on
+// another -- a favorite made on either must light both.
+test("a favorite covers the same page under another key", () => {
+	const fav = { key: "hn:123", url: "https://example.com/a", kind: "discussion" };
+	assertEqual(H.savedCovers(fav, { key: "hn:123" }), true);
+	assertEqual(
+		H.savedCovers(fav, { key: "example.com/a", url: "http://example.com/a/", kind: "discussion" }),
+		true,
+	);
+	assertEqual(
+		H.savedCovers(fav, { key: "hn:999", url: "https://example.com/b", kind: "discussion" }),
+		false,
+	);
+});
+
+test("a comment favorite never covers by page", () => {
+	const fav = { key: "hn:5", url: "https://example.com/a", kind: "comment" };
+	assertEqual(
+		H.savedCovers(fav, { key: "example.com/a", url: "https://example.com/a", kind: "discussion" }),
+		false,
+	);
+});
+
+test("a source-keyed favorite lights the page-keyed button for its page", () => {
+	const button = painted(
+		links("example.com/a", "", { key: "example.com/a", url: "https://example.com/a" }),
+		[{ key: "hn:123", url: "https://example.com/a", kind: "discussion" }],
+	);
+	assertEqual(button.textContent, "unsave");
+});
+
+test("an item not on the list says favorite", () => {
+	const button = painted(links("123", "hn"), [{ key: "hn:999" }]);
+	assertEqual(button.textContent, "save");
+	assertEqual(button.classList.contains("item-action-on"), false);
+});
+
+// The bug this exists for. The list is keyed source:id; the bare item id is a
+// different key belonging to a different store, and reading that one leaves
+// every saved item still saying "save".
+test("the bare item id is not the key", () => {
+	assertEqual(painted(links("123", "hn"), [{ key: "123" }]).textContent, "save");
+});
+
+test("the same id on two sources is two items", () => {
+	assertEqual(painted(links("42", "bsky"), [{ key: "hn:42" }]).textContent, "save");
+	assertEqual(painted(links("42", "bsky"), [{ key: "bsky:42" }]).textContent, "unsave");
+});
+
+test("an empty list leaves every button saying favorite", () => {
+	assertEqual(painted(links("123", "hn"), []).textContent, "save");
+});
+
+test("painting is idempotent and reversible", () => {
+	const root = doc(links("123", "hn"));
+	const button = root.querySelector("[data-item-action]");
+
+	H.paintSaveControls(root, [{ key: "hn:123" }]);
+	H.paintSaveControls(root, [{ key: "hn:123" }]);
+	assertEqual(button.textContent, "unsave");
+
+	H.paintSaveControls(root, []);
+	assertEqual(button.textContent, "save");
+	assertEqual(button.classList.contains("item-action-on"), false);
+});
+
+test("a root with nothing to paint does not throw", () => {
+	H.paintSaveControls(doc(`<span>no buttons here</span>`), new Set());
+});
+
+// The seam. Each half passes alone; what matters is that the key the button
+// carries is the key the list is written and read under.
+test("what favoriting stores is what the label reads back", () => {
+	const root = doc(
+		links("3lc7", "bsky", {
+			url: "https://bsky.app/profile/a/post/3lc7",
+			title: "A post",
+			site: "bsky.app",
+		}),
+	);
+	const button = root.querySelector("[data-item-action]");
+
+	const stored = H.addToSaved(
+		[],
+		{
+			key: button.dataset.saveKey,
+			url: button.dataset.saveUrl,
+			title: button.dataset.saveTitle,
+			site: button.dataset.saveSite,
+			kind: button.dataset.saveKind,
+			parent: button.dataset.saveParent,
+		},
+		1,
+	);
+
+	assertEqual(stored.length, 1);
+	assertEqual(stored[0].url, "https://bsky.app/profile/a/post/3lc7");
+	assertEqual(stored[0].kind, "discussion");
+
+	H.paintSaveControls(root, stored);
+	assertEqual(button.textContent, "unsave");
+
+	const item = {
+		key: button.dataset.saveKey,
+		url: button.dataset.saveUrl,
+		kind: button.dataset.saveKind,
+	};
+
+	H.paintSaveControls(
+		root,
+		stored.filter((entry) => !H.savedCovers(entry, item)),
+	);
+	assertEqual(button.textContent, "save");
+});
+
+// A comment row shows the comment, the discussion under it and who wrote it,
+// so all three have to survive button -> stored entry -> row.
+// Opening a favorited comment means loading the page its discussion is about
+// and focusing the comment once that page's comments have rendered. The graph
+// applyCommentFocus looks in is keyed by comment.key, not comment.id, so that
+// is the identifier the entry has to carry.
+test("a comment carries the key its discussion's comment graph is indexed by", () => {
+	const button = doc(
+		links("c9", "bsky", { kind: "comment", focus: "bsky:3lc7:c9" }),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveFocus, "bsky:3lc7:c9");
+	assertEqual(
+		H.addToSaved([], { key: "bsky:c9", focus: button.dataset.saveFocus }, 1)[0].focus,
+		"bsky:3lc7:c9",
+	);
+});
+
+test("a discussion carries no focus key, having no comment to focus", () => {
+	const button = doc(links("123", "hn")).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveFocus, "");
+	assertEqual(H.addToSaved([], { key: "hn:123" }, 1)[0].focus, "");
+});
+
+test("a comment carries what its row has to show", () => {
+	const button = doc(
+		links("c9", "bsky", {
+			kind: "comment",
+			parent: "42",
+			title: "The interesting thing is that nobody measured it.",
+			context: "A story about measuring things",
+			by: "someone",
+			site: "Bluesky",
+		}),
+	).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveTitle, "The interesting thing is that nobody measured it.");
+	assertEqual(button.dataset.saveContext, "A story about measuring things");
+	assertEqual(button.dataset.saveBy, "someone");
+
+	const stored = H.addToSaved([], {
+		key: button.dataset.saveKey,
+		title: button.dataset.saveTitle,
+		context: button.dataset.saveContext,
+		by: button.dataset.saveBy,
+		site: button.dataset.saveSite,
+		kind: button.dataset.saveKind,
+		parent: button.dataset.saveParent,
+	}, 1);
+
+	assertEqual(stored[0].context, "A story about measuring things");
+	assertEqual(stored[0].by, "someone");
+	assertEqual(stored[0].title, "The interesting thing is that nobody measured it.");
+});
+
+test("a discussion needs neither, and does not invent them", () => {
+	const button = doc(links("123", "hn", { title: "A story" })).querySelector("[data-item-action]");
+
+	assertEqual(button.dataset.saveContext, "");
+	assertEqual(button.dataset.saveBy, "");
+	assertEqual(H.addToSaved([], { key: "hn:123", title: "A story" }, 1)[0].context, "");
+});
+
+test("a favorited comment reads back too, and keeps its kind", () => {
+	const root = doc(links("9", "bsky", { kind: "comment", parent: "42" }));
+	const button = root.querySelector("[data-item-action]");
+
+	const stored = H.addToSaved(
+		[],
+		{ key: button.dataset.saveKey, kind: button.dataset.saveKind, parent: button.dataset.saveParent },
+		1,
+	);
+
+	assertEqual(stored[0].kind, "comment");
+	assertEqual(stored[0].parent, "42");
+
+	H.paintSaveControls(root, stored);
+	assertEqual(button.textContent, "unsave");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

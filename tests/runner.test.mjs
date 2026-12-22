@@ -15,6 +15,7 @@ async function isolatedRunner(run, html = '<!doctype html><script>throw new Erro
     await mkdir(tests);
     await copyFile(join(here, 'run.mjs'), join(tests, 'run.mjs'));
     await symlink(join(here, 'node_modules'), join(tests, 'node_modules'), 'dir');
+    await writeFile(join(tests, 'suites.json'), JSON.stringify(['thread-cache.html']));
     await writeFile(join(tests, 'thread-cache.html'), html);
     return await run(tests);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -66,4 +67,14 @@ test('an empty browser selection fails instead of running no tests', { timeout: 
   const result = spawnSync(process.execPath, [join(here, 'comment-capture', 'run.mjs')], { cwd: here, encoding: 'utf8', timeout: 5000, env: { ...process.env, CAPTURE_ENGINES: '' } });
   assert.ifError(result.error);
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
+});
+
+test('a missing manifest suite fails even if other local pages pass', async () => {
+  await isolatedRunner(async tests => {
+    await writeFile(join(tests, 'suites.json'), JSON.stringify(['thread-cache.html','missing.html']));
+    const result = spawnSync(process.execPath, ['run.mjs'], {cwd:tests, encoding:'utf8', timeout:10000});
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /missing.html.*HTTP 404/);
+  }, '<!doctype html><div id="summary">all 1 passed</div>');
 });

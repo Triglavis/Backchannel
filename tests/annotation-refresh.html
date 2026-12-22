@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel annotation refresh tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+// refreshLocalAnnotations over stubs: the shipped function, sliced out of the
+// script, with everything it calls replaced by a recorder. What it pins is the
+// order: the old overlay stays up while the settings are read, is cleared right
+// before the new one is created, hands over what was lit, and two refreshes
+// started in one task leave one overlay. Real layout and the real overlay are
+// in annotation-layout.html and check-annotation-hover.mjs.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+function fn(name) {
+	let start = source.indexOf(`\n\tfunction ${name}(`);
+	if (start < 0) start = source.indexOf(`\n\tasync function ${name}(`);
+	if (start < 0) throw new Error(`no ${name}`);
+	let depth = 0, j = source.indexOf("(", start);
+	for (; j < source.length; j++) {
+		if (source[j] === "(") depth++;
+		else if (source[j] === ")" && --depth === 0) break;
+	}
+	depth = 0;
+	for (j = source.indexOf("{", j); j < source.length; j++) {
+		if (source[j] === "{") depth++;
+		else if (source[j] === "}" && --depth === 0) return source.slice(start, j + 1);
+	}
+	throw new Error(`unterminated ${name}`);
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+async function test(name, run) {
+	try {
+		await run();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${String(error.message).replace(/&/g, "&amp;").replace(/</g, "&lt;")}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) {
+		throw new Error(message);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const NONE = { key: null, litByHover: false, leaving: false };
+
+const scene = new Function("options", `
+	const log = [];
+	const live = new Set();
+	const created = [];
+	const idle = [];
+	const reindex = [];
+	let sidebar = options.sidebar === undefined ? {} : options.sidebar;
+	let renderedComments = options.comments || [{ id: "c1" }];
+	let groupsNow = options.groups || [{ key: "g1" }, { key: "g2" }];
+	let settingsNow = options.settings || { annotations: true };
+	let showNow = options.show !== false;
+	let storeDelay = options.storeDelay ?? 25;
+	let annotationController = null;
+	let stopDocumentReindex = null;
+	let activeCommentFilter = null;
+	let activeDocumentSource = null;
+	let made = 0;
+
+	const controllerFor = (id, state, heat) => {
+		let held = heat;
+
+		live.add(id);
+
+		return {
+			id,
+			groups: [],
+			groupsByKey: new Map(),
+			activeState() {
+				log.push("activeState:" + id);
+				return { ...state };
+			},
+			heatRegions() {
+				log.push("heatRegions:" + id);
+				return held;
+			},
+			setHeatRegions() {
+				log.push("heat:" + id);
+			},
+			cleanup() {
+				log.push("cleanup:" + id);
+				live.delete(id);
+				state = { key: null, litByHover: false, leaving: false };
+				held = [];
+			},
+		};
+	};
+	const loadSettings = async () => {
+		log.push("settings:asked");
+		await new Promise((resolve) => setTimeout(resolve, storeDelay));
+		log.push("settings:answered");
+		return settingsNow;
+	};
+	const shouldShowArticleAnnotations = () => showNow;
+	const detectDocumentSource = () => ({
+		onReindex(callback) {
+			const id = reindex.push(callback);
+			log.push("reindex:armed:" + id);
+			return () => log.push("reindex:stopped:" + id);
+		},
+	});
+	const documentSource = () => activeDocumentSource;
+	const buildArticleTextIndex = () => {
+		log.push("index");
+		return {};
+	};
+	const buildAnnotationGroups = () => {
+		log.push("groups");
+		return groupsNow;
+	};
+	const clearCommentFilter = () => log.push("filter:cleared");
+	const clearArticleAnnotations = () => {
+		log.push("clear");
+		queueMicrotask(() => log.push("microtask"));
+		stopDocumentReindex?.();
+		stopDocumentReindex = null;
+		annotationController?.cleanup?.();
+		annotationController = null;
+	};
+	const createAnnotationOverlay = (groups, regions, settings, overlayOptions) => {
+		const id = String(++made);
+
+		log.push("create:" + id);
+		created.push({ id, groups, regions, settings, options: overlayOptions });
+
+		return controllerFor(id, { ...(overlayOptions?.active || { key: null, litByHover: false, leaving: false }) }, regions);
+	};
+	const decorateSidebarMatches = (controller) => log.push("decorate:" + controller.id);
+	const scheduleIdleTask = (callback) => idle.push(callback);
+	const buildHeatRegions = () => [];
+	const applyCommentFilter = () => {};
+	const applyCommentFocus = () => {};
+	const applyDiscussionSelection = () => {};
+	const refreshArticleAnnotations = async () => {};
+	const pdfReaderRedrawing = () => false;
+	${fn("articleAnnotationsEnabled")}
+	${fn("refreshLocalAnnotations")}
+
+	return {
+		log,
+		live,
+		created,
+		idle,
+		refresh: refreshLocalAnnotations,
+		install(id, state, heat = []) {
+			annotationController = controllerFor(id, state, heat);
+			return annotationController;
+		},
+		installBare() {
+			annotationController = { remote: true, groups: [], cleanup() { log.push("cleanup:remote"); } };
+			return annotationController;
+		},
+		reindexStopper(id) {
+			stopDocumentReindex = () => log.push("reindex:stopped:" + id);
+		},
+		get controller() { return annotationController; },
+		set groups(next) { groupsNow = next; },
+		set show(next) { showNow = next; },
+		set settings(next) { settingsNow = next; },
+		set storeDelay(next) { storeDelay = next; },
+		set sidebar(next) { sidebar = next; },
+		set comments(next) { renderedComments = next; },
+	};
+`);
+
+const LIT = { key: "g2", litByHover: true, leaving: false };
+
+await test("the old overlay stays up while the settings are read", async () => {
+	const world = scene({});
+	const old = world.install("old", LIT);
+	const pending = world.refresh();
+
+	await sleep(5);
+	assert(world.log.includes("settings:asked"), "the settings were never asked for");
+	assert(!world.log.includes("settings:answered"), "the store answered sooner than the test's delay, so this measured nothing");
+	assert(!world.log.includes("clear") && !world.log.includes("cleanup:old"), "the old overlay was cleared before the settings came back: " + world.log.join(" "));
+	assert(world.live.has("old") && world.controller === old, "the old overlay is no longer the live one");
+	await pending;
+});
+
+await test("it is cleared after the settings come back, immediately before the new overlay is created", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await world.refresh();
+	await sleep(0);
+
+	const at = (entry) => world.log.indexOf(entry);
+
+	assert(at("settings:answered") >= 0 && at("clear") > at("settings:answered"), "clear is not after the settings answer: " + world.log.join(" "));
+	assert(at("groups") < at("clear"), "the groups were not built before the clear: " + world.log.join(" "));
+	assertEqual(world.log.slice(at("clear"), at("create:1") + 1), ["clear", "cleanup:old", "create:1"], "between the clear and the create:");
+	assert(at("microtask") > at("create:1"), "the clear and the create were separated by an await: " + world.log.join(" "));
+});
+
+await test("the old overlay's lit quote is read before the clear and handed on as options.active", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await world.refresh();
+
+	assertEqual(world.created.length, 1, "overlays created:");
+	assertEqual(world.created[0].options?.active, LIT, "options.active:");
+	assert(world.log.indexOf("activeState:old") >= 0 && world.log.indexOf("activeState:old") < world.log.indexOf("clear"), "the state was read after the clear: " + world.log.join(" "));
+});
+
+await test("afterwards the new overlay is the live one and the old one is gone", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await world.refresh();
+
+	assertEqual([...world.live], ["1"], "live overlays:");
+	assertEqual(world.controller?.id, "1", "annotationController:");
+	assert(world.log.indexOf("decorate:1") > world.log.indexOf("create:1"), "the sidebar was decorated before the overlay existed: " + world.log.join(" "));
+});
+
+await test("two refreshes started in one task leave one live overlay", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await Promise.all([world.refresh(), world.refresh()]);
+
+	assertEqual(world.created.length, 2, "overlays created:");
+	assertEqual([...world.live], ["2"], "live overlays:");
+	assertEqual(world.controller?.id, "2", "annotationController:");
+	assert(world.log.includes("cleanup:old") && world.log.includes("cleanup:1"), "an overlay was left behind: " + world.log.join(" "));
+});
+
+await test("the lit quote survives two refreshes started in one task", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await Promise.all([world.refresh(), world.refresh()]);
+
+	assertEqual(world.created.map((each) => each.options?.active), [LIT, LIT], "options.active, first and second:");
+});
+
+await test("two refreshes started in one task with no overlay yet leave one", async () => {
+	const world = scene({});
+
+	await Promise.all([world.refresh(), world.refresh()]);
+	assertEqual([...world.live], ["2"], "live overlays:");
+});
+
+await test("three refreshes in a row leave one", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await Promise.all([world.refresh(), world.refresh(), world.refresh()]);
+	assertEqual([...world.live], ["3"], "live overlays:");
+});
+
+await test("with no overlay yet there is nothing to carry", async () => {
+	const world = scene({});
+
+	await world.refresh();
+	assertEqual(world.created.length, 1, "overlays created:");
+	assert(!world.created[0].options?.active, "options.active: " + JSON.stringify(world.created[0].options));
+});
+
+await test("an overlay with nothing lit hands over nothing lit", async () => {
+	const world = scene({});
+
+	world.install("old", NONE);
+	await world.refresh();
+	assertEqual(world.created[0].options?.active, NONE, "options.active:");
+});
+
+await test("a controller that has no active state, like the frame's remote one, is replaced without error", async () => {
+	const world = scene({});
+
+	world.installBare();
+	await world.refresh();
+	assert(world.log.includes("cleanup:remote"), "the remote controller was not cleaned up: " + world.log.join(" "));
+	assertEqual([...world.live], ["1"], "live overlays:");
+	assert(!world.created[0].options?.active, "options.active: " + JSON.stringify(world.created[0].options));
+});
+
+await test("with no sidebar the overlay is cleared at once and nothing is read or created", async () => {
+	const world = scene({ sidebar: null });
+
+	world.install("old", LIT);
+
+	const pending = world.refresh();
+
+	assert(world.log.includes("cleanup:old"), "the overlay was not cleared synchronously: " + world.log.join(" "));
+	await pending;
+	assert(!world.log.includes("settings:asked") && !world.created.length, "it read or created anyway: " + world.log.join(" "));
+});
+
+await test("with no comments rendered the overlay is cleared at once and nothing is read or created", async () => {
+	const world = scene({ comments: [] });
+
+	world.install("old", LIT);
+
+	const pending = world.refresh();
+
+	assert(world.log.includes("cleanup:old"), "the overlay was not cleared synchronously: " + world.log.join(" "));
+	await pending;
+	assert(!world.log.includes("settings:asked") && !world.created.length, "it read or created anyway: " + world.log.join(" "));
+});
+
+await test("with annotations switched off the overlay stays through the read, then goes with the comment filter", async () => {
+	const world = scene({ settings: { annotations: false } });
+
+	world.install("old", LIT);
+
+	const pending = world.refresh();
+
+	await sleep(5);
+	assert(!world.log.includes("cleanup:old"), "the overlay was cleared before the settings came back: " + world.log.join(" "));
+	await pending;
+	assert(world.log.includes("cleanup:old") && world.log.includes("filter:cleared"), "the overlay or the filter was left: " + world.log.join(" "));
+	assert(!world.created.length && !world.live.size, "an overlay was created: " + world.log.join(" "));
+	assertEqual(world.controller, null, "annotationController:");
+});
+
+await test("on a page that shows no annotations the overlay stays through the read, then goes", async () => {
+	const world = scene({ show: false });
+
+	world.install("old", LIT);
+
+	const pending = world.refresh();
+
+	await sleep(5);
+	assert(!world.log.includes("cleanup:old"), "the overlay was cleared before the settings came back: " + world.log.join(" "));
+	await pending;
+	assert(world.log.includes("cleanup:old"), "the overlay was left: " + world.log.join(" "));
+	assert(!world.created.length && !world.live.size, "an overlay was created: " + world.log.join(" "));
+	assertEqual(world.controller, null, "annotationController:");
+});
+
+await test("with no groups the comment filter is cleared and an empty overlay still replaces the old one", async () => {
+	const world = scene({ groups: [] });
+
+	world.install("old", LIT);
+	await world.refresh();
+	await sleep(0);
+
+	const at = (entry) => world.log.indexOf(entry);
+
+	assert(world.log.includes("filter:cleared"), "the comment filter was left: " + world.log.join(" "));
+	assertEqual(world.created[0].groups, [], "groups handed to the overlay:");
+	assertEqual(world.log.slice(at("clear"), at("create:1") + 1), ["clear", "cleanup:old", "create:1"], "between the clear and the create:");
+	assert(at("microtask") > at("create:1"), "the clear and the create were separated by an await: " + world.log.join(" "));
+});
+
+await test("the old overlay's reindex hook is stopped at the clear and the new one armed after the create", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	world.reindexStopper("old");
+	await world.refresh();
+
+	const at = (entry) => world.log.indexOf(entry);
+
+	assert(at("reindex:stopped:old") > at("settings:answered"), "the old hook was stopped before the settings came back: " + world.log.join(" "));
+	assert(at("reindex:stopped:old") < at("create:1"), "the old hook outlived the clear: " + world.log.join(" "));
+	assert(at("reindex:armed:1") > at("create:1"), "the new hook was armed before the overlay existed: " + world.log.join(" "));
+});
+
+await test("refreshing annotations schedules no ambient heat", async () => {
+	const world = scene({});
+
+	world.install("old", LIT);
+	await Promise.all([world.refresh(), world.refresh()]);
+	world.idle.forEach((callback) => callback());
+	assertEqual(world.log.filter((entry) => entry.startsWith("heat:")), [], "heat set on:");
+	assertEqual(world.idle.length, 0, "ambient scoring tasks:");
+});
+
+await test("the old overlay's heat regions are handed to the new one, read before the clear", async () => {
+	const world = scene({});
+	const heat = [{ bucket: "heavy" }, { bucket: "light" }];
+
+	world.install("old", LIT, heat);
+	await world.refresh();
+	assertEqual(world.created.length, 1, "overlays created:");
+	assertEqual(world.created[0].regions, heat, "regions handed to the new overlay:");
+	assert(world.log.indexOf("heatRegions:old") >= 0 && world.log.indexOf("heatRegions:old") < world.log.indexOf("clear"), "the heat was read after the clear: " + world.log.join(" "));
+});
+
+await test("an old overlay with no heat hands on an empty list, and a first overlay starts with none", async () => {
+	const withNone = scene({});
+
+	withNone.install("old", LIT, []);
+	await withNone.refresh();
+	assert(!withNone.created[0].regions?.length, "regions: " + JSON.stringify(withNone.created[0].regions));
+
+	const first = scene({});
+
+	await first.refresh();
+	assert(!first.created[0].regions?.length, "regions: " + JSON.stringify(first.created[0].regions));
+});
+
+await test("a controller with no heat regions, like the frame's remote one, hands none on", async () => {
+	const world = scene({});
+
+	world.installBare();
+	await world.refresh();
+	assert(!world.created[0].regions?.length, "regions: " + JSON.stringify(world.created[0].regions));
+});
+
+await test("two refreshes started in one task hand the same heat on twice", async () => {
+	const world = scene({});
+	const heat = [{ bucket: "medium" }];
+
+	world.install("old", LIT, heat);
+	await Promise.all([world.refresh(), world.refresh()]);
+	assertEqual(world.created.map((each) => each.regions), [heat, heat], "regions, first and second:");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

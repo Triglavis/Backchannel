@@ -8,8 +8,8 @@ fix ships as a new version that existing installs pick up automatically.
 
 | Version    | Supported |
 | ---------- | --------- |
-| 1.6.21     | Yes       |
-| < 1.6.21   | No        |
+| 2.0.0      | Yes       |
+| < 2.0.0    | No        |
 
 Your installed version is shown as the Installed row under Settings › General
 › Updates.
@@ -17,7 +17,7 @@ Your installed version is shown as the Installed row under Settings › General
 ## Reporting a vulnerability
 
 Please report privately rather than opening a public issue, using
-[GitHub's private vulnerability reporting](https://github.com/twalichiewicz/Backchannel/security/advisories/new)
+[GitHub's private vulnerability reporting](https://github.com/Triglavis/Backchannel/security/advisories/new)
 on this repository.
 
 Include what you need to reproduce it: the page or page type, your browser and
@@ -52,7 +52,7 @@ Worth stating plainly, because the permissions are broad by necessity:
   | Reddit (fallback) | `arctic-shift.photon-reddit.com` | the URL of each page you visit, and post or parent-comment identifiers when loading discussions, with no identifier attached. Used automatically when reddit.com declines a request or a response is too large to transfer |
   | Bluesky (discovery) | `constellation.microcosm.blue` | the URL of each page you visit, with no identifier attached |
   | Bluesky | `public.api.bsky.app` | post identifiers only -- never the URL of the page you are on |
-  | X | `x.com`, `t.co`, `cdn.syndication.twimg.com`, and potentially destinations reached by redirects | the page address is searched on X using your browser's X session; link identifiers and public post identifiers are checked separately. X is off by default |
+  | X | `x.com`, `t.co`, `cdn.syndication.twimg.com`, `publish.x.com`, `publish.twitter.com`, and potentially destinations reached by redirects | the page address is searched on X using your browser's X session; link identifiers and public post identifiers are checked separately. X is off by default |
   | Lobsters | `lobste.rs` | the domain of each page you visit -- never the full address. It has no URL search, so the exact match is made here |
   | Wikipedia | `en.wikipedia.org` | the URL of each page you visit, to find the Talk pages citing it, and then those pages' names to read what was said. Signed in to Wikipedia, these requests carry your session; signed out, they carry a device identifier that lasts a year |
   | Lemmy | `lemmy.world` | the URL of each page you visit, with no account |
@@ -66,6 +66,9 @@ Worth stating plainly, because the permissions are broad by necessity:
 
   | Host | When | What it is told |
   | --- | --- | --- |
+  | `discussions.backchnnl.app` | when looking for Reddit or X discussions or reading indexed replies | source and eligible article URL including its path, or source and thread ID with pagination. The script removes tracking parameters and fragments, skips addresses with remaining queries, credentials or nonstandard ports and excludes local and hidden sites |
+  | `www.youtube.com` and `i.ytimg.com` | when fetching missing titles and thumbnails for YouTube videos | the video ID |
+  | `backchnnl.app` | when checking for an app download in the web Reader | the platform name, macOS or iOS |
   | `old.reddit.com` | only when you press vote, reply or submit | the post or comment you are acting on, or the page you submit, in a popup window you can see. Nothing at page load |
   | `backchnnl.app` | when the Reddit connection notice is shown | a fixed illustration image, requested without a referrer. No article URL or Reddit session is sent |
   | `topics.backchnnl.app` or `backchannel-topics.triglavis-llc.workers.dev` | when a view uses the shared topic index | an anonymous request for the public index, with the ETag of Reader's copy when it has one. Link and topic matching takes place on your device |
@@ -294,6 +297,12 @@ Worth stating plainly, because the permissions are broad by necessity:
   cleanup stops further searches until a retry resolves it. Temporary completed
   markers are eligible for cleanup after ten minutes. Turning X off stops an outstanding search from
   returning posts. Searches and the public post service can omit results.
+- **Linked device sign-out.** If sign-out requires a passkey from a publisher
+  Sidebar, the script opens Account settings on backchnnl.app without an opener
+  or referrer. Only a random lookup key travels in the fragment. The manager
+  holds the account and target for up to one minute of validity. The window
+  checks the active account and linked devices and requires a fresh click and
+  passkey confirmation before signing out a device.
 - **A popup acts only on a request the script stored for it.** Before it
   opens a popup to vote, reply or submit, the script stores what you asked
   for under a one-time code and puts the code in the popup's address. The
@@ -355,7 +364,7 @@ with its address as `<page>`.
 
 | Source | Request | What it carries | Arrives as you? |
 | --- | --- | --- | --- |
-| Optional Backchannel account | Same-origin requests under `backchnnl.app/account` from Reader | Passkey public credential or signed proof when authenticating, a session token when syncing, and encrypted settings, Collection, and reading queue snapshots with revision numbers | Yes, as your Backchannel account |
+| Optional Backchannel account | Same-origin requests under `backchnnl.app/account` from Reader or isolated Sidebar Account settings | Passkey public credential or signed proof when authenticating, a session token when syncing, and encrypted settings, Collection, and reading queue snapshots with revision numbers | Yes, as your Backchannel account |
 | Optional diagnostics | `POST backchnnl.app/account/diagnostics` from Reader | Operation, outcome, duration bucket, Backchannel version, and source name where relevant. Cloudflare handles the connection and its operational logs. | The report carries no account or device identifier. |
 | Hacker News | `GET hn.algolia.com/api/v1/search?tags=story&restrictSearchableAttributes=url&hitsPerPage=20&query=<page>` | `<page>` | No, and no identifier of any kind |
 | Hacker News | `GET hacker-news.firebaseio.com/v0/item/<id>` | story and comment ids it already has | No |
@@ -366,8 +375,13 @@ with its address as `<page>`.
 | Reddit (archived comments) | `GET arctic-shift.photon-reddit.com/api/comments/tree?link_id=<post>&...`, optionally with `parent_id=<comment>` | the post identifier and, when expanding a reply branch, its parent comment identifier | No identifier, no session |
 | Reddit (Safari Userscripts reads) | a background tab on `www.reddit.com`, opened and closed by the extension, using `GET /api/me.json` internally, then supported listing, lookup, thread and more-replies endpoints | the topics, article address or thread requested by initial article-list loading, opening an article or Sidebar, Sync, a pull on a phone or loading more replies, after confirming the introduction; no tab for background page discovery | Yes, using the existing Reddit session. Account details stay in the Reddit tab; only allowed public fields and rate-limit metadata return |
 | Reddit (vote, reply, submit) | popup window on `old.reddit.com` | the one post or comment you acted on, or the page you submit, only when you press | Yes, in a window you can see, using the session already in your browser |
+| Discussion discovery | `GET discussions.backchnnl.app/v1/discussions?url=<article>&source=<source>&limit=20` | eligible article URL and enabled source (Reddit or X), even when the index has no matches | Anonymous transport requested |
+| Indexed replies | `GET discussions.backchnnl.app/v1/threads/<source>/<id>` | source, thread ID, page limit and optional cursor | Anonymous transport requested |
+| Video title | `GET www.youtube.com/oembed` | YouTube watch URL with the video ID | Anonymous transport requested |
+| Video thumbnail | `GET i.ytimg.com/vi/<id>/hqdefault.jpg` | video ID | Image host may receive browser cookies |
+| App download availability | `GET backchnnl.app/app-downloads.json?platform=<platform>` | macOS or iOS | Credentials omitted |
 | X (search) | a temporary background tab on `x.com/search` | the page address; only while X is enabled | Yes, using the existing X session |
-| X (verification) | `GET cdn.syndication.twimg.com/tweet-result?id=<post>` and `GET t.co/<link>` | a public post identifier or shortened link; redirects may contact other destinations | Anonymous transport is requested; actual cookie handling depends on the manager |
+| X (verification) | `GET cdn.syndication.twimg.com/tweet-result?id=<post>`, `GET publish.x.com/oembed` (also accepts `publish.twitter.com`) and `GET t.co/<link>` | a public post URL, identifier or shortened link. Redirects may contact other destinations | Anonymous transport is requested; actual cookie handling depends on the manager |
 | Bluesky | `GET constellation.microcosm.blue/links/all?target=<page>` | `<page>`, plus a `User-Agent` naming Backchannel and its version | No |
 | Bluesky | `GET constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks?subject=<page>&source=...&limit=100` | `<page>` | No |
 | Bluesky | `GET public.api.bsky.app/xrpc/app.bsky.feed.getPosts` and `...getPostThread` | post ids Constellation named, never `<page>` | No. Signed in, the cookie jar for `bsky.app` is empty -- it authenticates from local storage, which the browser never attaches |
@@ -402,7 +416,7 @@ with its address as `<page>`.
 | Collection, not a source | `GET <a saved page's picture>` and `GET <its icon>`, as images, when the Collection shows its card | nothing but the request itself, with no referrer | The same: whatever cookies your browser sends with an image on another site's page |
 | Images in comments, not a source | `GET <the image>`, for each https image in the comments shown, only with *Show images in comments* on | nothing but the request itself, with no referrer | The same: whatever cookies your browser sends with an image on another site's page |
 | Scrape link content, not a source | a tab on `<the page you asked for>`, only when you press the button | what any visit to that page carries | Yes. It is your browser opening the page, with the session you have there |
-| Update check, not a source | `GET api.github.com/repos/twalichiewicz/Backchannel/releases?per_page=30`, once a day while *Check for new versions automatically* is on, and when you press *Check for updates* | nothing but the request itself | No, it is sent without cookies |
+| Update check, not a source | `GET api.github.com/repos/Triglavis/Backchannel/releases?per_page=30`, once a day while *Check for new versions automatically* is on, and when you press *Check for updates* | nothing but the request itself | No, it is sent without cookies |
 | pdf.js, not a source | `GET cdn.jsdelivr.net/npm/pdfjs-dist@<version>/legacy/build/pdf.min.mjs` and `pdf.worker.min.mjs` | nothing about you, two fixed files at a pinned version | No |
 | no source enabled | none | nothing, no lookup is performed at all | -- |
 
