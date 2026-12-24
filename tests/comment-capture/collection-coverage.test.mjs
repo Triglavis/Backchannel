@@ -84,6 +84,8 @@ test("Collection labels saved articles using cached feed topics and headline ter
 	try {
 		const { page } = app;
 		await page.goto("https://backchnnl.app/");
+		assert(await waitFor(() => app.requests.some(({ url }) => url === related.url)), "Front Pages asks for the previews of its own rows first");
+		const before = app.requests.length;
 		await clickView(page, "collection");
 		const body = page.locator("#app-list-body");
 		const metadataRow = rowFor(page, metadataOnly.title);
@@ -111,8 +113,8 @@ test("Collection labels saved articles using cached feed topics and headline ter
 		assert.equal(await body.getByRole("link", { name: sports.title }).count(), 0);
 
 		assert.equal(await body.getByText("Related coverage", { exact: true }).count(), 0);
-		const requests = app.requests.map(({ url }) => url);
-		assert(!requests.some((url) => url.startsWith(original.url) || url.startsWith(related.url)), "tags use local metadata");
+		const requests = app.requests.slice(before).map(({ url }) => url);
+		assert(!requests.some((url) => url.startsWith(original.url) || url.startsWith(related.url)), "tags use local metadata: " + requests.join(" "));
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
