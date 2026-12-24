@@ -37970,7 +37970,7 @@ html:has([data-hnewhere-pdf-native="gone"], [data-hnewhere-pdf-reader="page"]) >
 		try {
 			const text = await GM?.getResourceText?.(name);
 
-			if (text) {
+			if (text && (await isPublishedPdfjsFile(path, text))) {
 				return text;
 			}
 		} catch {
@@ -38096,7 +38096,37 @@ if (typeof ImageDecoder === "undefined" && typeof createImageBitmap === "functio
 		return pdfjsFiles.get(path);
 	}
 
+	async function isPublishedPdfjsFile(path, file) {
+		const sum = PDFJS_SUMS[path];
+
+		if (!sum) {
+			return true;
+		}
+
+		const copy = new Blob([file]);
+
+		if (crypto.subtle) {
+			const digest = new Uint8Array(await crypto.subtle.digest("SHA-384", await copy.arrayBuffer()));
+
+			return sum === "sha384-" + btoa(String.fromCharCode(...digest));
+		}
+
+		const address = URL.createObjectURL(copy);
+
+		try {
+			return (await fetch(address, { integrity: sum })).ok;
+		} catch {
+			return false;
+		} finally {
+			URL.revokeObjectURL(address);
+		}
+	}
+
 	async function requestPdfjsFile(path, form) {
+		if (!PDFJS_SUMS[path] && /\.(?:m?js|wasm)$/.test(path)) {
+			throw new Error(`${path} has no known checksum`);
+		}
+
 		const url = PDFJS_BASE + path;
 		const answer = await requestResource({
 			method: "GET",
@@ -38106,7 +38136,7 @@ if (typeof ImageDecoder === "undefined" && typeof createImageBitmap === "functio
 		});
 		const body = answer?.status === 200 && (form === "blob" ? imageBlobOf(answer.response) : answer.responseText);
 
-		if (body) {
+		if (body && (await isPublishedPdfjsFile(path, body))) {
 			return body;
 		}
 

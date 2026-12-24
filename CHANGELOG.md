@@ -109,6 +109,8 @@ use to detect updates, so every release bumps it.
 - Websites can no longer simply read what’s in the Sidebar, such as which
   sources you’re signed in to. [SECURITY.md](SECURITY.md) says what a page
   that sets out to can still learn in Chrome and Firefox.
+- The code of the enhanced PDF viewer is checked before it runs, and a changed
+  copy is refused.
 
 ## [1.6.21] — 2026-12-04
 

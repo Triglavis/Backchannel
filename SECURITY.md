@@ -147,10 +147,10 @@ Worth stating plainly, because the permissions are broad by necessity:
   JPEG 2000 pictures. Their names say what kind of text or picture a PDF has,
   not which PDF it is. The script asks through your manager first. Only when
   that fails does the page itself ask. That request names the site the PDF is on
-  but not its address, and the code it brings back is only run if it is the
-  published one, byte for byte. Either way it is a file download from a CDN that
-  carries nothing else about you, and the code is only loaded into a page when
-  the setting is on and you are on a PDF. This is the one thing in the script
+  but not its address. Either way it is a file download from a CDN that carries
+  nothing else about you, and the code is only loaded into a page when the
+  setting is on and you are on a PDF. Whichever way it arrives, it is only run if
+  it is the published one, byte for byte. This is the one thing in the script
   that is not self-contained, which is why the setting is off until you turn it
   on.
 - **Reading a PDF means reading the file you already have open.** With the

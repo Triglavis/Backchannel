@@ -316,7 +316,7 @@ function boot({ injectTop, skipFrameHosts, settings, values, appHost, topHosts =
 			keys.forEach((key) => store.delete(key));
 		},
 		listValues: async () => (shared ? await window.__gmStore("list") : [...store.keys()]),
-		getResourceText: async () => "",
+		getResourceText: async (name) => window.__bcResources?.[name] || "",
 		xmlHttpRequest(options) {
 			const request = { url: options.url, method: options.method || "GET", anonymous: Boolean(options.anonymous), responseType: options.responseType || "" };
 			if (options.headers !== undefined) request.headers = options.headers;
@@ -386,6 +386,7 @@ export async function launchApp({
 	injectDelay = 0,
 	contentPages = [],
 	sealed = false,
+	resources = {},
 	slowGets = { key: "", ms: 0, armed: false },
 	slowSets = { prefix: "", ms: 0, armed: false },
 } = {}) {
@@ -511,6 +512,7 @@ export async function launchApp({
 	});
 	await context.addInitScript(reachClosedRoots, sealed);
 	await context.addInitScript({ content: `window.__bcSource = ${JSON.stringify(source)};` });
+	if (Object.keys(resources).length) await context.addInitScript((kept) => { window.__bcResources = kept; }, resources);
 	await context.addInitScript({
 		content: `(${boot.toString()})(${JSON.stringify({ injectTop, skipFrameHosts, values, appHost, topHosts, shared: sharedStore, version, handler, injectDelay, tabs, contentPages, settings: { sources: { hn: true }, annotations: true, frontPageMode: "sources", ...settings } })}${contentPages.length ? `, function () {\n${source}\n}` : ""});`,
 	});

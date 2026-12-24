@@ -3,6 +3,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { COMMENT_TEXT, launchApp, sidebarComposer, waitFor } from "./harness.mjs";
@@ -27,7 +28,7 @@ const NOTICE = "[data-hnewhere-pdf-failed]";
 const paper = (count, words = (page) => [`Page ${page} of the paper`, `marker${page} stands on this page`]) =>
 	Array.from({ length: count }, (_, at) => ({ lines: words(at + 1) }));
 
-async function open(t, file, { surface = DESKTOP, shape = ENGINE === "webkit" ? "embed" : "body", type = "application/pdf", hash = "", height = 0, missing = [], hold = 0, refuseCached = false, rules = "", settings = {}, story = false, before = null, referer, punctual = false, headers = {}, managerDownloads = true, added = {}, slow = {}, ...more } = {}) {
+async function open(t, file, { surface = DESKTOP, shape = ENGINE === "webkit" ? "embed" : "body", type = "application/pdf", hash = "", height = 0, missing = [], hold = 0, refuseCached = false, rules = "", settings = {}, story = false, before = null, referer, punctual = false, headers = {}, managerDownloads = true, managerAdds = {}, added = {}, slow = {}, ...more } = {}) {
 	assert.notEqual(PATIENT, SCRIPT, "the limit for a late viewer has another name");
 	const asked = [], downloads = [];
 	const library = (url) => {
@@ -45,7 +46,8 @@ async function open(t, file, { surface = DESKTOP, shape = ENGINE === "webkit" ? 
 		extraStories: story ? [{ title: "A paper worth reading", url: ADDRESS }] : [],
 		pages: new Proxy({}, {
 			get: (_, url) => {
-				const body = managerDownloads && String(url).startsWith(CDN) ? library(String(url)) : null;
+				const file = managerDownloads && String(url).startsWith(CDN) ? library(String(url)) : null;
+				const body = file && Buffer.concat([file, Buffer.from(managerAdds[String(url).slice(CDN.length)] || "")]);
 
 				return body ? { headers: { "content-type": "application/octet-stream" }, body, html: /\.mjs$/.test(url) ? body.toString() : "" } : undefined;
 			},
@@ -405,6 +407,72 @@ test("a picture decoder the page downloads itself is only run if it is the publi
 
 	await changed.left("/wasm/jbig2.wasm");
 	assert(changed.asked.includes("the other decoder"), JSON.stringify(changed.asked));
+});
+
+// A plain http page has no crypto.subtle.
+const onHTTP = (page) => page.addInitScript(() => { delete Crypto.prototype.subtle; });
+const CODE = { pdfjsCore: "legacy/build/pdf.min.mjs", pdfjsWorker: "legacy/build/pdf.worker.min.mjs" };
+const CHANGE = "\n;globalThis.changed = true;\n";
+const CHANGED_DECODER = Buffer.from([0, 8, 7, ...Buffer.from("changed")]);
+const ranChanged = async (app) => {
+	const inPage = await app.page.evaluate(() => window.changed);
+	const inWorkers = await Promise.all(app.page.workers().map((worker) => worker.evaluate(() => globalThis.changed).catch(() => undefined)));
+
+	return [inPage, ...inWorkers].some(Boolean);
+};
+
+for (const [place, before] of [["https", null], ["http", onHTTP]]) {
+	for (const [resource, name] of Object.entries(CODE)) {
+		test(`on ${place}, a changed ${name} from the manager is never run, and the published one opens the PDF`, OPTIONS, async (t) => {
+			const app = await open(t, makePDF(paper(2)), { managerAdds: { [name]: CHANGE }, before });
+
+			await app.opened();
+			assert.equal(await ranChanged(app), false);
+			assert.deepEqual(app.downloads.map((each) => each.name), [name], "the page asks for the published one itself, and only for that");
+		});
+
+		test(`on ${place}, a changed ${name} the manager has kept is never run, and the published one opens the PDF`, OPTIONS, async (t) => {
+			const app = await open(t, makePDF(paper(2)), { resources: { [resource]: readFileSync(LIBRARY + name, "utf8") + CHANGE }, before });
+
+			await app.opened();
+			assert.equal(await ranChanged(app), false);
+			assert.deepEqual([[...new Set(app.asked)].sort(), app.downloads], [Object.values(CODE).sort(), []], "the manager is asked for both, the page downloads neither");
+		});
+	}
+
+	test(`on ${place}, the copies the manager has kept open the PDF without a download`, OPTIONS, async (t) => {
+		const resources = Object.fromEntries(Object.entries(CODE).map(([resource, name]) => [resource, readFileSync(LIBRARY + name, "utf8")]));
+		const app = await open(t, makePDF(paper(2)), { resources, before });
+
+		await app.opened();
+		assert.deepEqual([app.asked, app.downloads], [[], []]);
+	});
+
+	test(`on ${place}, a changed picture decoder from the manager is never run`, OPTIONS, async (t) => {
+		const scan = makePDF([{ lines: ["A scanned page"], images: [FAX_IMAGE], draw: "q 400 0 0 400 100 200 cm /Im0 Do Q" }]);
+		const app = await open(t, scan, { managerAdds: { "wasm/jbig2.wasm": CHANGED_DECODER }, before });
+
+		await app.opened();
+		assert(await waitFor(async () => { const { ink, width } = await app.look(1); return ink && ink.right - ink.left > width * 0.6; }), "the scan was not drawn");
+		assert.deepEqual(app.downloads.map((each) => each.name), ["wasm/jbig2.wasm"], "the page asks for the published one itself");
+	});
+}
+
+test("every program file this pdf.js can ask for has its published checksum", () => {
+	const worker = readFileSync(LIBRARY + "legacy/build/pdf.worker.mjs", "utf8");
+	const files = [...Object.values(CODE), ...[...worker.matchAll(/_filename = "([^"]+\.wasm)"/g)].map((found) => "wasm/" + found[1])];
+	const sums = Object.fromEntries([...SCRIPT.matchAll(/"((?:legacy|wasm)\/[^"]+)": "(sha384-[^"]+)"/g)].map((found) => [found[1], found[2]]));
+
+	assert(files.length > 2, "pdf.js names its decoders in another way");
+	assert.deepEqual(sums, Object.fromEntries(files.map((name) => [name, "sha384-" + createHash("sha384").update(readFileSync(LIBRARY + name)).digest("base64")])));
+});
+
+test("changed code from everywhere leaves the PDF to the browser", OPTIONS, async (t) => {
+	const name = CODE.pdfjsCore;
+	const app = await open(t, makePDF(paper(2)), { managerAdds: { [name]: CHANGE }, added: { [name]: CHANGE } });
+
+	await app.left(`/${name}`);
+	assert.equal(await ranChanged(app), false);
 });
 
 test("a PDF with more text than a page can hold stays with the browser, so Find sees all of it", OPTIONS, async (t) => {
