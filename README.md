@@ -33,11 +33,11 @@ Open the **More (…)** menu above the discussion and choose **More from** the c
 
 Blend the sources you choose into a custom front page at [backchnnl.app](https://backchnnl.app), and open articles in the Reader alongside their discussions.
 
-Front Pages keeps links on this device for 30 days after they last appear in a feed. Its Sidebar badge counts unread articles in both **By topic** and **By link**. Opening a topic leaves its individual articles unread. Turn off **Unread only** to see links you’ve already read. Save a link to Collection to keep it longer.
+Front Pages keeps links on this device for a week after they last appear in a feed, or for 1 to 30 days if you choose another time in **Settings → Content**. Its Sidebar badge counts unread articles in both **By topic** and **By link**. Opening a topic leaves its individual articles unread. Turn off **Unread only** to see links you’ve already read. Save a link to Collection to keep it longer.
 
 Hacker News is available without an account. To comment or vote, select the account icon beside Hacker News in **Settings → Content → Sources** and sign in on Hacker News. The tab closes once Backchannel confirms the session. Signing out leaves public stories and discussions available.
 
-To enable Reddit or X in the userscript, sign in on the provider’s site. The sign-in tab closes when Backchannel confirms the session. Closing it early leaves the source off. If a saved source needs attention, follow the badges to **Settings → Content**. A dash in the checkbox means the browser has no confirmed sign-in. Select the account icon to reconnect.
+To enable Reddit in the userscript, sign in on Reddit’s site. The sign-in tab closes when Backchannel confirms the session. Closing it early leaves Reddit off. You don’t need an account for X. Without one, Backchannel shows X posts that a page links to. To search X as well, select its account icon and sign in. If a saved source needs attention, follow the badges to **Settings → Content**. A dash in the checkbox means the browser has no confirmed sign-in. Select the account icon to reconnect.
 
 In **Settings → Content**, choose the article language and sync schedule for Front Pages. The language filter follows your browser by default and keeps articles whose language is unknown. Front Pages
 refresh while you use that view. Opening an article checks its discussions,
@@ -117,11 +117,6 @@ file page gives the image credit and license.
   Backchannel checks the account status on Hacker News when you open Content
   settings and when it loads the front page or a discussion for voting. These
   requests use your browser session. Backchannel stores the sign-in status locally.
-- For Reddit and X, Backchannel can also query its public discussion index at
-  `discussions.backchnnl.app`. The request includes the source and eligible
-  article URL, including its path. Backchannel removes fragments and known
-  tracking parameters and skips URLs with a remaining query. Loading replies
-  sends the thread ID and pagination cursor. The manager is asked to omit cookies.
 - For YouTube previews, Reader uses the video ID for thumbnails and missing titles.
   To check for an app download, Reader sends the platform name to backchnnl.app.
 - Reddit sends the pages you visit to reddit.com, and if you're
@@ -135,8 +130,9 @@ Voting and replying go through that same session, and only when you press someth
 - Bluesky sends the pages you visit to Constellation, an independent index of
 Bluesky links, not to Bluesky. Bluesky is asked only about the posts
 Constellation names. No account is needed and neither host sets a cookie.
-- X is off by default. When enabled, Backchannel searches for the page address
-in a temporary X tab using your signed-in session, verifies matching public
+- X is off by default. When enabled, Backchannel asks X only about posts the page
+links to. If you sign in to X from Backchannel, it also searches for the page address
+in a temporary X tab using your signed-in session. It verifies matching public
 posts through X's public post and embed services, and checks shortened links. Search results
 are incomplete and replies that don't link the page are not included. Backchannel
 flags persistent search errors on Settings and Content and keeps X enabled. If X reports an account
