@@ -238,7 +238,7 @@ for (const [width, scheme] of [[1280, "light"], [320, "dark"]]) {
 			assert.equal(await discussion.getByRole("link", { name: busiest.title, exact: true }).count(), 0);
 			assert.equal(await discussion.getByRole("link", { name: /What changes for operators/ }).count(), 0);
 			if (width <= 700) {
-				await page.locator("#app-bar-discussion").click();
+				await discussion.locator(".app-discussion-close").click();
 				await discussion.waitFor({state: "hidden"});
 			}
 			const source = originals.locator(":scope > li").first();

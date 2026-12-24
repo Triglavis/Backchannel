@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { readFile as readContract } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import {fillComposer, frontPageHTML, launchApp, STORIES, waitFor} from './harness.mjs';
+import {openSettings, fillComposer, frontPageHTML, launchApp, STORIES, waitFor} from './harness.mjs';
 
 const accountStatus = JSON.parse(await readContract(new URL('../../contracts/v1/account.json', import.meta.url), 'utf8'));
 const appURL = 'https://backchnnl.app/';
@@ -282,7 +282,7 @@ async function settings(app, url = appURL, {recordPasskeyDetails = false, before
   await mockPasskeySupport(app, {recordPasskeyDetails});
   await app.page.goto(url);
   await beforeOpen?.();
-  await app.page.locator('#settings-toggle').click();
+  await openSettings(app.page);
   await app.page.getByRole('button', {name: 'Account', exact: true}).click();
   return app.page.locator('#settings-account-sync');
 }
@@ -325,7 +325,7 @@ test('Reader source diagnostics require a signed-in account with sharing enabled
     await app.page.goto(appURL);
     await syncFrontPage();
     assert.deepEqual(reports,[]);
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="disclosures"]').click();
     await app.page.locator('#settings-privacy').waitFor();
     assert.equal(await app.page.locator('#settings-privacy').getByRole('checkbox',{name:'Share diagnostics',exact:true,includeHidden:true}).count(),0);
@@ -1024,7 +1024,7 @@ test('reloading Reader skips the same passkey details and still sends a changed 
     };
     const reloadAccount = async () => {
       await app.page.reload();
-      await app.page.locator('#settings-toggle').click();
+      await openSettings(app.page);
       await app.page.getByRole('button',{name:'Account',exact:true}).click();
       await waitForEmail();
     };
@@ -1454,7 +1454,7 @@ test('Phone Sidebar Account uses the private Account settings in place', {timeou
     });
     await app.page.goto(article);
     app.context.setDefaultTimeout(5000);
-    await app.page.getByRole("button", { name: "Open Backchannel settings" }).click();
+    await openSettings(app.page);
     const accountTab = app.page.getByRole("button", { name: "Account", exact: true });
     await accountTab.evaluate((button) => button.click());
     assert.equal(app.page.frames().some((frame) => frame.url().startsWith(shell)), false);
@@ -1598,7 +1598,7 @@ test('Publisher Sidebar device sign-out continues in a first-party confirmation 
   app.context.setDefaultTimeout(6000);
   const {page} = app;
   await page.goto(article);
-  await page.getByRole('button', {name:'Open Backchannel settings'}).click();
+  await openSettings(page);
   await page.getByRole('button', {name:'Account',exact:true}).click();
   const frame = () => page.frames().find(f => f.url().startsWith(shell));
   assert(await waitFor(frame));
@@ -1678,6 +1678,7 @@ test('Sidebar search opens private Account settings from a keyboard selection', 
   page.setDefaultTimeout(5000);
   await app.context.route(shell,route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
   await page.goto(article);
+  await page.locator("#sidebar-more").click();
   await page.locator('#sidebar-library').click();
   await page.locator('#browse-home-search-toggle').click();
   const input=page.locator('#browse-home-search');

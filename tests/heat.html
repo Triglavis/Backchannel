@@ -727,9 +727,9 @@ test("empty input does not throw", () => {
 // whole sentence it opens were two discussions about one passage, and a reader
 // following either found half the conversation with no sign of the other half.
 //
-// An index with no rawPoints makes range building decline, which leaves the merge
+// An index with no text runs makes range building decline, which leaves the merge
 // arithmetic on show without needing a laid-out article behind it.
-const NO_INDEX = { rawPoints: [] };
+const NO_INDEX = { runs: [] };
 
 function groupAt(startRaw, endRaw, ...commentIds) {
 	return {

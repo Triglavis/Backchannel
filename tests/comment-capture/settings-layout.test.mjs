@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {launchApp, waitFor} from './harness.mjs';
+import {launchApp, openSettings, waitFor} from './harness.mjs';
 
 test('Collection activity can be paused and Content groups topic and link filters', {timeout: 20000}, async t => {
   const app = await launchApp({sharedStore: true, settings: {
@@ -99,5 +99,70 @@ test('Reader keeps website highlights, watched activity and browser badges indep
   await badge.uncheck();
   assert(await waitFor(async () => await page.evaluate(() => window.badges.at(-1) === 'clear')));
   assert(settings().webWatchAlerts && !settings().webBadge);
+  assert.deepEqual(app.errors, []);
+});
+
+for (const surface of ['Reader', 'Sidebar']) test(`${surface} Sources on a phone uses the same table as the rest of Settings`, {timeout: 30000}, async t => {
+  const reader = surface === 'Reader';
+  const address = reader ? 'https://backchnnl.app/' : 'https://unknown.example.com/article';
+  const app = await launchApp({appHost: new URL(address).hostname, viewport: {width: 390, height: 844}, hasTouch: true, sharedStore: true,
+    settings: {sources: {hn: true}, frontPageMode: 'sources', sourceRefreshMinutes: 0, updateCheck: false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(8000);
+  if (!reader) await app.context.route(address, route => route.fulfill({contentType: 'text/html',
+    body: '<html><head><meta name="viewport" content="width=device-width"><title>Page</title></head><body><p>Text</p></body></html>'}));
+  await page.goto(address);
+  if (reader) await page.locator('#app-show-sidebar').click();
+  else {
+    await page.locator('#hn-submit-button').click();
+    await page.locator('#panel-menu-toggle, #header-menu-toggle, [aria-label="More"], [aria-label="More options"], [aria-label="Menu"]').first().click();
+  }
+  await page.locator('#settings-toggle, [role=menuitem]:has-text("Settings")').first().click();
+  const table = selector => page.locator(selector).evaluate(n => {
+    const box = n.getBoundingClientRect(), style = getComputedStyle(n);
+    return {left: box.left, width: box.width, border: style.borderTopWidth + ' ' + style.borderTopColor, radius: style.borderTopLeftRadius};
+  });
+  await page.locator('[data-settings-section="shortcuts"]').click();
+  const shortcuts = await table('.shortcut-table');
+  const row = await page.locator('.shortcut-row').first().evaluate(n => n.getBoundingClientRect().height);
+  await page.locator('[data-settings-section="content"]').click();
+  assert.deepEqual(await table('#app-settings-content .sources-grid'), shortcuts);
+  assert(await page.locator('.source-table-head').isVisible(), 'the column headings show');
+  const cells = await page.locator('#app-settings-content .source-cell').evaluateAll(list => list.map(n => {
+    const box = n.getBoundingClientRect(), account = n.querySelector('.source-account-button')?.getBoundingClientRect();
+    return {left: box.left, height: box.height, account: account && account.right};
+  }));
+  assert.equal(new Set(cells.map(cell => cell.left)).size, 1, 'one source per row');
+  assert(cells.every(cell => Math.abs(cell.height - row) <= 1), JSON.stringify({row, cells}));
+  assert.equal(new Set(cells.map(cell => cell.account).filter(Boolean)).size, 1, 'account buttons share a column');
+  assert.equal(await page.locator('[data-app-section="content"] > .sources-subhead').first().evaluate(n => getComputedStyle(n).borderTopWidth), '0px');
+  await page.locator('#app-settings-content input[data-source="lobsters"]').click();
+  assert(await waitFor(() => app.store.get('HNewhere:settings')?.sources?.lobsters === true));
+  assert.deepEqual(app.errors, []);
+});
+
+for (const [name, viewport, line, gap] of [['a phone', {width: 390, height: 844}, 1, 29], ['a tablet', {width: 834, height: 1112}, 0, 22], ['desktop', {width: 1280, height: 860}, 0, 22]]) test(`Filters has the same spacing as Front Pages on ${name}`, {timeout: 20000}, async t => {
+  const app = await launchApp({viewport, hasTouch: !!line, sharedStore: true, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  await page.goto('https://backchnnl.app/');
+  await openSettings(page);
+  await page.locator('[data-settings-section="content"]').click();
+  await page.locator('#settings-hidden-list').waitFor();
+  const [front, filters] = await page.locator('#settings-panel').evaluate(panel => {
+    const words = element => { const range = document.createRange(); range.selectNodeContents(element); return range.getBoundingClientRect(); };
+    const round = value => Math.round(value * 2) / 2;
+    return ['Front Pages', 'Filters'].map(name => {
+      const head = [...panel.querySelectorAll('.sources-subhead, .settings-subheading')].find(each => each.textContent.replace(/\u00a0/g, ' ').trim() === name && each.getClientRects().length);
+      const above = [...panel.querySelectorAll('*')].filter(each => !each.children.length && each.getClientRects().length && each.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const style = getComputedStyle(head);
+      return {gap: round(words(head).top - Math.max(...above.map(each => each.getBoundingClientRect().bottom))), hint: round(words(head.nextElementSibling).top - words(head).top),
+        line: parseFloat(style.borderTopWidth), margin: style.marginTop, padding: style.paddingTop, align: style.textAlign, edge: round(head.getBoundingClientRect().right), below: round(parseFloat(getComputedStyle(head.nextElementSibling).marginBottom)), font: style.fontSize + ' ' + style.fontWeight, colon: getComputedStyle(head, '::after').content};
+    });
+  });
+  assert.deepEqual({...filters, gap: 0, below: 0}, {...front, gap: 0, below: 0});
+  assert.deepEqual({line: filters.line, below: filters.below}, {line, below: 14});
+  assert(Math.abs(filters.gap - gap) <= 1, JSON.stringify(filters));
   assert.deepEqual(app.errors, []);
 });

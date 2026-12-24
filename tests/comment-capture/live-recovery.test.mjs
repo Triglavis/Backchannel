@@ -49,6 +49,8 @@ for (const outcome of ['empty', 'failed', 'malformed']) test(`concurrent views $
   try {
     await Promise.all([app.page.goto(url), other.goto(url)]);
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id]').count() > 0 && await other.locator('#comments-content .comment[data-comment-id]').count() > 0, 15000));
+    await other.locator("#sidebar-more").click();
+    await app.page.locator("#sidebar-more").click();
     await Promise.all([app.page.locator('#browse-home-sync').click(), other.locator('#browse-home-sync').click()]);
     assert(await waitFor(async () => await app.page.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true' && await other.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true' && opened.length && opened.every((page) => page.isClosed()), 25000), 'both syncs complete');
     assert.equal(opened.length, outcome === 'empty' ? 1 : 2, `both views ${outcome === 'empty' ? 'share the successful empty refresh' : 'retry after an unsuccessful refresh'}: ${JSON.stringify(app.store.get('HNewhere:reddit_shared_refresh'))}`);
@@ -283,7 +285,7 @@ for (const scenario of ['normal', 'delayed', 'expired']) test(`concurrent Reader
   const post = { id: 'freshpost', url, title: STORIES[0].title, author: 'reader', subreddit: 'news', subreddit_name_prefixed: 'r/news', permalink: '/r/news/comments/freshpost/article/', num_comments: 1, created_utc: now - 3600, score: 100 };
   const comment = { kind: 't1', data: { id: 'freshcomment', body: 'A shared live comment', author: 'reader', parent_id: 't3_freshpost', link_id: 't3_freshpost', created_utc: now - 60, replies: '' } };
   const original = scenario === 'expired' ? await readFile(new URL('../../HNewhere.user.js', import.meta.url), 'utf8') : '';
-  const seam = 'const held = await load(REDDIT_SHARED_REFRESH_KEY, null);';
+  const seam = 'const [held, sharedPage] = await Promise.all([load(REDDIT_SHARED_REFRESH_KEY, null), options.feedOnly ? null : load(SHARED_REDDIT_PAGE_PREFIX + page, null)]);';
   if (original) assert(original.includes(seam));
   const source = original ? original.replace(seam, `${seam}\n if (window.__pauseSharedClaim) { window.__sharedClaimPaused = true; await new Promise((resolve) => { window.__resumeSharedClaim = resolve; }); }`) : null;
   const app = await launchApp({ source, sharedStore: true, handler: 'Userscripts', tabs: true, topHosts: ['www.reddit.com', new URL(url).hostname], settings: { sources: { hn: true, reddit: true }, autoOpenSidebar: true, updateCheck: false, frontPageMode: 'sources' }, values: { 'HNewhere:reddit_read_window_notice': 2 }, responses: [
@@ -341,6 +343,7 @@ for (const scenario of ['normal', 'delayed', 'expired']) test(`concurrent Reader
       const key = [...app.store.keys()].find((item) => item.startsWith('HNewhere:storage_lock:reddit-refresh:'));
       assert(key, 'the first view holds the coordination lease');
       app.store.set(key, { ...app.store.get(key), expires: Date.now() - 1 });
+      await article.locator("#sidebar-more").click();
       await article.locator('#browse-home-sync').click();
       assert(await waitFor(() => opened.length > 0, 5000), 'the second view starts after expiry');
       await app.page.evaluate(() => { window.__pauseSharedClaim = false; window.__resumeSharedClaim(); });
@@ -348,10 +351,12 @@ for (const scenario of ['normal', 'delayed', 'expired']) test(`concurrent Reader
       app.store.delete('HNewhere:reddit_shared_refresh');
       app.store.delete('HNewhere:reddit_page_cache:framed.example.com/gc');
       Object.assign(app.slowGets, { key: 'HNewhere:reddit_shared_refresh', armed: true, afterRead: true, delays: [200, 700] });
+      await article.locator("#sidebar-more").click();
       await Promise.all([app.page.locator('#app-list-sync').click(), article.locator('#browse-home-sync').click()]);
     } else {
       await app.page.locator('#app-list-sync').click();
       assert(await waitFor(() => opened.length > 0, 5000));
+      await article.locator("#sidebar-more").click();
       await article.locator('#browse-home-sync').click();
     }
     assert(await waitFor(() => opened.length > 0 && opened.every((page) => page.isClosed()), 30000), 'the shared refresh opens and closes its tab');
@@ -366,6 +371,7 @@ for (const scenario of ['normal', 'delayed', 'expired']) test(`concurrent Reader
     assert(await waitFor(async () => /A later shared refresh/.test(await app.page.locator('#comments-content').textContent()), 20000));
     assert(await waitFor(() => opened.length === 2 && opened.every((page) => page.isClosed()), 15000));
     assert(await waitFor(() => app.store.get('HNewhere:reddit_shared_refresh')?.state === 'done', 10000));
+    await article.locator("#sidebar-more").click();
     await article.locator('#browse-home-sync').click();
     assert(await waitFor(async () => /A later shared refresh/.test(await article.locator('#comments-content').textContent()), 15000), 'a later Sidebar sync picks up the Reader refresh');
     assert.equal(opened.length, 2, 'a second view does not open Reddit after the first has just synced');
@@ -442,10 +448,10 @@ test('Reader Sync still requests a working Reddit feed after an individual discu
   const original = await readFile(process.env.BC_SCRIPT || new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
   const seam = 'renderAppList({ force: !sharedRefreshSince, redditReady }).finally(finishFeed),';
   assert(original.includes(seam));
-  const stagedFeed = 'if (!batch.reuseFresh && (batch.feedOnly || appState || isBrowsing(sidebarUI))) {';
+  const stagedFeed = 'paths.push(redditFrontPagePath(feed.target));';
   assert(original.includes(stagedFeed));
   const source = original.replace(seam, 'Promise.resolve(window.__holdDeniedThreadFeed).then(() => renderAppList({ force: !sharedRefreshSince, redditReady })).finally(finishFeed),')
-    .replace(stagedFeed,'if (!window.__skipStagedFeed && !batch.reuseFresh && (batch.feedOnly || appState || isBrowsing(sidebarUI))) {');
+    .replace(stagedFeed, 'if (!window.__skipStagedFeed) ' + stagedFeed);
   const app = await launchApp({ source, sharedStore: true, handler: 'Userscripts', tabs: true, topHosts: ['www.reddit.com'], settings: { sources: { hn: true, reddit: true }, updateCheck: false, frontPageMode: 'sources' }, values: { 'HNewhere:reddit_read_window_notice': 2 }, responses: [
     { match: (path) => path.includes('/api/posts/search'), json: { data: [post] } },
     { match: (path) => path.includes('/api/comments/tree'), json: { data: [comment] } },
@@ -534,7 +540,7 @@ test("the Reddit tab identifies its purpose and closes before local comment rend
   const now = Math.floor(Date.now() / 1000);
   const post = { id: 'freshpost', url, title: STORIES[0].title, author: 'reader', subreddit: 'news', subreddit_name_prefixed: 'r/news', permalink: '/r/news/comments/freshpost/article/', num_comments: 1, created_utc: now - 3600, score: 100 };
   const comment = { kind: 't1', data: { id: 'freshcomment', body: 'A live comment', author: 'reader', parent_id: 't3_freshpost', link_id: 't3_freshpost', created_utc: now - 60, replies: '' } };
-  const app = await launchApp({ source, appHost: new URL(url).hostname, sharedStore: true, handler: 'Userscripts', tabs: true, topHosts: ['www.reddit.com'], settings: { sources: { hn: false, reddit: true }, updateCheck: false, frontPageMode: 'sources' }, values: { 'HNewhere:reddit_read_window_notice': 2 }, responses: [
+  const app = await launchApp({ source, appHost: new URL(url).hostname, sharedStore: true, handler: 'Userscripts', tabs: true, topHosts: ['www.reddit.com'], settings: { sources: { hn: false, reddit: true }, updateCheck: false, frontPageMode: 'sources' }, values: { 'HNewhere:source_account:reddit': 'signed-in', 'HNewhere:reddit_read_window_notice': 2 }, responses: [
     { match: (path) => path.includes('/api/posts/search'), json: { data: [{ ...post, num_comments: 0 }] } },
     { match: (path) => path.includes('/api/comments/tree'), json: { data: [] } },
   ] });
@@ -605,6 +611,7 @@ test("Sidebar Sync closes its Reddit tab after requests, before local rendering 
     await app.page.goto(url);
     assert(await waitFor(async () => /updated/i.test(await app.page.locator('#header-subtitle').textContent()), 15000), 'initial discussion is ready');
     await app.page.evaluate(() => { window.__bcSlowRender = true; });
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(() => opened.length > 0, 10000), 'sync opens the Reddit tab');
     assert(await waitFor(async () => /rendering comments/i.test(await app.page.locator('#header-subtitle').textContent()), 15000));
@@ -683,7 +690,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} keeps loaded comments wh
     const archived = app.page.locator('#comments-content .comment[data-comment-id="reddit:archived"]');
     assert(await waitFor(async () => await archived.count() === 1, 15000));
     await archived.evaluate((element) => { window.__beforeRedditEnable = element; });
-    await app.page.locator('#reddit-read-modal .reddit-read-confirm').click();
+    await app.page.locator('#reddit-read-modal .notice-confirm').click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id="reddit:live"]').count() === 1, 20000));
     assert(await archived.evaluate((element) => element === window.__beforeRedditEnable), 'the original comment stays in place');
     assert.deepEqual(app.errors, []);
@@ -814,7 +821,7 @@ test("an oversized live thread falls back without losing other live discussions"
     assert(await waitFor(async () => await app.page.locator("#app-list-body .browse-title-link", { hasText: large.title }).count() > 0, 15000));
     assert(await waitFor(() => opened.length > 0 && opened.every((page) => page.isClosed()), 15000));
     await app.page.locator("#app-list-body .browse-title-link", { hasText: large.title }).first().click();
-    assert(await waitFor(async () => await app.page.locator("#panel.app-docked > .discussion-progress-strip").count() === 1, 15000), "Reader shows progress while discussions load");
+    assert(await waitFor(async () => await app.page.locator("#comments-content .discussion-progress-label").count() === 1, 15000), "Reader shows progress while discussions load");
     assert.doesNotMatch(await app.page.locator("#comments-content").textContent(), /keep the reddit tab open/i);
     assert(await waitFor(async () => (await app.page.locator("#comments-content").textContent()).includes("Recovered archive comment"), 20000));
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id="reddit:small"]').count() === 1, 20000), "a local size limit must not hide the next discussion");

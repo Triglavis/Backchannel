@@ -58,6 +58,7 @@ async function openReader({ sharedStore = false, accentColor, phone, phoneWidth 
 			frontPageMode: "topics", frontPageTopics: ["technology"],
 		},
 		values: {
+			"HNewhere:source_account:hn": "signed-in",
 			"HNewhere:app_browse_topics": byTopic,
 			"HNewhere:seen_comments": seen,
 			"HNewhere:app_panes": { list: true, discussion: true },
@@ -128,9 +129,9 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 	const topicHeader = page.locator(".app-topic-discussion-head");
 	await topicHeader.waitFor();
 	const sources = topicHeader.getByRole("button", { name: "Discussion sources" });
-	const compose = topicHeader.getByRole("button", { name: "Comment and note composer" });
+	const compose = topicHeader.getByRole("button", { name: "Write a comment" });
 	await compose.waitFor({ timeout: 3000 });
-	assert((await compose.boundingBox()).x > (await sources.boundingBox()).x);
+	assert((await compose.boundingBox()).x < (await sources.boundingBox()).x);
 	const iconStyle = (button) => button.evaluate((element) => {
 		const { backgroundColor, boxShadow, color } = getComputedStyle(element);
 		return { backgroundColor, boxShadow, color };
@@ -141,11 +142,11 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 	const topicMetrics = await measure(topicHeader);
 	assert.equal(topicMetrics.width, width);
 	assert(topicMetrics.height >= 44 && topicMetrics.height <= 60, JSON.stringify(topicMetrics));
-	assert.equal(await topicHeader.locator(".discussion-close").count(), 0);
+	assert(await topicHeader.locator(".app-discussion-close").isVisible());
 	const tabs = await topicHeader.locator(".discussion-switch").boundingBox();
 	const middle = await sort.boundingBox();
 	assert(tabs.x + tabs.width < (await sources.boundingBox()).x);
-	assert(middle.x > (await sources.boundingBox()).x && middle.x < (await compose.boundingBox()).x);
+	assert(middle.x < (await sources.boundingBox()).x && middle.x > (await compose.boundingBox()).x);
 	assert(Math.abs(middle.y + middle.height/2 - tabs.y - tabs.height/2) <= 1);
 	if (verifyPaint) await assertPaintedDivider(topicHeader, width, [220, 220, 210, 255]);
 	const idle = await iconStyle(compose);
@@ -164,7 +165,7 @@ for (const width of [320, 390]) test(`a ${width}px phone topic card exposes its 
 	assert.equal(await compose.getAttribute("aria-expanded"), "false");
 	await topicHeader.getByRole("heading", { name: "Discussion", exact: true }).tap();
 	assert.deepEqual(await iconStyle(compose), idle);
-	await page.locator("#app-bar-discussion").tap();
+	await topicHeader.locator(".app-discussion-close").tap();
 	await page.locator("#app-bar-back").tap();
 	await page.getByRole("tab", { name: "By link", exact: true }).tap();
 	const link = member(page, 0);
@@ -189,7 +190,6 @@ test("the phone Topic Article Discussion divider follows the selected Style them
 	await page.goto(base);
 	await card(page, 0).tap();
 	await articlePane(page).waitFor();
-	await page.locator("#app-bar-discussion").tap();
 	const header = page.locator(".app-topic-discussion-head");
 	await page.locator("#app-bar-expand").tap();
 	const style = page.locator("#app-bar-view");
@@ -200,11 +200,13 @@ test("the phone Topic Article Discussion divider follows the selected Style them
 		await style.tap();
 		await page.locator("#app-view-menu").getByRole("button", { name: theme, exact: true }).tap();
 		await style.tap();
+		await page.locator("#app-bar-discussion").tap();
 		const color = await header.evaluate((node) => getComputedStyle(node).borderBottomColor);
 		assert.equal(color, "rgb(" + channels.join(", ") + ")", theme + " colors the Discussion divider");
 		if (theme === "Gray" && process.env.ENGINE === "webkit") {
 			await assertPaintedDivider(header, width, [...channels, 255]);
 		}
+		await header.locator(".app-discussion-close").tap();
 	}
 	assert.deepEqual(app.errors, []);
 });
@@ -783,9 +785,9 @@ for (const phone of [false, true]) {
 		t.after(() => app.browser.close());
 		const { page } = app;
 		await page.goto(base);
-		const filter = page.locator(phone ? "#app-rail-interests" : '#app-rail [data-app-view="topic:technology"]');
+		const filter = page.locator('#app-rail [data-app-view="topic:technology"]');
+		if (phone) await page.locator("#app-show-sidebar").tap();
 		await filter.click();
-		if (phone) await page.locator("#app-list-body").getByRole("button", { name: "Technology", exact: true }).click();
 		const target = page.locator('[data-shared-topic="' + moreTopics[12].id + '"]');
 		await target.scrollIntoViewIfNeeded();
 		const offset = () => target.evaluate((node, phone) => phone ? window.scrollY : node.closest("#app-list-body").scrollTop, phone);
@@ -932,6 +934,7 @@ async function openSidebarHome({ byTopic = false, catalogStatus = 200, catalogGa
 }
 
 async function openSidebarLibrary(page) {
+	await page.locator("#sidebar-more").click();
 	await page.locator("#sidebar-library").click();
 	await page.locator("#panel.browsing").waitFor();
 	await page.locator("#browse-tab-collection").waitFor();
@@ -1304,14 +1307,14 @@ test("a page whose event isn't reliable shows nothing new", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
-async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [["hn:89101", 3, 0], ["hn:89102", 1, 0]], article = sidebarArticle, responses = [] } = {}) {
+async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [["hn:89101", 3, 0], ["hn:89102", 1, 0]], article = sidebarArticle, responses = [], appearance = {} } = {}) {
 	const fixture = {
 		nodes: [[harborWeek.id, "storyline", harborWeek.name, -1, 3, reliable, posts]],
 		pages: [[article.slice(8), 0]],
 	};
 	const app = await launchApp({
 		topHosts: [new URL(article).hostname], sharedStore: true,
-		settings: { sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"] },
+		settings: { sources: { hn: true }, autoOpenSidebar: true, updateCheck: false, sourceRefreshMinutes: 0, frontPageMode: "topics", frontPageTopics: ["technology"], ...appearance },
 		responses: [placementRoute(fixture), ...topicItemResponses(), ...responses],
 	});
 	app.page.setDefaultTimeout(8000);
@@ -1321,21 +1324,31 @@ async function openExtendedPage({ reliable = 1, reducedMotion = false, posts = [
 	return app;
 }
 
-const extendedLink = (page) => page.locator("#sidebar-discussion-tools .sidebar-extended-link");
+const extendedLink = (page) => page.locator("#comments > .sidebar-extended-link .sidebar-topic-link");
 
 test("Extended discussion opens the page's event and Discussion returns", async (t) => {
-	const app = await openExtendedPage();
+	const app = await openExtendedPage({ appearance: { theme: "dark", accentColor: "#6334b2" } });
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await extendedLink(page).waitFor();
-	assert.equal(await extendedLink(page).textContent(), "Extended discussion");
+	assert.equal(await extendedLink(page).textContent(), harborWeek.name);
 	const before = await page.locator("#comments-content .comment[data-comment-id]").count();
 	await extendedLink(page).click();
 	await sidebarTopic(page).getByRole("heading", { name: harborWeek.name, exact: true }).waitFor();
+	assert.equal(await sidebarTopic(page).locator(".app-topic-article").count(), 0);
+	assert(!app.requests.some(({ url }) => url.startsWith(api + "/article?")));
+	assert.equal(await sidebarTopic(page).locator(":scope > :first-child").textContent(), "Back to discussion for this page");
+	assert.equal(app.context.pages().length, 1);
+	const full = sidebarTopic(page).getByRole("link", { name: harborWeek.name });
+	assert.equal(new URL(await full.getAttribute("href")).searchParams.get("topic"), harborWeek.id);
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
 	assert.equal(await sidebarTopic(page).locator(".settings-notice").count(), 0);
 	assert.equal(await extendedLink(page).isVisible(), false);
-	await page.locator(".header-wordmark .wordmark-where").click();
+	const back = sidebarTopic(page).getByRole("button", { name: "Back to discussion for this page" });
+	await back.hover();
+	const colors = node => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color];
+	assert.deepEqual(await back.evaluate(colors), await page.locator("#discussion-comments").evaluate(colors));
+	await back.click();
 	await sidebarTopic(page).waitFor({ state: "detached" });
 	await waitFor(async () => (await page.locator("#comments-content .comment[data-comment-id]").count()) >= before);
 	await extendedLink(page).waitFor();
@@ -1387,7 +1400,8 @@ test("Related discussions in Sources turns related comments off", async (t) => {
 	const related = page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first();
 	await related.waitFor();
 	await page.locator("#sidebar-discussion-tools").getByRole("button", { name: "Sources", exact: true }).click();
-	const group = page.locator("#source-menu .source-group-head").filter({ hasText: "Related discussions" });
+	await page.locator('#source-menu [data-next="source:related"]').click();
+	const group = page.locator("#source-menu .source-group-head");
 	await group.waitFor();
 	await group.locator("input").uncheck();
 	await related.waitFor({ state: "hidden" });
@@ -1416,12 +1430,13 @@ test("a Sources filter on the page neither blanks a topic view nor is lost on re
 	const related = page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first();
 	await related.waitFor();
 	await sourcesButton(page).click();
-	await page.locator("#source-menu .source-group-head").filter({ hasText: "Related discussions" }).locator("input").uncheck();
+	await page.locator('#source-menu [data-next="source:related"]').click();
+	await page.locator("#source-menu .source-group-head input").uncheck();
 	await related.waitFor({ state: "hidden" });
 	await sourcesButton(page).click();
 	await extendedLink(page).click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
-	await page.locator(".header-wordmark .wordmark-where").click();
+	await sidebarTopic(page).getByRole("button", {name:"Back to discussion for this page"}).click();
 	await sidebarTopic(page).waitFor({ state: "detached" });
 	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	await page.waitForTimeout(500);
@@ -1436,11 +1451,12 @@ test("Sync inside a topic view leaves the page's own discussion as it was", asyn
 	await page.locator("#comments-content .comment").filter({ hasText: substantiveRelated.slice(0, 60) }).first().waitFor();
 	await extendedLink(page).click();
 	await page.locator("#comments-content .comment").filter({ hasText: topicComments[89101][0] }).waitFor();
+	await page.locator("#sidebar-more").click();
 	const sync = page.locator("#browse-home-sync");
 	await sync.click();
 	await waitFor(async () => (await sync.getAttribute("aria-busy")) !== "true", 10000);
 	await page.waitForTimeout(800);
-	await page.locator(".header-wordmark .wordmark-where").click();
+	await sidebarTopic(page).getByRole("button", {name:"Back to discussion for this page"}).click();
 	await sidebarTopic(page).waitFor({ state: "detached" });
 	await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 	await page.waitForTimeout(800);
@@ -1536,35 +1552,33 @@ test("a stored placement file from before event discussions is downloaded again"
 });
 
 
-test("the phone rail offers Interests after Collection and no pills row", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
+for (const phone of [true, false]) test((phone ? "the phone" : "the desktop") + " Sidebar lists each interest and source itself, with no separate Interests entry", async (t) => {
+	const app = await openReader(phone ? { phone, phoneWidth: 390 } : {});
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.goto(base);
 	await card(page, 0).waitFor();
-	const interests = page.locator("#app-rail-interests");
-	await interests.waitFor();
-	assert.equal(await interests.getAttribute("aria-label"), "Interests");
-	const order = await page.locator("#app-rail").evaluate((rail) => [...rail.querySelectorAll("#app-rail-search, [data-app-view], #app-rail-interests, #settings-toggle")]
-		.filter((node) => node.getClientRects().length).sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)
-		.map((node) => node.dataset.appView || node.id));
-	assert.deepEqual(order.slice(-2), ["app-rail-interests", "settings-toggle"], order.join(" "));
-	assert(order.indexOf("all") < order.indexOf("app-rail-interests"));
-	assert.equal(await page.locator("#app-list-tags").isVisible(), false);
+	if (phone) {
+		assert(await page.locator("#app-rail").isHidden());
+		await page.locator("#app-show-sidebar").tap();
+	}
+	const technology = page.locator('#app-rail [data-app-view="topic:technology"]');
+	await technology.waitFor();
+	const order = await page.locator("#app-rail").evaluate((rail) => [...rail.querySelectorAll(".rail-button")]
+		.filter((node) => node.getClientRects().length).map((node) => node.dataset.appView || node.id));
+	assert(order.indexOf("collection") > 0 && order.indexOf("collection") < order.indexOf("topic:technology"), order.join(" "));
+	assert.equal(await page.locator("#app-rail").getByText("Interests", { exact: true }).count(), 0);
+	assert.equal(await page.locator("#app-list-tags").count(), 0);
+	if (phone) {
+		await page.locator("#app-list-sync").waitFor();
+		assert(await page.locator("#app-toggle-sidebar").isHidden());
+	}
+	await technology.click();
+	assert(await waitFor(async () => (await technology.getAttribute("aria-pressed")) === "true"));
+	assert.equal(await page.locator("#app-list-heading-text").textContent(), "Technology");
 	assert.deepEqual(app.errors, []);
 });
 
-
-test("desktop Reader keeps its rail filters and shows no Interests item", async (t) => {
-	const app = await openReader();
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await page.locator('#app-rail [data-app-view="topic:technology"]').waitFor();
-	assert.equal(await page.locator("#app-rail-interests").isVisible(), false);
-	assert.deepEqual(app.errors, []);
-});
 
 const iconTip = (page) => page.locator(".app-tip.icon-tip");
 
@@ -1604,28 +1618,25 @@ test("an icon button in the Sidebar shows its name in a tooltip", async (t) => {
 	const { page } = app;
 	await page.locator("#minimize").hover();
 	await iconTip(page).waitFor();
-	assert.equal(await iconTip(page).textContent(), "Minimize");
+	assert.equal(await iconTip(page).textContent(), "Close Sidebar");
 	assert.deepEqual(app.errors, []);
 });
 
 const syncedLine = /^Last synced (just now|\d+ minutes? ago)$/;
 
-test("the phone title menu shows when the view last synced, as a line you can't choose", async (t) => {
+test("the phone Front Pages title is centered and Sync lives in the Sidebar", async (t) => {
 	const app = await openReader({ phone: true, phoneWidth: 390 });
 	t.after(() => app.browser.close());
 	const { page } = app;
 	await page.goto(base);
 	await card(page, 0).waitFor();
-	await page.locator("#app-list-heading-button").click();
-	const menu = page.locator("#app-row-menu");
-	const line = menu.locator(".app-menu-label");
-	await line.waitFor();
-	assert.match(await line.textContent(), syncedLine);
-	assert.equal(await line.getAttribute("role"), null);
-	assert(!(await menu.getByRole("menuitem").allTextContents()).some((text) => text.startsWith("Last synced")));
-	const names = await menu.locator(":scope > *").evaluateAll((nodes) => nodes.map((node) => node.textContent));
-	assert.match(names[0], syncedLine);
-	assert.equal(names[1], "Sync");
+	const heading = page.getByRole("heading", {name: "Front Pages", exact: true, level: 1});
+	await heading.tap();
+	assert(await page.locator("#app-row-menu").isHidden());
+	assert(await heading.evaluate(el => Math.abs(el.getBoundingClientRect().x + el.offsetWidth / 2 - innerWidth / 2) <= 1));
+	await page.locator("#app-show-sidebar").tap();
+	await page.locator("#app-list-sync").waitFor();
+	assert(await page.locator("#app-toggle-sidebar").isHidden());
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1641,15 +1652,14 @@ test("the desktop Sync tooltip in Reader says when the view last synced", async 
 	assert.deepEqual(app.errors, []);
 });
 
-test("the Sidebar Sync tooltip identifies discussion sync", async (t) => {
+test("the Sidebar More menu contains the refresh action", async (t) => {
 	const app = await openSidebarHome();
 	t.after(() => app.browser.close());
 	const { page } = app;
+	await page.locator("#sidebar-more").click();
 	const sync = page.locator("#browse-home-sync");
 	await sync.waitFor();
-	await sync.hover();
-	await iconTip(page).waitFor();
-	assert.match(await iconTip(page).textContent(), /^Sync/);
+	assert.equal(await sync.getAttribute("aria-label"), "Refresh");
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1756,45 +1766,6 @@ test("the phone Reader no longer carries the filter pills row", async (t) => {
 	assert.deepEqual(app.errors, []);
 });
 
-const interestRows = (page) => page.locator("#app-list-body .app-interest-card");
-
-async function openInterestsPage(page) {
-	await page.locator("#app-rail-interests").click();
-	await page.locator("#app-list-heading-text").filter({ hasText: "Interests" }).waitFor();
-	await interestRows(page).first().waitFor();
-}
-
-
-
-test("the Interests page title menu offers Sync and when it last synced", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await openInterestsPage(page);
-	await page.locator("#app-list-heading-button").click();
-	const menu = page.locator("#app-row-menu");
-	await menu.locator(".app-menu-label").waitFor();
-	const names = await menu.locator(":scope > *").evaluateAll((nodes) => nodes.map((node) => node.textContent));
-	assert.match(names[0], syncedLine);
-	assert.deepEqual(names.slice(1), ["Sync"]);
-	assert.deepEqual(app.errors, []);
-});
-
-test("widening past the phone layout on the Interests page goes to Front Pages", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await openInterestsPage(page);
-	await page.setViewportSize({ width: 1200, height: 800 });
-	await page.locator('#app-rail [data-app-view="all"][aria-pressed="true"]').waitFor();
-	assert.equal(await interestRows(page).count(), 0);
-	assert.deepEqual(app.errors, []);
-});
-
 test("the Sync tooltip shows its last-synced line as a hint below the label", async (t) => {
 	const app = await openReader();
 	t.after(() => app.browser.close());
@@ -1810,77 +1781,7 @@ test("the Sync tooltip shows its last-synced line as a hint below the label", as
 	assert.deepEqual(app.errors, []);
 });
 
-test("the phone Interests page shows each Front Page as a card led by its top story", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await openInterestsPage(page);
-	assert.deepEqual(await interestRows(page).evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label").replace(/\u00a0/g, " "))), ["Technology", "Hacker News"]);
-	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-	assert.equal(await page.locator('#app-rail [data-app-view="all"]').getAttribute("aria-pressed"), "false");
-	const technology = interestRows(page).first();
-	const headline = await technology.locator(".app-interest-headline").textContent();
-	await technology.click();
-	await page.locator("#app-list-heading-text").filter({ hasText: "Technology" }).waitFor();
-	await page.locator("#app-list-body .app-topic-name").first().waitFor();
-	assert.equal(await page.locator("#app-list-body .app-topic-name").first().textContent(), headline);
-	assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-	assert.deepEqual(app.errors, []);
-});
-
-test("an Interests card lays its eyebrow and headline over the picture at the larger size", async (t) => {
-	const app = await openReader({ phone: true, phoneWidth: 390 });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await card(page, 0).waitFor();
-	await openInterestsPage(page);
-	const box = await interestRows(page).first().evaluate((node) => {
-		const rect = (element) => element.getBoundingClientRect();
-		const cardBox = rect(node);
-		const eyebrow = node.querySelector(".app-interest-eyebrow");
-		const icon = eyebrow.querySelector("svg, .rail-hn");
-		const label = eyebrow.querySelector("span:last-child");
-		const headline = node.querySelector(".app-interest-headline");
-		const art = node.querySelector(".app-interest-art");
-		const inside = (inner) => inner.top >= cardBox.top && inner.bottom <= cardBox.bottom && inner.left >= cardBox.left && inner.right <= cardBox.right;
-		return {
-			height: cardBox.height, width: cardBox.width,
-			eyebrowInside: inside(rect(eyebrow)), headlineInside: inside(rect(headline)), artFills: rect(art).height >= cardBox.height - 1,
-			sameLine: Math.abs((rect(icon).top + rect(icon).bottom) / 2 - (rect(label).top + rect(label).bottom) / 2) < 3,
-			headlineSize: parseFloat(getComputedStyle(headline).fontSize), topicSize: parseFloat(getComputedStyle(document.body).fontSize),
-		};
-	});
-	assert(box.height >= 120, JSON.stringify(box));
-	assert(box.width >= 340, JSON.stringify(box));
-	assert(box.eyebrowInside && box.headlineInside && box.artFills, JSON.stringify(box));
-	assert(box.sameLine, JSON.stringify(box));
-	assert(box.headlineSize >= 17, JSON.stringify(box));
-	assert.deepEqual(app.errors, []);
-});
-
-test("an Interests card without a photo shows the Front Page's own icon as its art", async (t) => {
-	const app = await openSourcesReader({ phone: true });
-	t.after(() => app.browser.close());
-	const { page } = app;
-	await page.goto(base);
-	await page.locator("#app-list-body .browse-title-link").first().waitFor();
-	await openInterestsPage(page);
-	const hn = interestRows(page).filter({ has: page.locator(".rail-hn") }).first();
-	await hn.locator(".app-interest-art .rail-hn").waitFor();
-	assert.equal(await hn.locator(".app-topic-picture").count(), 0);
-	assert.match(await hn.locator(".app-interest-headline").textContent(), /\S/);
-	const colors = await hn.locator(".app-interest-eyebrow .rail-hn").evaluate((node) => ({ background: getComputedStyle(node).backgroundColor, text: getComputedStyle(node).color }));
-	assert.notEqual(colors.background, colors.text, JSON.stringify(colors));
-	const backgrounds = await interestRows(page).evaluateAll((cards) => cards.map((card) => getComputedStyle(card).backgroundColor));
-	assert.equal(backgrounds.length, 2);
-	assert.notEqual(backgrounds[0], backgrounds[1], JSON.stringify(backgrounds));
-	assert.deepEqual(app.errors, []);
-});
-
-test("By topic cards and Interests cards show topic titles without a leading #", async (t) => {
+test("By topic cards show topic titles without a leading #", async (t) => {
 	const app = await openReader({ phone: true, phoneWidth: 390 });
 	t.after(() => app.browser.close());
 	const { page } = app;
@@ -1889,27 +1790,36 @@ test("By topic cards and Interests cards show topic titles without a leading #",
 	const names = await page.locator("#app-list-body .app-topic-name").allTextContents();
 	assert(names.length > 0);
 	assert(names.every((name) => !name.startsWith("#")), names.join(" | "));
-	await openInterestsPage(page);
-	const headlines = await interestRows(page).locator(".app-interest-headline").allTextContents();
-	assert(headlines.length > 0);
-	assert(headlines.every((headline) => !headline.startsWith("#")), headlines.join(" | "));
 	assert.deepEqual(app.errors, []);
 });
 
-test("Extended discussion keeps its own small link style inside the header tools", async (t) => {
+test("The related coverage banner precedes the discussion and fits the Sidebar", async (t) => {
 	const app = await openExtendedPage();
 	t.after(() => app.browser.close());
-	const link = app.page.locator(".sidebar-extended-link");
+	const link = app.page.locator("#comments > .sidebar-extended-link");
 	await link.waitFor();
-	const style = await link.evaluate((node) => {
-		const computed = getComputedStyle(node);
-		const box = node.getBoundingClientRect();
-		return { size: computed.fontSize, radius: computed.borderTopLeftRadius, height: box.height, scroll: node.scrollWidth, client: node.clientWidth };
-	});
-	assert.equal(style.size, "12px", JSON.stringify(style));
-	assert.equal(style.radius, "0px", JSON.stringify(style));
-	assert(style.height < 24, JSON.stringify(style));
+	assert.match(await link.innerText(), /Backchannel topic article available/);
+	assert(await link.getByRole("button", { name: harborWeek.name }).isVisible());
+	assert.equal(await link.getByText("Explore related discussions").count(), 0);
+	const style = await link.evaluate(node => ({
+		before: node.nextElementSibling.id, scroll: node.scrollWidth, client: node.clientWidth,
+	}));
+	assert.equal(style.before, "comments-content");
 	assert(style.scroll <= style.client + 1, JSON.stringify(style));
+	const close = link.getByRole("button", { name: "Dismiss topic article" });
+	assert.deepEqual(await close.evaluate(el => [el.offsetWidth, el.offsetHeight]), [20, 20]);
+	await close.hover();
+	const colors = node => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color];
+	assert.deepEqual(await close.evaluate(colors), await app.page.locator("#discussion-comments").evaluate(colors));
+	await close.click();
+	assert(await link.isHidden());
+	assert.equal(await sidebarTopic(app.page).count(), 0);
+	await app.page.locator("#sidebar-more").click();
+	await app.page.locator("#browse-home-sync").click();
+	assert(await waitFor(async () => (await app.page.locator("#browse-home-sync").getAttribute("aria-busy")) !== "true", 10000));
+	assert(await link.isHidden(), "refreshing the same discussion keeps the banner dismissed");
+	await app.page.reload();
+	await extendedLink(app.page).waitFor();
 	assert.deepEqual(app.errors, []);
 });
 
@@ -1958,7 +1868,8 @@ test("Discussion stays reachable after opening the Backchannel tab from a relate
 	const { page } = app;
 	await openSidebarLibrary(page);
 	await page.locator("#panel.browsing").waitFor();
-	await page.locator(".header-wordmark .wordmark-where").click({ timeout: 3000 });
+	await page.locator("#sidebar-more").click();
+	await page.locator("#sidebar-library").click();
 	await page.locator("#panel:not(.browsing)").waitFor();
 	assert.equal(await page.locator("#comments-content .sidebar-topic .settings-notice").textContent(), relatedNotice);
 	assert.deepEqual(app.errors, []);
@@ -2023,8 +1934,10 @@ test("the Sidebar's no-discussion message is padded like its other empty states"
 	await message.waitFor({ state: "visible" });
 	assert.equal(await page.locator("#panel.browsing").count(), 0);
 	assert.deepEqual(app.context.pages(), [page]);
+	await page.locator("#sidebar-more").click();
 	await page.locator("#sidebar-library").click();
 	await page.locator("#panel.browsing").waitFor();
+	await page.locator("#sidebar-more").click();
 	await page.locator("#sidebar-library").click();
 	await message.waitFor({ state: "visible" });
 	assert.equal(await message.evaluate((node) => getComputedStyle(node).paddingLeft), "12px");

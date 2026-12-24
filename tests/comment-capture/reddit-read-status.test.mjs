@@ -126,7 +126,8 @@ for(const sourceName of ['Reddit','article','X']) test(`an old transport failure
 
 test('a genuine timeout after a successful Reddit refresh badges Refresh without a toast',{timeout:20000},async()=>{
   const source=(await readFile(process.env.BC_SCRIPT||new URL('../../HNewhere.user.js',import.meta.url),'utf8'))
-    .replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 2500;');
+    .replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 2500;')
+    .replace('const REDDIT_READ_ALIVE_TIMEOUT_MS = 30000;','const REDDIT_READ_ALIVE_TIMEOUT_MS = 1000;');
   const app=await launchApp({source,sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com'],...manualFeeds});
   let unavailable=false;
   let releaseIdentity;
@@ -198,4 +199,179 @@ test('a successful archive recovery resolves an older Reddit transport error',{t
     assert.equal(await app.page.locator('#toast').evaluate(node=>node.classList.contains('is-showing')),false,'successful fallback data also retires the obsolete transport warning');
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
+});
+
+test('Refresh is not badged for Reddit lookups that trying again cannot fix',{timeout:40000},async t=>{
+  const now=Math.floor(Date.now()/1000);
+  const story=(item,source,more={})=>({id:String(item.id),source,url:item.url,title:item.title,by:'fixture',score:17,time:now-3600,descendants:item.comments,...more});
+  const post={id:'known1',url:STORIES[8].url,title:STORIES[8].title,author:'fixture',subreddit:'news',permalink:'/r/news/comments/known1/article/',num_comments:1,created_utc:now-3600,score:17};
+  const app=await launchApp({sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com'],settings:manualFeeds.settings,values:{
+    ...manualFeeds.values,
+    'HNewhere:frontpage_feed:/hn/front/':{timestamp:Date.now(),status:'ok',stories:STORIES.slice(9,20).map(item=>story(item,'hn'))},
+    'HNewhere:frontpage_feed:/reddit/front/':{timestamp:Date.now(),status:'ok',stories:[story({...STORIES[8],id:post.id,comments:1},'reddit',{site:'r/news',permalink:'https://www.reddit.com'+post.permalink})]},
+  }});
+  t.after(()=>app.browser.close());
+  const lookups=[];
+  await app.context.route('https://www.reddit.com/**',route=>{
+    const {pathname}=new URL(route.request().url());
+    const html=body=>({contentType:'text/html',body});
+    if(pathname==='/')return route.fulfill(html('<title>Reddit fixture</title>')).catch(()=>{});
+    if(pathname==='/api/me.json')return route.fulfill({json:{data:{name:'fixture'}}}).catch(()=>{});
+    if(pathname==='/r/popular.json')return route.fulfill({json:{data:{children:[{kind:'t3',data:post}]}}}).catch(()=>{});
+    if(pathname.includes('/comments/'))return route.fulfill({json:[{data:{children:[{kind:'t3',data:post}]}},{data:{children:[{kind:'t1',data:{id:'reply1',body:'A readable Reddit reply',author:'fixture',parent_id:'t3_known1',link_id:'t3_known1',created_utc:now,replies:''}}]}}]}).catch(()=>{});
+    lookups.push(pathname);
+    return route.fulfill({status:403,...html('<body>Blocked by network security</body>')}).catch(()=>{});
+  });
+  const {page}=app;
+  const button=page.locator('#app-list-sync');
+  const open=async item=>{
+    await page.locator('#app-list-body .browse-title-link',{hasText:item.title}).first().click();
+    await page.locator('#app-discussion-meta .page-header-disclosure').waitFor();
+    assert(await waitFor(()=>app.store.get('HNewhere:reddit_shared_refresh')?.state==='done',9000));
+  };
+  const refresh=async()=>{
+    await button.click();
+    assert(await waitFor(async()=>await button.getAttribute('aria-description')==='Synced'&&await button.getAttribute('aria-busy')!=='true',12000),'the refresh reports success');
+    assert.equal(await button.getAttribute('data-issue'),null);
+  };
+  const unchecked=page.locator('#app-discussion-meta .source-menu .source-unchecked');
+  await page.goto('https://backchnnl.app/');
+  await open(STORIES[8]);
+  await refresh();
+  assert(await waitFor(async()=>await page.locator('#comments-content [data-comment-id="reddit:reply1"]').count()===1,8000),'the known Reddit thread is on screen');
+  await page.locator('#app-discussion-meta .page-header-disclosure').click();
+  assert.equal(await unchecked.count(),0,'a source with comments on screen is not also listed as unchecked');
+  await page.keyboard.press('Escape');
+  await open(STORIES[9]);
+  await refresh();
+  await page.locator('#app-discussion-meta .page-header-disclosure').click();
+  assert.match(await unchecked.innerText(),/Couldn’t Check\s+Reddit/i);
+  assert(lookups.length<=3,'blocked lookups are not repeated: '+lookups);
+  assert.deepEqual(app.errors,[]);
+});
+
+const resultPage=(...ids)=>`<!doctype html><title>Search</title><script>window.sources=['search-error-message','search-sdui-post']</script><main id="main-content">${ids.length?ids.map(id=>`<search-telemetry-tracker data-testid="search-sdui-post" data-thingid="t3_${id}"><a data-testid="post-title" href="/r/news/comments/${id}/article/">Result</a></search-telemetry-tracker>`).join(''):'<div data-testid="search-error-message">No results</div>'}</main>`;
+const challengePage=`<!doctype html><title>Reddit</title><script>window.sources=['search-error-message','search-sdui-post']</script><p>Checking your browser</p>`;
+const searchedPost=(id,article,more={})=>({id,url:article,title:'Found through search',author:'fixture',subreddit:'news',permalink:`/r/news/comments/${id}/article/`,num_comments:1,created_utc:Math.floor(Date.now()/1000)-3600,score:17,...more});
+const searchedThread=(id,post)=>[{data:{children:[{kind:'t3',data:post}]}},{data:{children:[{kind:'t1',data:{id:'reply_'+id,body:'A reply from '+id,author:'fixture',parent_id:'t3_'+id,link_id:'t3_'+id,created_utc:Math.floor(Date.now()/1000),replies:''}}]}}];
+
+for(const challenged of [false,true]) test(challenged?'a Reddit challenge page is reported as unchecked, not as no discussion':'an article found elsewhere loads its Reddit comments through the search page',{timeout:40000},async t=>{
+  const now=Math.floor(Date.now()/1000);
+  const app=await launchApp({sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com'],settings:manualFeeds.settings,values:{
+    ...manualFeeds.values,
+    'HNewhere:frontpage_feed:/hn/front/':{timestamp:Date.now(),status:'ok',stories:STORIES.slice(8,20).map(item=>({id:String(item.id),source:'hn',url:item.url,title:item.title,by:'fixture',score:17,time:now-3600,descendants:item.comments}))},
+  }});
+  t.after(()=>app.browser.close());
+  const {page}=app,paths=[],posts={one1:searchedPost('one1',STORIES[8].url),two2:searchedPost('two2',STORIES[8].url,{subreddit:'science',permalink:'/r/science/comments/two2/article/'})};
+  await app.context.route('https://www.reddit.com/**',route=>{
+    const {pathname,search}=new URL(route.request().url());
+    const html=(body,status=200)=>route.fulfill({status,contentType:'text/html; charset=UTF-8',body}).catch(()=>{});
+    const json=body=>route.fulfill({json:body}).catch(()=>{});
+    if(pathname==='/')return html('<title>Reddit fixture</title>');
+    if(pathname==='/api/me.json')return json({data:{name:'fixture'}});
+    if(pathname==='/r/popular.json')return json({data:{children:[]}});
+    paths.push(pathname);
+    if(pathname==='/search/')return html(challenged?challengePage:decodeURIComponent(search).includes(new URL(STORIES[8].url).pathname)?resultPage('one1'):resultPage());
+    if(pathname==='/duplicates/one1.json')return json([{data:{children:[{kind:'t3',data:posts.one1}]}},{data:{children:[{kind:'t3',data:posts.two2}]}}]);
+    const id=/\/comments\/([a-z0-9]+)/.exec(pathname)?.[1];
+    return id?json(searchedThread(id,posts[id])):html('<body>Blocked by network security</body>',403);
+  });
+  const settled=()=>waitFor(()=>app.store.get('HNewhere:reddit_shared_refresh')?.state==='done',9000);
+  const open=async item=>{
+    await page.locator('#app-list-body .browse-title-link',{hasText:item.title}).first().click();
+    await page.locator('#app-discussion-meta .page-header-disclosure').waitFor();
+    assert(await settled());
+  };
+  const unchecked=page.locator('#app-discussion-meta .source-menu .source-unchecked');
+  await page.goto('https://backchnnl.app/');
+  await open(STORIES[8]);
+  if(challenged){
+    assert(paths.includes('/search/'));
+    await page.locator('#app-discussion-meta .page-header-disclosure').click();
+    assert.match(await unchecked.innerText(),/Couldn’t Check\s+Reddit/i);
+  }else{
+    for(const id of ['one1','two2'])assert(await waitFor(async()=>await page.locator(`#comments-content [data-comment-id="reddit:reply_${id}"]`).count()===1,8000),id+' is on screen: '+paths);
+    await page.locator('#app-discussion-meta .page-header-disclosure').click();
+    assert.equal(await unchecked.count(),0);
+    await page.keyboard.press('Escape');
+    paths.length=0;
+    await open(STORIES[9]);
+    assert(await waitFor(()=>paths.includes('/search/'),8000));
+    await page.locator('#app-discussion-meta .page-header-disclosure').click();
+    assert.equal(await unchecked.count(),0,'an article Reddit has no thread for was still checked');
+    assert.deepEqual(paths,['/search/'],'one request answers for an article with no Reddit thread');
+  }
+  await page.keyboard.press('Escape');
+  const button=page.locator('#app-list-sync');
+  await button.click();
+  assert(await waitFor(async()=>await button.getAttribute('aria-description')==='Synced'&&await button.getAttribute('aria-busy')!=='true',12000),'the refresh reports success');
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Reddit comments load and Refresh succeeds while stored values are slow',{timeout:60000},async t=>{
+  const now=Math.floor(Date.now()/1000),article=STORIES[8];
+  const app=await launchApp({sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com'],settings:manualFeeds.settings,values:{
+    ...manualFeeds.values,
+    'HNewhere:frontpage_feed:/hn/front/':{timestamp:Date.now(),status:'ok',stories:STORIES.slice(8,20).map(item=>({id:String(item.id),source:'hn',url:item.url,title:item.title,by:'fixture',score:17,time:now-3600,descendants:item.comments}))},
+  }});
+  t.after(()=>app.browser.close());
+  await app.context.addInitScript(()=>{
+    const store=window.__gmStore;
+    window.__gmStore=async(...args)=>{await new Promise(resolve=>setTimeout(resolve,150));return store(...args)};
+  });
+  const {page}=app,paths=[],post=searchedPost('one1',article.url);
+  await app.context.route('https://www.reddit.com/**',route=>{
+    const {pathname}=new URL(route.request().url());
+    const html=(body,status=200)=>route.fulfill({status,contentType:'text/html; charset=UTF-8',body}).catch(()=>{});
+    const json=body=>route.fulfill({json:body}).catch(()=>{});
+    if(pathname==='/')return html('<title>Reddit fixture</title>');
+    if(pathname==='/api/me.json')return json({data:{name:'fixture'}});
+    if(pathname==='/r/popular.json')return json({data:{children:[]}});
+    paths.push(pathname);
+    if(pathname==='/search/')return html(resultPage('one1'));
+    if(pathname==='/duplicates/one1.json')return json([{data:{children:[{kind:'t3',data:post}]}},{data:{children:[]}}]);
+    return pathname.includes('/comments/one1')?json(searchedThread('one1',post)):html('<body>Blocked by network security</body>',403);
+  });
+  await page.goto('https://backchnnl.app/');
+  const row=page.locator('#app-list-body .browse-title-link',{hasText:article.title}).first(),refresh=page.locator('#app-list-sync');
+  await row.waitFor();
+  await page.waitForTimeout(1000);
+  await row.click();
+  await refresh.click();
+  assert(await waitFor(async()=>await page.locator('#comments-content [data-comment-id="reddit:reply_one1"]').count()===1,14000),'the Reddit reply is on screen: '+paths);
+  assert(await waitFor(async()=>await refresh.getAttribute('aria-busy')!=='true',25000),'the refresh finishes');
+  assert.equal(await refresh.getAttribute('data-issue'),null,'a refresh that reuses a finished read is not badged');
+  assert.equal(paths.filter(path=>path==='/search/').length,1,'the finished read is reused: '+paths);
+  assert(!JSON.stringify(app.store.get('HNewhere:reddit_shared_refresh')).includes(post.title),'the record that survives Clear Cache holds no thread details');
+  assert.deepEqual(app.errors,[]);
+});
+
+test('other script managers read the Reddit search page directly',{timeout:20000},async t=>{
+  const article=STORIES[0].url,post=searchedPost('one1',article);
+  const on=path=>url=>new URL(url).hostname==='www.reddit.com'&&new URL(url).pathname.startsWith(path);
+  const app=await launchApp({appHost:new URL(article).hostname,handler:'Tampermonkey',settings:{sources:{hn:false,reddit:true},updateCheck:false},responses:[
+    {match:on('/search/'),headers:'content-type: text/html; charset=UTF-8',text:resultPage('one1')},
+    {match:on('/duplicates/one1.json'),json:[{data:{children:[{kind:'t3',data:post}]}},{data:{children:[]}}]},
+    {match:on('/comments/one1'),json:searchedThread('one1',post)},
+    {match:on('/r/news/comments/one1'),json:searchedThread('one1',post)},
+    {match:on('/'),status:403,headers:'content-type: text/html',text:'<body>Blocked by network security</body>'},
+  ]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(article);
+  await app.page.locator('#hn-restore-button, #hn-collapse-button').click({timeout:10000});
+  assert(await waitFor(async()=>await app.page.locator('#comments-content [data-comment-id="reddit:reply_one1"]').count()===1,10000));
+  assert.deepEqual(app.errors,[]);
+});
+
+for(const blocked of [true,false]) test(`a page with no discussions says ${blocked?'when Reddit could not be checked':'only that none were found'}`,{timeout:20000},async t=>{
+  const app=await launchApp({appHost:new URL(STORIES[0].url).hostname,handler:'Tampermonkey',settings:{sources:{hn:false,reddit:true},updateCheck:false},responses:[
+    {match:url=>new URL(url).hostname==='www.reddit.com',...(blocked?{status:403,headers:'content-type: text/html',text:'<body>Blocked by network security</body>'}:{json:{data:{children:[]}}})},
+  ]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(STORIES[0].url);
+  await app.page.locator('#hn-submit-button').click({timeout:10000});
+  const empty=app.page.locator('#comments-content .no-discussion');
+  await empty.waitFor({timeout:10000});
+  const wanted=blocked?/No discussion found for this page yet\. Reddit couldn't be checked\.$/:/^No discussion found for this page yet\.$/;
+  assert(await waitFor(async()=>wanted.test((await empty.textContent()).trim()),6000),await empty.textContent());
 });

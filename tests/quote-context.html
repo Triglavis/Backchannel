@@ -125,7 +125,7 @@ test("a prefix picks the first occurrence", () => {
 		prefix: "The committee met on Tuesday. ",
 	});
 	assert(Boolean(hit), "anchored");
-	assertEqual(hit.startRaw < index.rawPoints.length, true, "has a raw start");
+	assertEqual(hit.startRaw < index.rawText.length, true, "has a raw start");
 	assert(
 		hit.contextMatched === "prefix" || hit.contextMatched === "both",
 		"matched on the prefix, got " + hit.contextMatched,

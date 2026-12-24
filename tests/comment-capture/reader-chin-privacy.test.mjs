@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {openSettings, launchApp, STORIES, waitFor} from './harness.mjs';
 
 const siteHTML = await readFile(new URL('../../site/index.html', import.meta.url), 'utf8');
 // Standalone mark from https://triglavis.com/, retrieved 17 November 2026.
@@ -202,7 +202,7 @@ test('desktop resizing, article changes, and phone proxies keep the current arti
     await app.page.locator('#app-bar-discussion').click();
     assert(await waitFor(async () => (await app.page.locator('#app').getAttribute('data-stage')) === 'discussion', 2500));
     await app.page.locator('#panel').evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished.catch(() => {}))));
-    await app.page.locator('#app-bar-discussion').click();
+    await app.page.locator('#panel .app-discussion-close').click();
     assert(await waitFor(async () => (await app.page.locator('#app').getAttribute('data-stage')) === 'article', 2500));
 
     await app.page.setViewportSize({width: 1600, height: 950});
@@ -233,7 +233,7 @@ for (const fixture of [
     }));
     try {
       await app.page.goto(fixture.reader ? 'https://backchnnl.app/' : STORIES[0].url);
-      await app.page.locator('#settings-toggle').click();
+      await openSettings(app.page);
       await app.page.locator('[data-settings-section="general"]').click();
       await app.page.locator('#settings-cache-clear').waitFor({timeout: 3000});
       await app.page.locator('[data-settings-section="disclosures"]').click();

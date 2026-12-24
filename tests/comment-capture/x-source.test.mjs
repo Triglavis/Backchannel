@@ -49,7 +49,7 @@ const xSearchHTML=(article)=>`<!doctype html><html><body>
 </body></html>`;
 
 async function readerCheckFinished(app){
-  assert(await waitFor(async()=>await app.page.locator('#app-discussion-meta .app-sources-sync').count()>0&&await app.page.locator('#app-discussion-meta .app-sources-sync').getAttribute('aria-busy')!=='true'&&await app.page.locator('.discussion-progress-strip:not([aria-hidden="true"])').count()===0,15000),'the source checks finish');
+  assert(await waitFor(async()=>await app.page.locator('#app-discussion-meta .app-sources-sync').count()>0&&await app.page.locator('#app-discussion-meta .app-sources-sync').getAttribute('aria-busy')!=='true'&&await app.page.locator('.page-header-disclosure[aria-busy=true]').count()===0,15000),'the source checks finish');
 }
 
 test('an explicit X restriction pauses searches and recovers when X confirms account access', {timeout:30000}, async t => {
@@ -84,6 +84,33 @@ test('an explicit X restriction pauses searches and recovers when X confirms acc
   assert.equal(app.store.get(key), 'restricted');
   await account.goto('https://x.com/settings/account');
   assert(await waitFor(() => app.store.get(key) === 'signed-in'));
+});
+
+for (const [review, before] of [['restriction', null], ['restriction', 'signed-out'], ['verification request', null]])
+test(`an X ${review} seen on x.com starts no searches for someone ${before ? 'signed out' : 'who never signed in from Backchannel'}`, {timeout:30000}, async t => {
+  const app = await launchApp({sharedStore:true, tabs:true, topHosts:['x.com'],
+    settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(() => app.browser.close());
+  const key = 'HNewhere:source_account:x';
+  if (before) app.store.set(key, before); else app.store.delete(key);
+  let searches = 0;
+  await app.context.route('https://x.com/**', route => {
+    const {pathname} = new URL(route.request().url());
+    if (pathname === '/search') searches++;
+    return route.fulfill({contentType:'text/html', body:'<button data-testid="DashButton_ProfileIcon_Link">Account</button>' +
+      (pathname === '/settings/account' ? '<a href="/settings/password">Password</a><a href="/settings/deactivate">Deactivate</a>'
+        : pathname === '/home' ? '<div role="alert">Your account has been locked</div>' : '')});
+  });
+  const visit = await app.context.newPage();
+  await visit.goto('https://x.com/' + (review === 'restriction' ? 'home' : 'account/access'));
+  await visit.waitForTimeout(700);
+  await visit.goto('https://x.com/settings/account');
+  await waitFor(() => app.store.get(key) === 'signed-in', 1500);
+  assert.notEqual(app.store.get(key), 'signed-in');
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.locator('#app-list-body .browse-title-link').first().click();
+  await readerCheckFinished(app);
+  assert.equal(searches, 0);
 });
 
 test('X reload errors badge Settings and Content without a Timeline notice', {timeout:30000}, async t => {
@@ -307,7 +334,7 @@ test('a blocked X helper leaves the other sources readable without a search noti
   } finally {await app.browser.close()}
 });
 
-test('Reader verifies the article against the public X embed when syndication returns an empty object', {timeout:30000}, async (t) => {
+for (const refused of [false, true]) test('Reader verifies the article against the public X embed when syndication ' + (refused ? 'refuses every request' : 'returns an empty object'), {timeout:30000}, async (t) => {
   const article = STORIES[0].url;
   const post = 'https://twitter.com/alice/status/101';
   const embed = {
@@ -317,7 +344,7 @@ test('Reader verifies the article against the public X embed when syndication re
   const app = await launchApp({sharedStore: true, tabs: true, topHosts: ['x.com'],
     settings: {sources: {hn: true, x: true}, frontPageMode: 'sources', updateCheck: false},
     responses: [
-      {match: url => url.startsWith('https://cdn.syndication.twimg.com/'), json: {}},
+      {match: url => url.startsWith('https://cdn.syndication.twimg.com/'), ...(refused ? {status: 403, json: {error: 'Forbidden.'}} : {json: {}})},
       {match: url => url.startsWith('https://publish.x.com/oembed?'), json: embed},
     ],
   });
@@ -393,12 +420,12 @@ test('X public embed verification rejects mismatched posts and honors explicit d
     const article = 'https://example.org/story';
     const base = {type: 'rich', url: post, author_url: 'https://x.com/alice',
       html: '<blockquote class="twitter-tweet"><p>Public text</p><a href="' + post + '">Date</a></blockquote>'};
-    const verify = async (syndicationStatus, syndication, embed) => {
+    const verify = async (syndicationStatus, syndication, embed, embedStatus = 200) => {
       let embedRequests = 0;
       GM.xmlHttpRequest = options => {
         const useEmbed = options.url.startsWith('https://publish.x.com/');
         if (useEmbed) embedRequests++;
-        options.onload({status: useEmbed ? 200 : syndicationStatus, responseText: JSON.stringify(useEmbed ? embed : syndication)});
+        options.onload({status: useEmbed ? embedStatus : syndicationStatus, responseText: JSON.stringify(useEmbed ? embed : syndication)});
       };
       return {post: await globalThis.verifyXPost('101', 'alice'), embedRequests};
     };
@@ -410,14 +437,18 @@ test('X public embed verification rejects mismatched posts and honors explicit d
       await verify(200, {__typename: 'TweetTombstone'}, base),
       await verify(200, {__typename: 'TweetUnavailable'}, base),
       await verify(200, {id_str: '101', text: 'Restricted post', user: {screen_name: 'alice', protected: true}}, base),
-      await verify(403, {}, base),
       await verify(404, {}, base),
       await verify(429, {}, base),
+      await verify(403, {error: 'Forbidden.'}, base),
+      await verify(403, {error: 'Forbidden.'}, base, 403),
+      await verify(403, {error: 'Forbidden.'}, {...base, author_url: 'https://twitter.com/mallory'}),
     ];
   });
   assert.deepEqual(cases.slice(0, 3), Array(3).fill({post: null, embedRequests: 1}));
   assert.deepEqual(cases[3], {post: {text: 'Public text', links: [], parentId: null}, embedRequests: 1});
-  assert.deepEqual(cases.slice(4), Array(6).fill({post: null, embedRequests: 0}));
+  assert.deepEqual(cases.slice(4, 9), Array(5).fill({post: null, embedRequests: 0}));
+  assert.deepEqual(cases[9], {post: {text: 'Public text', links: [], parentId: null}, embedRequests: 1}, 'a closed syndication service leaves the public embed to decide');
+  assert.deepEqual(cases.slice(10), Array(2).fill({post: null, embedRequests: 1}), 'the public embed still refuses a private or mismatched post');
 });
 
 test('X verification finishes when a manager never calls its request callbacks', {timeout:30000}, async()=>{
@@ -496,6 +527,7 @@ test('X is discovered in the article sidebar and refreshed by Sync', {timeout:45
     await comment.waitFor({timeout:20000});
     assert.match(await comment.innerText(),/First public post/);
     response.json.text='Updated public post';
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(async()=>/Updated public post/.test(await comment.innerText().catch(()=>'')),15000),'Sync refreshes the X post');
     assert.equal(await comment.count(),1,'refresh does not duplicate a post');
@@ -553,6 +585,7 @@ test('a failed X refresh quietly keeps the previously displayed post', {timeout:
       await route.fulfill({status:200,contentType:'text/html',body:xSearchHTML(article)});
     });
     await app.page.goto(article);
+    await app.page.locator("#sidebar-more").click();
     const sync=app.page.locator('#browse-home-sync');
     await sync.waitFor({timeout:10000});
     showSearch.resolve();
@@ -634,4 +667,140 @@ test('a failed X search uses the normal empty state when no source finds a discu
     assert.match(await app.page.locator('#comments-content .no-discussion').textContent(),/No discussion found for this page yet/);
     assert.equal(await app.page.locator('#comments-content .x-source-notice').count(),0);
   } finally {await app.browser.close()}
+});
+
+for (const failed of [false, true]) test(failed ? 'a Refresh that X refuses is badged' : 'a Refresh that loads X posts succeeds without a badge', {timeout:30000}, async t => {
+  const article=STORIES[0].url;
+  const app=await launchApp({sharedStore:true,tabs:true,topHosts:['x.com'],settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false},responses:[{match:url=>url.startsWith('https://cdn.syndication.twimg.com/'),status:200,json:{id_str:'101',user:{screen_name:'alice'},text:'A public post about this article',entities:{urls:[{expanded_url:article}]}}}]});
+  t.after(()=>app.browser.close());
+  let refusing=false;
+  await app.context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html',body:refusing?'<main data-testid="primaryColumn"><div data-testid="error-detail">Something went wrong. Try reloading.</div></main>':xSearchHTML(article)}));
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.locator('#app-list-body .browse-title-link').first().click();
+  await app.page.locator('#comments-content .comment[data-comment-id="x:101"]').waitFor({timeout:20000});
+  await readerCheckFinished(app);
+  refusing=failed;
+  const refresh=app.page.locator('#app-list-sync');
+  await refresh.click();
+  assert(await waitFor(async()=>await refresh.getAttribute('aria-busy')==='true',4000),'Refresh starts');
+  assert(await waitFor(async()=>await refresh.getAttribute('aria-busy')!=='true',20000),'Refresh finishes');
+  assert.equal(await app.page.locator('#comments-content .comment[data-comment-id="x:101"]').count(),1,'the X post stays on screen');
+  assert.equal(await refresh.getAttribute('data-issue')!==null,failed);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('a signed-out X search asks for sign-in promptly when X drops the helper address', {timeout:30000}, async t => {
+  const app=await launchApp({sharedStore:true,tabs:true,topHosts:['x.com'],settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  await app.context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body><main></main><script>setTimeout(()=>history.replaceState(null,"","/i/jf/onboarding/web?mode=login"),900)</script></body></html>'}));
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.locator('#app-list-body .browse-title-link').first().click();
+  assert(await waitFor(async()=>app.store.get('HNewhere:source_account:x')==='signed-out',7000),'the account is reported as signed out');
+  assert(await waitFor(async()=>app.context.pages().every(page=>!page.url().startsWith('https://x.com/')),7000),'the helper tab closes');
+  await readerCheckFinished(app);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('an X helper tab opened to another page is left to the reader', {timeout:30000}, async t => {
+  const app=await launchApp({sharedStore:true,tabs:true,topHosts:['x.com'],settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  await app.context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body><main></main><script>setTimeout(()=>history.pushState(null,"","/home"),900)</script></body></html>'}));
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.locator('#app-list-body .browse-title-link').first().click();
+  assert(await waitFor(async()=>app.context.pages().some(page=>page.url()==='https://x.com/home'),7000),'the tab moves on');
+  await new Promise(resolve=>setTimeout(resolve,2500));
+  assert(app.context.pages().some(page=>page.url()==='https://x.com/home'),'the tab stays open');
+  assert.notEqual(app.store.get('HNewhere:source_account:x'),'signed-out');
+});
+
+test('signed-out X still shows posts the article links to and offers sign-in for the rest', {timeout:45000}, async t => {
+  const article=STORIES[1].url;
+  const cited='https://x.com/Writer/status/90';
+  const html=articleFor(article).html.replace('</article>','<p>Response from <a href="'+cited+'">the writer</a>.</p></article>');
+  const embed=(url,text)=>({type:'rich',url,author_url:url.replace(/\/status.*/,''),html:'<blockquote class="twitter-tweet"><p>'+text+' <a href="'+article+'">article</a>.</p><a href="'+url+'">Date</a></blockquote>'});
+  const app=await launchApp({sharedStore:true,tabs:true,topHosts:['x.com'],handler:'Userscripts',values:{'HNewhere:source_account:x':'signed-out'},
+    settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false},
+    responses:[
+      {match:url=>url===article,text:html,headers:'content-type: text/html\r\nx-frame-options: DENY'},
+      {match:url=>url.startsWith('https://cdn.syndication.twimg.com/'),status:403,json:{error:'Forbidden.'}},
+      {match:url=>url.startsWith('https://publish.x.com/oembed?')&&url.includes('status%2F90'),json:embed(cited,'Read this')},
+      {match:url=>url.startsWith('https://publish.x.com/oembed?')&&url.includes('status%2F101'),json:embed('https://x.com/alice/status/101','Found by searching')},
+    ]});
+  t.after(()=>app.browser.close());
+  let opened=0;
+  app.context.on('page',()=>opened++);
+  await app.context.route('https://x.com/**',route=>route.fulfill({contentType:'text/html',body:new URL(route.request().url()).pathname==='/i/flow/login'?
+    '<button data-testid="AppTabBar_Profile_Link">Account</button>':xSearchHTML(article)}));
+  const {page}=app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').nth(1).click();
+  const post=id=>page.locator('#comments-content .comment[data-comment-id="x:'+id+'"]');
+  await post(90).waitFor({timeout:12000});
+  await readerCheckFinished(app);
+  const refresh=page.locator('#app-list-sync');
+  await refresh.click();
+  assert(await waitFor(async()=>await refresh.getAttribute('aria-busy')==='true',4000),'Refresh starts');
+  assert(await waitFor(async()=>await refresh.getAttribute('aria-busy')!=='true',20000),'Refresh finishes');
+  assert.equal(await refresh.getAttribute('data-issue'),null,'a signed-out search is not a failed refresh');
+  assert.equal(await page.locator('#settings-toggle[data-source-warning]').count(),0,'X without an account needs no attention');
+  assert.equal(opened,0,'no X tab opens while signed out');
+  await page.locator('#app-discussion-meta .page-header-disclosure').click();
+  const signIn=page.getByRole('button',{name:'Sign in to search X',exact:true});
+  await signIn.waitFor({timeout:3000});
+  assert.equal(await page.locator('#app-discussion-meta .source-failures').count(),0,'X is not listed as failed');
+  await signIn.click();
+  await page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
+  await post(101).waitFor({timeout:15000});
+  assert.equal(await post(90).count(),1,'the linked post stays');
+  assert.equal(app.store.get('HNewhere:source_account:x'),'signed-in');
+  await readerCheckFinished(app);
+  await page.locator('#app-discussion-meta .page-header-disclosure').click();
+  assert(await signIn.isHidden(),'the offer goes away once signed in');
+  assert.deepEqual(app.errors,[]);
+});
+
+test('a page nobody has posted offers X search to a signed-out reader and searches after sign-in', {timeout:45000}, async t => {
+  const article='https://unknown.example.com/article';
+  const app=await launchApp({appHost:'unknown.example.com',sharedStore:true,tabs:true,topHosts:['x.com'],handler:'Userscripts',values:{'HNewhere:source_account:x':'signed-out','HNewhere:x_account_notice':false},
+    settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false},
+    responses:[
+      {match:url=>url.startsWith('https://cdn.syndication.twimg.com/'),status:403,json:{error:'Forbidden.'}},
+      {match:url=>url.startsWith('https://publish.x.com/oembed?'),json:{type:'rich',url:'https://x.com/alice/status/101',author_url:'https://x.com/alice',
+        html:'<blockquote class="twitter-tweet"><p>Found by searching <a href="'+article+'">article</a>.</p><a href="https://x.com/alice/status/101">Date</a></blockquote>'}},
+    ]});
+  t.after(()=>app.browser.close());
+  await app.context.route(article,route=>route.fulfill({contentType:'text/html',body:'<html><head><title>Unposted</title></head><body><p>Text</p></body></html>'}));
+  await app.context.route('https://x.com/**',route=>route.fulfill({contentType:'text/html',body:new URL(route.request().url()).pathname==='/i/flow/login'?
+    '<button data-testid="AppTabBar_Profile_Link">Account</button>':xSearchHTML(article)}));
+  await app.page.goto(article);
+  await app.page.locator('#hn-submit-button').click({timeout:15000});
+  const empty=app.page.locator('#comments-content .no-discussion');
+  await empty.waitFor();
+  assert.match(await empty.textContent(),/^No discussion found for this page yet\./);
+  await empty.getByRole('button',{name:'Sign in to search X',exact:true}).click({timeout:5000});
+  await app.page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
+  await app.page.locator('#comments-content .comment[data-comment-id="x:101"]').waitFor({timeout:15000});
+  assert.equal(await empty.count(),0);
+  assert.equal(app.store.get('HNewhere:source_account:x'),'signed-in');
+  assert.equal(app.store.get('HNewhere:x_account_notice'),true,'the warning before signing in is not repeated');
+  assert.deepEqual(app.errors,[]);
+});
+
+for (const [name, saved] of [['signed out', {'HNewhere:source_account:x': 'signed-out'}], ['unknown', {'HNewhere:source_account:x': null}]])
+test(`visiting X while signed in does not start searches when the account is ${name}`, {timeout:30000}, async t => {
+  const app=await launchApp({sharedStore:true,tabs:true,topHosts:['x.com'],handler:'Userscripts',values:saved,
+    settings:{sources:{hn:true,x:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const paths=[];
+  await app.context.route('https://x.com/**',route=>{paths.push(new URL(route.request().url()).pathname);return route.fulfill({contentType:'text/html',body:'<button data-testid="AppTabBar_Profile_Link">Account</button>'});});
+  const visit=await app.context.newPage();
+  await visit.goto('https://x.com/home');
+  await visit.waitForTimeout(700);
+  await visit.close();
+  assert.notEqual(app.store.get('HNewhere:source_account:x'),'signed-in');
+  await app.page.goto('https://backchnnl.app/');
+  await app.page.locator('#app-list-body .browse-title-link').first().click();
+  await readerCheckFinished(app);
+  assert.deepEqual(paths,['/home'],'the account is used only after the warning');
+  assert.deepEqual(app.errors,[]);
 });

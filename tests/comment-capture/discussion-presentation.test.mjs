@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {articleFor, launchApp, STORIES, NOW, waitFor} from './harness.mjs';
+import {articleFor, launchApp, sidebarComposer, STORIES, NOW, waitFor} from './harness.mjs';
 import {discussionFixture} from './fixtures.mjs';
 
 const url=STORIES[0].url;
 const redditValues={'HNewhere:reddit_tier':{tier:'archive',timestamp:Date.now()}};
 
 async function settled(app){
-  assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id]').count()>0&&await app.page.locator('#comments-content .discussion-loading').count()===0&&await app.page.locator('.discussion-progress-strip:not([aria-hidden="true"])').count()===0,15000),'the discussion finishes rendering');
+  assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id]').count()>0&&await app.page.locator('#comments-content .discussion-loading').count()===0&&await app.page.locator('.page-header-disclosure[aria-busy=true]').count()===0,15000),'the discussion finishes rendering');
 }
 
 test('a partial source search retains earlier submissions for the same page until a complete answer arrives', async t => {
@@ -34,7 +34,7 @@ test('a partial source search retains earlier submissions for the same page unti
   assert.deepEqual(await app.page.evaluate(page => checkPartialDiscovery(page, false), url), []);
 });
 
-test('Sidebar places Sources opposite Close and uses the Reader Sources menu', {timeout:20000}, async(t)=>{
+test('Sidebar groups Filter, Sources, More and Close in one row', {timeout:20000}, async(t)=>{
   const app = await launchApp({topHosts:[new URL(url).hostname], sharedStore:true, settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false}});
   t.after(()=>app.browser.close());
   const {page}=app;
@@ -44,13 +44,20 @@ test('Sidebar places Sources opposite Close and uses the Reader Sources menu', {
   const header=panel.locator(':scope > header');
   const trigger=panel.getByRole('button',{name:'Sources',exact:true});
   assert(await trigger.isVisible(),'even one discussion has a Sources button');
-  assert.equal(await header.locator('.wordmark-where').textContent(),'Discussion');
+  assert.equal(await header.locator('.wordmark-root').count(),0);
   assert.equal(await page.locator('#comments-content .submission-details, #comments-content .page-header-title').count(),0);
   await panel.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
   const [sort, sources, bounds, close, tabs]=await Promise.all([panel.locator('#comment-sort').boundingBox(),trigger.boundingBox(),panel.boundingBox(),panel.locator('#minimize').boundingBox(),panel.locator('.discussion-switch').boundingBox()]);
   assert(Math.abs(close.y+close.height/2-sources.y-sources.height/2)<2,'Close and Sources share a row');
-  assert(sources.x>=tabs.x+tabs.width && close.x+close.width<=tabs.x);
-  assert(sort.y>=tabs.y+tabs.height && Math.abs(sort.x-close.x)<2);
+  const more=await header.locator('#sidebar-more').boundingBox();
+  assert(sort.x>=tabs.x+tabs.width && sources.x>sort.x && more.x>sources.x && close.x>more.x);
+  assert(await header.locator('#settings-toggle').isHidden());
+  for (const control of [sources,sort,more,close]) {
+    assert.equal(control.width,control.height);
+    assert.equal(control.width,close.width);
+    assert(Math.abs(control.y+control.height/2-tabs.y-tabs.height/2)<2);
+  }
+  assert(await header.locator('#sidebar-compose-toggle').isHidden());
   assert(bounds.x>0 && bounds.y>0 && bounds.x+bounds.width<page.viewportSize().width);
   const handle=panel.locator('#resize-handle');
   const grip=await handle.boundingBox();
@@ -64,14 +71,18 @@ test('Sidebar places Sources opposite Close and uses the Reader Sources menu', {
   assert.equal(await trigger.getAttribute('title'),'30 comments');
   assert.equal(await menu.locator('.app-sources-sync').count(),1);
   assert.equal(await menu.locator('+ .app-drop-arrow').count(),1);
+  const hn=menu.locator('[data-next="source:hn"]');
+  assert.equal(await hn.locator('.choice-label').textContent(),'Hacker\u00a0News');
+  await hn.click();
   const source=menu.getByRole('link',{name:STORIES[0].title,exact:false});
   assert(await source.isVisible());
   assert.equal(await source.getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
-  assert.equal(await menu.locator('[data-discussion-key="hn:9001"] .choice-label').textContent(),'Hacker\u00a0News');
+  assert(await menu.getByRole('checkbox',{name:'Show comments'}).isChecked());
   await page.keyboard.press('Escape');
   assert(await source.isHidden());
   assert(await trigger.evaluate(button=>button.matches(':focus')));
   await trigger.click();
+  await header.locator("#sidebar-more").click();
   await header.locator('#sidebar-library').click();
   await page.locator('#panel.browsing').waitFor();
   assert(await trigger.isHidden());
@@ -79,7 +90,7 @@ test('Sidebar places Sources opposite Close and uses the Reader Sources menu', {
   assert.deepEqual(app.errors,[]);
 });
 
-test('a phone sheet keeps Sources compact and the wordmark visible', {timeout:20000}, async(t)=>{
+test('a phone sheet keeps Sources compact and fits the discussion controls', {timeout:20000}, async(t)=>{
   const fixture=discussionFixture(url,{rootCount:2,replyRoots:0});
   fixture.posts.splice(2);
   const article=articleFor(url);
@@ -98,32 +109,83 @@ test('a phone sheet keeps Sources compact and the wordmark visible', {timeout:20
 
   await page.locator('#panel').evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
   assert(await page.locator('#resize-handle').isHidden());
-  assert(await page.locator('#panel > header .wordmark-root').evaluate(node=>node.scrollWidth<=node.clientWidth));
+  assert(await page.locator('#panel > header').evaluate(node=>node.scrollWidth<=node.clientWidth));
   const sheet=await page.locator('#panel').boundingBox();
   assert.equal(Math.round(sheet.width),393);
   assert(Math.abs(sheet.y+sheet.height-852)<2 && sheet.height>400 && sheet.height<500);
 
+  const metrics=node=>[node.offsetHeight,getComputedStyle(node).fontSize,getComputedStyle(node).padding];
+  await page.locator('#comment-sort').tap();
+  const reference=await page.locator('.page-sort .dropdown-item').first().evaluate(metrics);
+  await page.locator('#comment-sort').tap();
+  await page.locator('#sidebar-more').tap();
+  assert.deepEqual(await page.locator('#sidebar-save-page').evaluate(metrics),reference);
+  await page.locator('#hide-site').tap();
+  assert.deepEqual(await page.locator('#hide-back').evaluate(metrics),reference);
+  await page.locator('#hide-back').tap();
+  await page.locator('#sidebar-more').tap();
   await page.getByRole('button',{name:'Sources',exact:true}).tap();
   const menu=page.locator('#source-menu');
-  const group=menu.getByRole('button',{name:/Reddit discussions/});
-  assert((await group.boundingBox()).height<=30,'the source group fits a compact row');
+  const group=menu.locator('[data-next="source:reddit"]');
+  const row=await group.evaluate(metrics);
+  assert(Math.abs(row[0]-reference[0])<=1);
+  assert.deepEqual(row.slice(1),reference.slice(1));
   assert(await waitFor(()=>menu.evaluate(node=>{
     const {left,right}=node.getBoundingClientRect();
     const panel=node.closest('#panel').getBoundingClientRect();
     return left>=panel.left-1 && right<=panel.right+1;
   })),'the menu fits within the resized Sidebar');
-  const first=menu.getByRole('checkbox',{name:'r/community0',exact:true});
-  assert(await first.isVisible());
+  assert.equal(await menu.getByRole('checkbox').count(),0);
   await group.tap();
-  assert(await first.isHidden());
-  await group.tap();
+  assert(await group.isHidden(),'the group replaces the root page');
+  assert(await menu.locator('.source-menu-actions').isHidden());
+  assert(await menu.getByRole('checkbox',{name:'Show all threads'}).isChecked());
+  const thread=menu.getByRole('button',{name:/r\/community0/});
+  await thread.tap();
+  assert(await thread.isHidden(),'the discussion replaces the group page');
+  const first=menu.getByRole('checkbox',{name:'Show comments'});
   await first.uncheck();
-  assert(await menu.isVisible());
+  assert(await menu.getByRole('link',{name:/Open original discussion/}).isVisible());
+  await menu.getByRole('button',{name:'Back to discussions'}).tap();
+  assert(await menu.getByRole('checkbox',{name:'Show all threads'}).evaluate(input=>input.indeterminate));
+  await menu.getByRole('button',{name:'Back to Sources'}).tap();
+  await menu.getByRole('button',{name:'Show all discussions'}).tap();
+  assert(await menu.getByRole('button',{name:'Show all discussions'}).isHidden());
   await page.keyboard.press('Escape');
+  await page.locator("#sidebar-more").click();
   await page.locator('#sidebar-library').tap();
   await page.locator('#panel.browsing').waitFor();
+  await page.locator("#sidebar-more").click();
   await page.locator('#sidebar-library').tap();
   await page.locator('#sidebar-discussion-tools').waitFor();
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Sidebar comment actions stay within the visible phone viewport on a desktop-width page', {skip:process.env.ENGINE==='firefox'}, async t => {
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    hasTouch:true,isMobile:true,viewport:{width:393,height:852},
+    settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.goto(url);
+  await settled(app);
+  const panel=page.locator('#panel.is-sheet');
+  await panel.evaluate(node=>Promise.all(node.getAnimations().map(a=>a.finished)));
+  assert(await panel.evaluate(node=>Number(node.style.zoom)>1),'the sheet compensates for page scaling');
+  const actions=panel.locator('.comment-more').first();
+  assert(await actions.evaluate(button=>{
+    const {x,y,width,height}=button.getBoundingClientRect();
+    return button.contains(button.getRootNode().elementFromPoint(x+width/2,y+height/2));
+  }),'the scaled button is under the touch point');
+  await actions.press('Enter');
+  const menu=page.locator('.sidebar-comment-menu');
+  await menu.waitFor({timeout:3000});
+  await menu.evaluate(node=>Promise.all(node.getAnimations().map(a=>a.finished)));
+  assert(await menu.evaluate(node=>{
+    const {left,right,top,bottom}=node.getBoundingClientRect();
+    const v=visualViewport;
+    return left>=v.offsetLeft && right<=v.offsetLeft+v.width && top>=v.offsetTop && bottom<=v.offsetTop+v.height;
+  }),'all four edges stay on screen');
   assert.deepEqual(app.errors,[]);
 });
 
@@ -148,10 +210,32 @@ test('Sidebar sheet snaps, preserves discussion position through Notes and dismi
     await page.mouse.up();
   };
   const height=async()=>(await panel.boundingBox()).height;
+  assert((await grab.boundingBox()).height>=44);
+  assert.equal(await grab.evaluate(node=>getComputedStyle(node).touchAction),'none');
   const medium=await height();
   assert(medium>400 && medium<500);
-  await drag(-270);
+  await panel.evaluate(node=>{
+    window.sheetResizes=0;
+    const observer=new ResizeObserver(()=>window.sheetResizes++);
+    observer.observe(node);
+    window.finishSheetCheck=()=>{observer.disconnect();return window.sheetResizes;};
+  });
+  if(app.browser.browserType().name()==='chromium'){
+    await page.evaluate(()=>document.body.style.minHeight='3000px');
+    const scroll=await page.evaluate(()=>scrollY);
+    const bounds=await grab.boundingBox();
+    const cdp=await app.context.newCDPSession(page);
+    const touch=(type,dy)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:dy===null?[]:
+      [{id:0,x:bounds.x+bounds.width/2,y:bounds.y+32+dy}]});
+    await touch('touchStart',0);
+    for(let i=1;i<=9;i++)await touch('touchMove',-30*i);
+    await touch('touchEnd',null);
+    await cdp.detach();
+    assert.equal(await page.evaluate(()=>scrollY),scroll,'a drag near the bottom of the handle leaves the article in place');
+  }else await drag(-270);
+  await finish();
   assert(await waitFor(async()=>await height()>820));
+  assert(await page.evaluate(()=>window.finishSheetCheck())<=2,'dragging and settling do not resize the comments on each move');
   await grab.press('ArrowDown');
   assert(await waitFor(async()=>Math.abs(await height()-medium)<1));
   const comments=panel.locator('#comments');
@@ -188,6 +272,39 @@ test('Sidebar sheet snaps, preserves discussion position through Notes and dismi
   assert.deepEqual(app.errors,[]);
 });
 
+test('Sidebar quote banner shows the selected passage and clears its filter',async t=>{
+  const fixture=discussionFixture(url,{rootCount:2,replyRoots:0});
+  fixture.posts.splice(1);
+  const passage='Manual allocation avoids the pause entirely but transfers the burden onto every caller in the system, which is a trade most teams make without noticing';
+  fixture.trees.get('fixture0')[0].data.body='> '+passage+'\n\nA useful point.';
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    settings:{sources:{hn:false,reddit:true},annotations:true,autoOpenSidebar:true,updateCheck:false},
+    values:{...redditValues,'HNewhere:reddit_read_window_notice':2},responses:fixture.responses});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.goto(url);
+  await settled(app);
+  const comments=page.locator('#comments-content .comment:visible');
+  const count=await comments.count();
+  const annotation=page.locator('[data-hnewhere-annotation-overlay] [title="Show the comments quoting this"]').first();
+  await annotation.click({timeout:5000});
+  const banner=page.locator('#filter-banner.article-quote-banner');
+  await banner.waitFor({timeout:3000});
+  assert.equal(await banner.locator('#filter-banner-quote').textContent(),passage);
+  assert(await waitFor(async()=>await comments.count()===1));
+  const close=banner.locator('#clear-filter');
+  assert.deepEqual(await close.evaluate(el=>{
+    const box=el.getBoundingClientRect(),glyph=el.querySelector('svg').getBoundingClientRect();
+    return [box.width,box.height,Math.round(box.x+box.width/2-glyph.x-glyph.width/2),Math.round(box.y+box.height/2-glyph.y-glyph.height/2)];
+  }),[20,20,0,0]);
+  await close.hover();
+  const colors=node=>[getComputedStyle(node).backgroundColor,getComputedStyle(node).color];
+  assert.deepEqual(await close.evaluate(colors),await page.locator('#discussion-comments').evaluate(colors));
+  await close.click();
+  assert(await waitFor(async()=>await banner.isHidden() && await comments.count()===count));
+  assert.deepEqual(app.errors,[]);
+});
+
 test('Tablet Sidebar adapts to a narrow window without changing the publisher or discussion', async t => {
   const article=articleFor(url);
   const app=await launchApp({topHosts:[new URL(url).hostname], sharedStore:true, viewport:{width:820,height:960},
@@ -216,21 +333,38 @@ test('Tablet Sidebar adapts to a narrow window without changing the publisher or
   assert.deepEqual(app.errors,[]);
 });
 
-test('Sidebar header saves and removes the current page from Collection', {timeout:20000}, async(t)=>{
+test('Sidebar More menu saves and removes the current page from Collection', {timeout:20000}, async(t)=>{
   const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false}});
   t.after(()=>app.browser.close());
   await app.page.goto(url);
   await settled(app);
-  const save=app.page.locator('#panel > header').getByRole('button',{name:'Save to Collection',exact:true});
+  const more=app.page.locator('#sidebar-more');
+  await more.click();
+  const save=app.page.locator('#sidebar-more-menu').getByRole('menuitem',{name:'Save to Collection',exact:true});
   assert(await save.isVisible());
   assert.equal(await save.getAttribute('aria-pressed'),'false');
   await save.click();
   assert(await waitFor(()=>app.store.get('HNewhere:favorites')?.some(entry=>entry.url===url)));
-  const remove=app.page.locator('#panel > header').getByRole('button',{name:'Remove from Collection',exact:true});
+  await more.click();
+  const remove=app.page.locator('#sidebar-more-menu').getByRole('menuitem',{name:'Remove from Collection',exact:true});
   assert.equal(await remove.getAttribute('aria-pressed'),'true');
   await remove.click();
   assert(await waitFor(()=>app.store.get('HNewhere:favorites')?.length===0));
+  await more.click();
   assert.equal(await save.getAttribute('aria-pressed'),'false');
+  const settings=app.page.locator('#sidebar-more-menu > :last-child');
+  assert.equal(await settings.getAttribute('id'),'settings-toggle');
+  assert.equal(await settings.evaluate(n=>n.previousElementSibling.getAttribute('role')),'separator');
+  const [saveIcon,refreshIcon]=await Promise.all(['#sidebar-save-page','#browse-home-sync'].map(sel=>app.page.locator(sel+' svg').boundingBox()));
+  assert.equal(saveIcon.x,refreshIcon.x);
+  assert.equal(saveIcon.width,refreshIcon.width);
+  await app.page.locator('#hide-site').click();
+  assert(await app.page.locator('#hide-menu [data-hide-scope="site"]').isVisible());
+  assert(await settings.isHidden());
+  await app.page.keyboard.press('Escape');
+  assert(await settings.isVisible());
+  await app.page.keyboard.press('Escape');
+  await app.page.locator('#sidebar-more-menu').waitFor({state:'hidden',timeout:1200});
 });
 
 for(const surface of ['Reader','Sidebar'])test(`${surface} names the selected discussions in the comment eyebrow style`,{timeout:20000},async(t)=>{
@@ -249,6 +383,7 @@ for(const surface of ['Reader','Sidebar'])test(`${surface} names the selected di
   await page.locator('#comments-content .comment[data-comment-id="reddit:aux2x0"]').waitFor();
   await settled(app);
   await page.locator(`${sidebar?'#sidebar-discussion-meta':'#app-discussion-meta'} .page-header-disclosure`).click();
+  if(sidebar)await page.locator('#source-menu [data-next="source:hn"]').click();
   await page.locator('#source-menu [data-discussion-key="hn:9001"] input').uncheck();
   const byline=page.locator('#filter-banner .app-discussion-byline');
   assert.equal(await byline.textContent(),'Only showing 3 discussions: r/community0, r/community1, & r/community2');
@@ -367,9 +502,11 @@ test('the phone Reader opens a single discussion from Sources',{timeout:20000},a
     await page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
     await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
     await page.locator('#app-bar-discussion').click();
+    await page.locator('#app[data-stage="discussion"]:not([data-moving])').waitFor();
     await settled(app);
     assert(await page.locator('#filter-banner').isHidden());
-    await page.locator('#app-discussion-meta .page-header-disclosure').click();
+    await page.locator('#app-discussion-meta .page-header-disclosure').tap();
+    await page.locator('#source-menu [data-next="source:hn"]').tap();
     const source=page.locator('#source-menu').getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true});
     const permalink='https://news.ycombinator.com/item?id='+STORIES[0].id;
     assert(await source.isVisible());
@@ -567,6 +704,7 @@ for(const mode of ['Sidebar','Reader'])test(`${mode} Sources shows a single repo
   const fixture=discussionFixture(url,{rootCount:2,replyRoots:0});
   const title='A long source post title with enough detail to wrap across several lines in the menu. '.repeat(4).trim();
   fixture.posts[0].title=title;
+  if(mode==='Sidebar')Object.assign(fixture.posts[1],{title,subreddit:fixture.posts[0].subreddit,subreddit_name_prefixed:fixture.posts[0].subreddit_name_prefixed});
   const tree=fixture.responses.find(response=>response.match('https://fixture/api/comments/tree?link_id=t3_fixture0'));
   const sidebar=mode==='Sidebar';
   const app=await launchApp({...(sidebar?{appHost:new URL(url).hostname}:{}),sharedStore:true,handler:'Tampermonkey',settings:{sources:{hn:!sidebar,reddit:true},autoOpenSidebar:sidebar,frontPageMode:'sources',updateCheck:false},values:redditValues,responses:fixture.responses});
@@ -578,7 +716,14 @@ for(const mode of ['Sidebar','Reader'])test(`${mode} Sources shows a single repo
     const disclosure=app.page.locator(sidebar?'#sidebar-discussion-meta .page-header-disclosure':'#app-discussion-meta .page-header-disclosure');
     await disclosure.click();
     const menu=app.page.locator('#source-menu');
-    await menu.getByRole('button',{name:/Reddit discussions/i}).click();
+    if(sidebar){
+      await menu.locator('[data-next="source:reddit"]').click();
+      const labels=await menu.locator(':is([data-next="reddit:fixture0"],[data-next="reddit:fixture1"]) .choice-label').allTextContents();
+      assert.match(labels[0],/… \(1\)$/);
+      assert.match(labels[1],/… \(2\)$/);
+      assert(labels[0].length<=49);
+      await menu.locator('[data-next="reddit:fixture0"]').click();
+    }else await menu.getByRole('button',{name:/Reddit discussions/i}).click();
     const entry=menu.locator('.source-menu-entry').filter({has:app.page.locator('[data-discussion-key="reddit:fixture0"]')});
     assert.match(await disclosure.getAttribute('title'),/^\d+ comments across \d+ discussions$/);
     assert.equal(await app.page.locator('#comments-content .page-header-meta').count(),0);
@@ -592,6 +737,7 @@ for(const mode of ['Sidebar','Reader'])test(`${mode} Sources shows a single repo
     assert.equal(await menu.locator('.discussion-source-status').count(),0,'partial load diagnostics are not displayed');
     await disclosure.click();
     tree.json={data:fixture.trees.get('fixture0').slice(0,1)};
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     await app.page.locator(sidebar?'#browse-home-sync':'#app-list-sync').click();
     assert(await waitFor(async()=>await app.page.locator(sidebar?'#browse-home-sync':'#app-list-sync').getAttribute('aria-busy')!=='true',15000));
     await settled(app);
@@ -649,6 +795,7 @@ test('Sidebar shows comments and the Sources link when an empty source is omitte
     assert.equal(await app.page.locator('#comments-content .submission-details').count(),0);
     assert(await app.page.locator('#comments-content .comment[data-story-id="9001"]').first().isVisible());
     await app.page.getByRole('button',{name:'Sources',exact:true}).click();
+    await app.page.locator('#source-menu [data-next="source:hn"]').click();
     const source=app.page.locator('#source-menu').getByRole('link',{name:'Open original discussion: '+STORIES[0].title,exact:true});
     assert(await source.isVisible());
     assert.equal(await source.getAttribute('href'),'https://news.ycombinator.com/item?id=9001');
@@ -710,7 +857,7 @@ function gradedThread(){
   return {page,story,responses,grades:{version:1,generatedAt:new Date(NOW).toISOString(),threads:[[9300,[930001,930002],[930003,930004]]]}};
 }
 
-test('Best sinks short comments graded as reactions, never long ones, and keeps today\'s rule for the rest', {timeout:30000}, async(t)=>{
+test('Best puts a comment graded as adding something ahead of reactions, however long they are', {timeout:30000}, async(t)=>{
   const {page,story,responses,grades}=gradedThread();
   const app=await launchApp({topHosts:[new URL(page).hostname],sharedStore:true,extraStories:[story],settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
     responses:[...responses,{match:(u)=>u===GRADES_URL,json:grades}]});
@@ -718,9 +865,28 @@ test('Best sinks short comments graded as reactions, never long ones, and keeps 
   await app.page.goto(page);
   const roots=app.page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
   assert(await waitFor(async()=>await roots.count()===4,15000));
-  assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:930001','hn:930003','hn:930002','hn:930004'],
-    'a long graded reaction stays up, a shorter one sinks, and a +1 graded as an addition still sinks under today\'s rule');
+  assert.deepEqual(await roots.evaluateAll((nodes)=>nodes.map((node)=>node.dataset.commentId)),['hn:930003','hn:930001','hn:930002','hn:930004'],
+    'the correction leads, the reactions follow by place and length, and a +1 stays last even when graded as an addition');
   assert.deepEqual(app.errors,[]);
+});
+
+test('Best leaves removed comments until last, so they use up no turn of their source', {timeout:20000}, async(t)=>{
+  const source=(await readFile(process.env.BC_SCRIPT||new URL('../../HNewhere.user.js',import.meta.url),'utf8')).replace('init().catch(console.error);',`globalThis.checkRemovedComments=async()=>{
+    const now=Math.floor(Date.now()/1000), full='The inspectors measured the clearance twice and the second reading explains why the crew moved the berth before the storm arrived.';
+    const thread=(name,bodies)=>({rootKeys:bodies.map((_,index)=>name+':'+index),rootCount:bodies.length,rootTimes:new Map(),
+      getComment:async(key)=>{const body=bodies[Number(key.split(':')[1])];return {bodyHTML:body||'',deleted:!body,replyKeys:[]};}});
+    const story=(name,collective=false)=>({key:name+':story',source:name,title:'Bridge',createdAt:now,collective});
+    const entries=await blendDiscussionRoots([story('lemmy'),story('lobsters'),story('bsky',true)],
+      [thread('lemmy',[null,null,'Wow.',full]),thread('lobsters',[full,full,'Good for them.']),thread('bsky',[full])],new Map(),{commentSort:'best',sources:{}});
+    return entries.map((entry)=>entry.key);
+  };`);
+  const app=await launchApp({source,topHosts:[new URL(url).hostname]});
+  t.after(()=>app.browser.close());
+  await app.page.goto(url);
+  await app.page.waitForFunction(()=>typeof checkRemovedComments==='function');
+  const order=await app.page.evaluate(()=>checkRemovedComments());
+  assert.equal(order.length,8,'every comment keeps a place');
+  assert.deepEqual(order.slice(-2),['lemmy:0','lemmy:1']);
 });
 
 test('the comment grades file is fetched once and reused on the next page load', {timeout:40000}, async(t)=>{
@@ -733,7 +899,7 @@ test('the comment grades file is fetched once and reused on the next page load',
   for(let visit=0;visit<2;visit++){
     await app.page.goto(page);
     assert(await waitFor(async()=>await roots.count()===4,15000));
-    assert.equal(await roots.first().getAttribute('data-comment-id'),'hn:930001');
+    assert.equal(await roots.first().getAttribute('data-comment-id'),'hn:930003');
   }
   assert.equal(fetched,1);
   assert.deepEqual(app.errors,[]);
@@ -930,5 +1096,200 @@ test('Reader keeps folded replies collapsed across changes to the source filter'
   assert(await reply.isHidden());
   assert(await root.getByRole('button',{name:'Expand comment'}).isVisible());
   assert(await root.locator('.text').first().isHidden());
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Userscripts on a phone starts from an empty install and opens the first discussion in Safari',async t=>{
+  const article=articleFor(url);
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',tabs:true,
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,
+    pages:{[url]:{...article,html:article.html.replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1">')}}});
+  t.after(()=>app.browser.close());
+  app.store.clear();
+  const {page}=app;
+  page.setDefaultTimeout(6000);
+  await page.goto(url);
+  await page.locator('#hn-setup-button').tap();
+  const picker=page.locator('#panel.is-sheet .source-picker');
+  await picker.locator('input[data-source="hn"]').tap();
+  await picker.getByRole('button',{name:'Save',exact:true}).tap();
+  await picker.locator('input[value="sources"]').tap();
+  await picker.getByRole('button',{name:'Done',exact:true}).tap();
+  await settled(app);
+  assert.equal(app.store.get('HNewhere:settings').sources.hn,true);
+  assert.equal(await page.locator('#sidebar-compose-toggle:visible').count(),0);
+  assert.deepEqual(app.context.pages(),[page]);
+  assert.equal(page.url(),url);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('writing in the phone Sidebar hides the article behind the keyboard and returns to the same place',async t=>{
+  const article=articleFor(url);
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,values:{'HNewhere:source_account:hn':'signed-in'},
+    settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},
+    pages:{[url]:{...article,html:article.html.replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html{scroll-behavior:smooth}article{min-height:5000px}</style>')}}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(7000);
+  await page.goto(url);
+  await settled(app);
+  await page.locator('#panel.is-sheet').waitFor();
+  await page.evaluate(()=>window.scrollTo({top:900,behavior:'instant'}));
+  const editor=await sidebarComposer(page);
+  await editor.locator('.composer-text').focus();
+  const paper=page.locator('.sheet-paper');
+  assert.equal(await paper.count(),0,'nothing extra is drawn before the keyboard opens');
+  const keyboard=(open,top)=>page.evaluate(({open,top})=>{
+    const view=window.visualViewport;
+    if(open) Object.defineProperties(view,{height:{get:()=>450,configurable:true},offsetTop:{get:()=>top,configurable:true},pageTop:{get:()=>scrollY+top,configurable:true}});
+    else for(const name of ['height','offsetTop','pageTop']) delete view[name];
+    view.dispatchEvent(new Event('resize'));
+  },{open,top});
+  const cover=()=>paper.evaluate(node=>{
+    const panel=node.getRootNode().getElementById('panel'),box=node.getBoundingClientRect(),view=visualViewport;
+    return {next:node.nextElementSibling===panel,position:getComputedStyle(node).position,top:box.top-view.offsetTop,below:box.bottom-view.offsetTop-view.height,
+      wide:box.left<=0&&box.right>=innerWidth,same:getComputedStyle(node).backgroundColor===getComputedStyle(panel).backgroundColor};
+  });
+  const covered=(now,when)=>{
+    assert(now.next&&now.same&&now.wide&&now.position==='absolute',when+' '+JSON.stringify(now));
+    assert(now.top<450&&now.below>450,when+': from behind the sheet to below the keyboard '+JSON.stringify(now));
+  };
+  await keyboard(true,0);
+  covered(await cover(),'as the keyboard opens');
+  await page.evaluate(()=>window.scrollTo({top:1400,behavior:'instant'}));
+  await keyboard(true,402);
+  covered(await cover(),'after iOS moves the page');
+  await editor.locator('.composer-text').evaluate(node=>node.blur());
+  await keyboard(false);
+  assert.equal(await paper.count(),0);
+  assert.equal(await page.evaluate(()=>Math.round(scrollY)),900);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Userscripts on a phone opens over the article and keeps Notes accessible without signing in',async t=>{
+  const article=articleFor(url);
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,colorScheme:'dark',
+    settings:{sources:{hn:true},autoOpenSidebar:false,theme:'dark',updateCheck:false},
+    pages:{[url]:{...article,html:article.html.replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1">')}}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(7000);
+  await page.goto(url);
+  const toggle=page.locator('#hn-restore-button, #hn-collapse-button, #hn-submit-button').first();
+  await toggle.waitFor();
+  const colors=node=>[getComputedStyle(node).backgroundColor,getComputedStyle(node).color];
+  assert(await waitFor(async()=> (await toggle.evaluate(colors))[0]==='rgb(35, 113, 64)'));
+  assert.equal((await toggle.evaluate(colors))[1],'rgb(255, 255, 255)');
+  await toggle.tap();
+  await settled(app);
+  await page.locator('#panel.is-sheet').waitFor();
+  assert.equal(await page.locator('#sidebar-compose-toggle:visible').count(),0);
+  await page.locator('#discussion-notes').tap();
+  assert(await waitFor(()=>page.frame('backchannel-sidebar-composer')));
+  const pad=page.frame('backchannel-sidebar-composer').getByRole('region',{name:'Article notes'});
+  const note=pad.getByRole('textbox',{name:'Formatted article notes'});
+  assert(await waitFor(async()=>await note.getAttribute('contenteditable')==='true'),'the private note has loaded before editing');
+  await note.fill('Read this on the phone');
+  await pad.getByRole('status').getByText('Saved',{exact:true}).waitFor();
+  await page.locator('#discussion-comments').tap();
+  await page.locator('#sidebar-more').tap();
+  await page.locator('#sidebar-more-menu').waitFor();
+  await page.locator('#minimize').tap();
+  await page.locator('#panel').waitFor({state:'hidden'});
+  await page.locator('#hn-restore-button').tap();
+  await page.locator('#panel.is-sheet').waitFor();
+  await page.locator('#discussion-notes').tap();
+  assert(await waitFor(()=>page.frame('backchannel-sidebar-composer')));
+  await page.frame('backchannel-sidebar-composer').getByRole('textbox',{name:'Formatted article notes'}).getByText('Read this on the phone').waitFor();
+  assert.deepEqual(app.context.pages(),[page]);
+  assert.equal(page.url(),url);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Sidebar hides the gutter vote controls and offers authenticated actions in the comment menu', async t=>{
+  const account='<span class="pagetop"><a id="me" href="user?id=reader">reader</a><a id="logout" href="logout?goto=news">logout</a></span>';
+  const vote='<a id="up_900100" class="clicky" href="vote?id=900100&amp;how=up&amp;auth=fixture"><div class="votearrow"></div></a>';
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    settings:{sources:{hn:true},autoOpenSidebar:true,updateCheck:false},responses:[
+      {match:path=>path.startsWith('https://news.ycombinator.com/item?id=9001'),text:account+vote},
+    ]});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(5000);
+  await page.goto(url);
+  await settled(app);
+  await page.locator('#sidebar-compose-toggle').waitFor();
+  const [compose,filter,sources]=await Promise.all(['#sidebar-compose-toggle','#comment-sort','.page-header-disclosure'].map(selector=>page.locator(selector).boundingBox()));
+  assert(compose.x<filter.x && filter.x<sources.x,'Write a comment leads the action buttons');
+  const panel=page.locator('#panel');
+  await panel.evaluate(node=>node.style.width='280px');
+  const header=panel.locator(':scope > header');
+  assert(await header.evaluate(node=>[node,...node.querySelectorAll('.discussion-switch button')].every(part=>part.scrollWidth<=part.clientWidth+1)));
+  assert.equal(await panel.locator('.comment-vote-slot .vote-controls').count(),0);
+  await panel.locator('.comment[data-comment-id="hn:900100"] .comment-more').first().click();
+  await panel.getByRole('menuitem',{name:/Upvote on Hacker/}).waitFor();
+  await page.keyboard.press('Escape');
+  await panel.locator('#sidebar-compose-toggle').click();
+  assert(await waitFor(()=>page.frame('backchannel-sidebar-composer')));
+  const editor=page.frame('backchannel-sidebar-composer');
+  await editor.getByRole('textbox').click();
+  assert(await editor.getByRole('button',{name:'Keep a note'}).isHidden());
+  assert(await editor.getByRole('button',{name:'Add a comment'}).isVisible());
+  assert.deepEqual(app.errors,[]);
+});
+
+test('Sidebar uses the Appearance color for the toggle, preview and open More menu',async t=>{
+  const app=await launchApp({topHosts:[new URL(url).hostname],sharedStore:true,handler:'Userscripts',
+    settings:{sources:{hn:true},autoOpenSidebar:true,theme:'dark',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(6000);
+  await page.goto(url);
+  await settled(app);
+  const read=node=>[getComputedStyle(node).backgroundColor,getComputedStyle(node).color];
+  assert.equal((await page.locator('#discussion-comments').evaluate(read))[1],'rgb(255, 255, 255)');
+  const preview=page.locator('#toggle-preview');
+  const openAppearance=async()=>{
+    await page.locator('#sidebar-more').click();
+    await page.locator('#settings-toggle').click();
+    await page.locator('[data-settings-section="appearance"]').click();
+    await preview.waitFor();
+  };
+  await openAppearance();
+  assert.deepEqual(await preview.evaluate(read),['rgb(35, 113, 64)','rgb(255, 255, 255)']);
+  for (const [color,ink] of [['#ff6600','rgb(255, 255, 255)'],['#fcf5ae','rgb(0, 0, 0)']]) {
+    await page.locator('#button-color-input').evaluate((node,color)=>{
+      node.value=color;
+      node.dispatchEvent(new Event('change',{bubbles:true}));
+    },color);
+    assert(await waitFor(()=>app.store.get('HNewhere:settings').accentColor===color));
+    await preview.evaluate(node=>Promise.all(node.getAnimations().map(a=>a.finished.catch(()=>{}))));
+    const sample=await preview.evaluate(read);
+    assert.equal(sample[1],ink);
+    await page.locator('#app-settings-close').click();
+    await page.locator('#sidebar-more').click();
+    const save=page.locator('#sidebar-save-page');
+    await save.hover();
+    assert(await waitFor(async()=>JSON.stringify(await save.evaluate(read))===JSON.stringify(await page.locator('#discussion-comments').evaluate(read))));
+    await page.locator('#sidebar-more').click();
+    await page.getByRole('button',{name:'Sources',exact:true}).click();
+    const hn=page.locator('#source-menu [data-next="source:hn"]');
+    await hn.hover();
+    const selected=await page.locator('#discussion-comments').evaluate(read);
+    assert(await waitFor(async()=>JSON.stringify(await hn.evaluate(read))===JSON.stringify(selected)));
+    await hn.click();
+    const original=page.locator('#source-menu .discussion-thread-link:visible');
+    await original.hover();
+    assert(await waitFor(async()=>JSON.stringify(await original.evaluate(read))===JSON.stringify(selected)));
+    await page.keyboard.press('Escape');
+    await page.locator('#minimize').click();
+    const toggle=page.locator('#hn-restore-button');
+    await toggle.waitFor();
+    assert(await waitFor(async()=>JSON.stringify(await toggle.evaluate(read))===JSON.stringify(sample)));
+    await toggle.click();
+    await openAppearance();
+  }
   assert.deepEqual(app.errors,[]);
 });

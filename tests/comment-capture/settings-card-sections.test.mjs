@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {openSettings, launchApp, STORIES, waitFor} from './harness.mjs';
 
 const source = await readFile(process.env.BC_SCRIPT || new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
 const settingsFrameURL = 'https://backchnnl.app/sidebar-settings';
@@ -45,7 +45,7 @@ async function openGeneral({reader, width, theme, found}) {
       await app.context.route('https://backchnnl.app/account/status', route => route.fulfill({json: {available: true}}));
     }
     await app.page.goto(reader ? 'https://backchnnl.app/' : STORIES[0].url);
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="general"]').click();
     await app.page.locator('#settings-cache-clear').waitFor({timeout: 3000});
     return app;

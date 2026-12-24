@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {frontPageHTML,launchApp,STORIES,waitFor} from './harness.mjs';
+import {openSettings, frontPageHTML,launchApp,STORIES,waitFor} from './harness.mjs';
 
 const script=async()=> (await readFile(process.env.BC_SCRIPT||new URL('../../HNewhere.user.js',import.meta.url),'utf8')).replace('const TOAST_BRIEF_MS = 1800;','const TOAST_BRIEF_MS = 300;').replace('const TOAST_DISMISS_MS = 5200;','const TOAST_DISMISS_MS = 300;');
 
@@ -149,9 +149,40 @@ for(const fail of [false,true]) test(`automatic phone Sync reports ${fail?'a fre
 });
 
 async function syncPhoneList(page){
-  await page.locator('#app-list-heading-button').tap();
-  await page.getByRole('menuitem',{name:'Sync',exact:true}).tap();
+  await page.locator('#app[data-stage="list"]:not([data-moving]) #app-show-sidebar').tap();
+  await page.locator('#app-list-sync:not([aria-busy=true])').tap();
+  for (let attempt = 0; attempt < 5 && await page.locator('#app-rail').isVisible(); attempt++) {
+    await page.touchscreen.tap(page.viewportSize().width - 8, 160);
+    await page.locator('#app-rail').waitFor({state:'hidden', timeout:1000}).catch(() => {});
+  }
+  await page.locator('#app-rail').waitFor({state:'hidden', timeout:1000});
 }
+
+test('phone Sync completes when the previous article reports its language during refresh', async t => {
+  const story = {...STORIES[0], source: 'hn'};
+  const source = (await script()).replace('const request = ++state.listSeq;',
+    `$& if (force) await rememberLook(${JSON.stringify(story.url)}, {articleLanguage: "fr"});`);
+  const app = await launchApp({...phone, sharedStore: true, source,
+    settings: {sources: {hn: true}, frontPageMode: 'sources', sourceRefreshMinutes: 0, updateCheck: false, articleLanguage: 'en'},
+    values: {[hnKey]: {timestamp: Date.now(), stories: [story]}},
+    responses: [{match: url => url === hnURL, text: frontPageHTML([story, STORIES[1]])}],
+  });
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  const list = page.locator('#app-list-body');
+  const previous = list.getByRole('link', {name: story.title, exact: true});
+  await previous.waitFor();
+  const requests = () => app.requests.filter(({url}) => url === hnURL).length;
+  const before = requests();
+  await syncPhoneList(page);
+  assert.equal(await syncResult(app), 'Synced');
+  assert.equal(requests(), before + 1);
+  await list.getByRole('link', {name: STORIES[1].title, exact: true}).waitFor();
+  await previous.waitFor({state: 'detached'});
+  assert.deepEqual(app.errors, []);
+});
 
 for (const surface of ['phone Reader', 'desktop Reader']) test(`${surface} Sync reports a feed failure after switching from Unread to All`, {timeout:18000}, async () => {
   const mobile = surface === 'phone Reader';
@@ -232,7 +263,7 @@ for (const {provider,searchHost,feedURL,settings,listing} of [
     await app.page.locator('#app-bar-back').tap();
     await syncPhoneList(app.page);
     assert.equal(await syncResult(app),'Synced');
-    assert.equal(app.requests.filter(({url})=>url.startsWith(feedURL)).length,initialFeeds+1);
+    assert(await waitFor(() => app.requests.filter(({url})=>url.startsWith(feedURL)).length === initialFeeds+1));
   }finally{await app.browser.close()}
 });
 
@@ -570,6 +601,7 @@ test('a new Sidebar Sync briefly reports an unresolved cleanup after its previou
   const app=await launchApp({source,appHost:new URL(STORIES[0].url).hostname,sharedStore:true,settings:{sources:{hn:true},autoOpenSidebar:true,frontPageMode:'sources',updateCheck:false}});
   try{
     await app.page.goto(STORIES[0].url);await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').waitFor();
     await app.page.evaluate(()=>window.__pendingCleanup());
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
@@ -601,7 +633,7 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
   const app=await launchApp({viewport:{width,height:844},...(reader?{}:{appHost:new URL(STORIES[0].url).hostname}),sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',autoOpenSidebar:!reader,sourceRefreshMinutes:15,updateCheck:false}});
   try{
     await app.page.goto(reader?'https://backchnnl.app/':STORIES[0].url);
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="content"]').click();
     const row=app.page.locator('.settings-sync-schedule');
     await row.waitFor({timeout:3000});
@@ -642,7 +674,7 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
     assert.equal(await toggle.evaluate(node=>node.getRootNode().activeElement===node),true,'Escape returns focus to the dropdown');
     await toggle.click();await app.page.locator('#app-settings-title').click();
     await list.waitFor({state:'hidden',timeout:2000});
-    await app.page.reload();await app.page.locator('#settings-toggle').click();
+    await app.page.reload();await openSettings(app.page);
     await app.page.locator('[data-settings-section="content"]').click();
     assert.match(await app.page.locator('.settings-sync-schedule').getByRole('button',{name:/Sync schedule/}).innerText(),/Every 5 minutes/,'the schedule survives reload');
     assert.deepEqual(app.errors,[]);

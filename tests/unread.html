@@ -286,7 +286,7 @@ await test("the setting reorders a newest sort too", () => {
 	);
 });
 
-await test("a live discussion still runs ahead of a quiet one, so its bookends stay whole", () => {
+await test("a live discussion is still reported, and a week-old one is not", () => {
 	// live: newest root within the 24h window. quiet: nothing for a week.
 	const live = group("live", { p: NOW - 300 }, { story: { createdAt: NOW - 600, score: 10, commentCount: 1 } });
 	const quiet = group(
@@ -297,9 +297,8 @@ await test("a live discussion still runs ahead of a quiet one, so its bookends s
 
 	const entries = api.blendRoots([quiet, live], { sort: "best", now: NOW, unreadFirst: true });
 
-	assertEqual(entries[0].live, true, "the live discussion did not come first: ");
-	assertEqual(entries[0].key, "p");
-	assert(entries[1].key === "q", `expected the quiet root second, got ${entries[1].key}`);
+	assertEqual(entries.find((entry) => entry.key === "p").live, true);
+	assertEqual(entries.find((entry) => entry.key === "q").live, false);
 });
 
 summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;

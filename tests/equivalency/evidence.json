@@ -14,6 +14,7 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer MacIntel 0 bundled", "scope": "The installed app's extension skips the lookup and offer."}
   ],
   "browse-destinations": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "phone Timeline keeps a centered title, themed segments and Search in reach while scrolling", "scope": "Checks the sticky mobile header, compact Sidebar and bottom-left Search in both views."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader remembers the expanded Sidebar and uses the live theme across widths", "scope": "Checks labeled navigation, selection contrast, persistence, narrow drawer dismissal and feed changes."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/chin-polish.test.mjs", "test": "Sidebar animates both ways and keeps the themed logo pinned beside the Timeline", "scope": "Checks animated and reduced-motion widths, logo position, contrast and toolbar sizing."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/chin-polish.test.mjs", "test": "Sidebar opens Front Pages directly and keeps Collection filters expandable", "scope": "Checks direct Front Pages navigation and Collection disclosure, filters and parent selection."},
@@ -88,7 +89,7 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes between Manual and periodic refresh and verifies the preference after reloading."}
   ],
   "manage-saved-and-queued-links": [
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar header saves and removes the current page from Collection", "scope": "Adds and removes the publisher page from Collection."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar More menu saves and removes the current page from Collection", "scope": "Adds and removes the publisher page from Collection."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher that blocks the saved-list frame opens Collection directly in Backchannel", "scope": "Opens the private Collection in a dedicated window with the Sidebar still open."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-chin-privacy.test.mjs", "test": "desktop resizing, article changes, and phone proxies keep the current article state", "scope": "Saves and removes an article using Reader controls."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Unqueue immediately removes each row and updates the Queue badge and empty state", "scope": "Removes individual Queue links and checks stored membership."}
@@ -144,10 +145,10 @@
   "read-original-publisher": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "resume web Reader after rapid switches without leaking the story into the page or another tab", "scope": "Checks reload restores the last article and discussion within the same tab."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader shortcuts require keyboard focus outside the publisher frame", "scope": "Loads and interacts with a link in the original embedded publisher document."},
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar header saves and removes the current page from Collection", "scope": "Runs the Sidebar and its article actions directly on the publisher page."}
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar More menu saves and removes the current page from Collection", "scope": "Runs the Sidebar and its article actions directly on the publisher page."}
   ],
   "read-extracted-article": [
-    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A Reader note stays with its original article when the selected row changes", "scope": "Extracted article paragraphs support text selection."}
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A note saved on a passage keeps its quote and its highlight", "scope": "Shows the extracted article paragraphs and highlights a saved passage in them."}
   ],
   "recover-unreadable-article": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "Paper and Night only change the extracted article", "scope": "A frame-denied article opens as extracted text."}
@@ -181,30 +182,30 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "an event crumb opens the event's Topic Article", "scope": "an event crumb opens the event's Topic Article."}
   ],
   "topic-member-discussions": [
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Extended discussion opens the page's event and Discussion returns", "scope": "Extended discussion opens the page's event and Discussion returns."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Extended discussion opens the page's event and Discussion returns", "scope": "Opens the topic discussion, verifies the linked heading and uses the return banner to restore the page discussion."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Best places the leading HN, Reddit and Lemmy replies together across article links", "scope": "Best places the leading HN, Reddit and Lemmy replies together across article links."}
   ],
   "choose-topic-note-source": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the mixed topic message bar keeps its draft and saves a note to the selected article", "scope": "the mixed topic message bar keeps its draft and saves a note to the selected article."}
   ],
   "pdf-private-quotation": [
-    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A PDF selection saved in the Sidebar keeps its page and joins existing notes in Reader", "scope": "Persists the page number on a private note handed to Reader by a PDF fixture."}
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Notes saved on a PDF open once in Reader and stay apart from another edition", "scope": "Shows a saved PDF quotation once with its page number and keeps another edition's notes separate."}
   ],
   "public-html-quote-highlights": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar quote banner shows the selected passage and clears its filter", "scope": "Clicking highlighted text shows the passage and its matching comment. Clearing the banner restores all comments."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/capture.test.mjs", "test": "Sidebar shows quote annotations while a large discussion is still rendering", "scope": "Checks that a publisher quote highlight appears before comment rendering finishes."}
   ],
   "create-private-page-note": [
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The docked Sidebar saves a note without sending the draft to the publisher or opening Reader", "scope": "The docked Sidebar saves a note without sending the draft to the publisher or opening Reader."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "Reader keeps its notes and private settings on the Reader origin."}
   ],
-  "publisher-selection-note": [
-    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A Reader note stays with its original article when the selected row changes", "scope": "Starts a note from a selection in the extracted publisher text and saves to the original article."},
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A private note retains the selected publisher text and original article", "scope": "Selects publisher text, saves a private note in the Sidebar and retains the original article."}
-  ],
   "manage-existing-notes": [
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Reader Collection filters and pages its rows without changing the article layout", "scope": "Reopens an article and shows its saved notes and quotations."}
+  ],
+  "reopen-private-quote-highlights": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A note saved on a passage keeps its quote and its highlight", "scope": "Opens extracted text with a saved quoted note, highlights its passage and shows the quotation in the notepad."}
   ],
   "rich-text-notes": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "The saved private note retains underline and strikethrough."},
@@ -231,6 +232,7 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Compact phone discussion fits a single row of controls and returns to the topic article", "scope": "Checks that the compact browser header fits without a separate search field and sorting works."}
   ],
   "filter-discussion-threads": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "a phone sheet keeps Sources compact and fits the discussion controls", "scope": "Drills into a source, filters a single thread and restores all discussions from the parent menu."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader Sources actions match the source row as the accent and theme change", "scope": "The open Sources menu keeps Refresh aligned with the discussion rows and uses their hover color after an accent switch and in dark mode."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Reader launched from the Sidebar retains a published topic submission when its comments are unavailable", "scope": "Opens the published topic inside the Sidebar and checks the unavailable submission's known count."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "topic Sources keeps indexed Reddit submissions and counts when only other replies can load", "scope": "Keeps distinct indexed threads in Sources and checks the discussion count after a partial load."},
@@ -251,7 +253,7 @@
   ],
   "open-discussion-permalinks": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "the phone Reader opens a single discussion from Sources", "scope": "Opens the original HN discussion and retains the article."},
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar places Sources opposite Close and uses the Reader Sources menu", "scope": "Checks the original HN discussion link target."}
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar groups Filter, Sources, More and Close in one row", "scope": "Checks the original HN discussion link target."}
   ],
   "save-individual-comment": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "mixed Topic Article comments have inline replies and menu actions for focusing and saving", "scope": "Checks the saved comment identity, source article and parent discussion."}
@@ -287,10 +289,13 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Focus keeps the selected comment, its ancestors and its replies", "scope": "A stored collapsed parent stays collapsed after focus is cleared."}
   ],
   "adaptive-discussion-placement": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar comment actions stay within the visible phone viewport on a desktop-width page", "scope": "Checks hit testing and all four edges of the comment menu on a scaled publisher page."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the phone Discussion button opens Topic Article replies over the current reading position", "scope": "the phone Discussion button opens Topic Article replies over the current reading position."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "desktop Topic Articles and their discussions can scroll independently", "scope": "desktop Topic Articles and their discussions can scroll independently."}
   ],
   "resize-discussion": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "phone Reader discussion sheet resizes, keeps Notes available and omits unauthenticated replies", "scope": "Expands the mobile sheet without moving the article, opens Notes and closes the sheet."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar sheet snaps, preserves discussion position through Notes and dismisses to the article", "scope": "Drags the sheet without scrolling the publisher page, restores the previous comment position and dismisses the sheet."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Article controls follow the Discussion dock on either side of the link breakpoint", "scope": "Resizes while closed and checks both placements after reopening."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "the topic discussion divider widens the feed and remembers pointer and keyboard adjustments", "scope": "the topic discussion divider widens the feed and remembers pointer and keyboard adjustments."}
   ],
@@ -360,10 +365,6 @@
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/failures.test.mjs", "test": "syncing a discussion restores its article highlights and finishes the header status", "scope": "With annotations enabled, highlights appear on the publisher page and return after sync. Closed-Sidebar behavior is untested."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "With annotations enabled the publisher frame receives public comment data and no private note or topic content."}
   ],
-  "configure-selection-notes": [
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A private note retains the selected publisher text and original article", "scope": "Selects publisher text, saves a private note in the Sidebar and retains the original article."},
-    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A Reader note stays with its original article when the selected row changes", "scope": "Saves a selected passage from the Reader and keeps the note attached to the original article."}
-  ],
   "configure-software-updates": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "a manual check replaces Check for updates with the available update action", "scope": "Mock release check updates the action and saved release version."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "Userscripts Update opens the install-script fallback from the available card", "scope": "Checks the manager install destination and opener isolation."},
@@ -421,6 +422,8 @@
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Sidebar Front Pages edits hidden topics and links in its private Settings panel", "scope": "Adds, selects and restores a private URL through Sidebar Filters."}
   ],
   "enable-publisher-sidebar": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Userscripts on a phone starts from an empty install and opens the first discussion in Safari", "scope": "Mobile browser fixture covers first-run source selection through the first discussion in place."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Userscripts on a phone opens over the article and keeps Notes accessible without signing in", "scope": "Mobile browser fixture opens and dismisses the sheet without launching another page."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader can change the global publisher Sidebar preference across reloads", "scope": "Turns the switch off, reloads Reader, checks its saved state and turns it on again."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher Sidebar can change the global Sidebar preference in its own Settings", "scope": "Turns off the publisher Sidebar in place and confirms it closes without opening a separate page."}
   ],
@@ -526,6 +529,8 @@
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The Sidebar opens a dedicated private composer when the publisher blocks both editor frames", "scope": "Checks the dedicated note composer fallback under a frame-blocking publisher policy."}
   ],
   "source-sessions-and-read-helpers": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar checks Hacker News login independently of public reading", "scope": "Checks optional sign-in, automatic return and logout with a fixture session."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader checks Hacker News login independently of public reading", "scope": "Public reading remains enabled after the fixture session signs out."},
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/helper-background-close.test.mjs", "test": "a completed Reddit refresh closes its background helper with polling frozen", "scope": "Reader refresh closes a background helper tab with simulated Userscripts APIs and Reddit responses."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/live-recovery.test.mjs", "test": "Sidebar recovers live Reddit comments with manager tabs when the archive has none", "scope": "Exercises the publisher Sidebar with fixture identity, listings and comments served in an emulated manager tab."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/x-source.test.mjs", "test": "X is discovered in the article sidebar and refreshed by Sync", "scope": "Runs the opt-in X article lookup and refresh from the Sidebar against routed search and public-verification responses."}
@@ -553,9 +558,6 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader clears the reddit connection indicator when its source is turned off", "scope": "Disabling Reddit clears Backchannel's saved connection status even if the browser has an active Reddit session."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar clears the x connection indicator when its source is turned off", "scope": "Disabling X clears Backchannel's connection status and opening X again does not restore it while the source is off."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/live-recovery.test.mjs", "test": "Sidebar recovers live Reddit comments with manager tabs when the archive has none", "scope": "Uses a fixture Reddit identity to read discussion in a manager helper tab. Real provider sessions and native profile separation require a host run."}
-  ],
-  "quote-selection-stays-in-the-sidebar": [
-    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A private note retains the selected publisher text and original article", "scope": "Selects publisher text, saves a private note in the Sidebar and retains the original article."}
   ],
   "revoke-one-linked-device-from-sidebar-account": [
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked", "scope": "A trusted click opens isolated Account settings. A second click confirms the selected device with a fixture passkey and the Sidebar stays open."}

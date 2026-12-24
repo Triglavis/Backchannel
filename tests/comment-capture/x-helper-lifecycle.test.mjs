@@ -226,7 +226,7 @@ test('a frozen X helper is closed in the background after its search times out',
     await app.page.goto('https://backchnnl.app/');
     await app.page.locator('#app-list-body .browse-title-link').first().click();
     await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-    const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
+    app.store.set('HNewhere:source_account:x','signed-in');const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
     await app.page.evaluate(()=>window.__reloadXSettings());
     await app.page.locator('#app-list-sync').click();
     assert(await waitFor(()=>opened.length>0,5000),'Sync opens the X helper');
@@ -326,7 +326,7 @@ test('the caller closes an X helper when its self-close is unavailable', {timeou
     await app.page.goto('https://backchnnl.app/');
     await app.page.locator('#app-list-body .browse-title-link').first().click();
     await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-    const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
+    app.store.set('HNewhere:source_account:x','signed-in');const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
     await app.page.evaluate(()=>window.__reloadXSettings());
     await app.page.locator('#app-list-sync').click();
     assert(await waitFor(()=>opened.length>0,5000));
@@ -347,7 +347,7 @@ test('a normally closed X helper leaves no recovery notice or marker', {timeout:
     await app.page.goto('https://backchnnl.app/');
     await app.page.locator('#app-list-body .browse-title-link').first().click();
     await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-    const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
+    app.store.set('HNewhere:source_account:x','signed-in');const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});
     await app.page.evaluate(()=>window.__reloadXSettings());
     await app.page.locator('#app-list-sync').click();
     assert(await waitFor(()=>opened.length>0,5000));
@@ -366,7 +366,7 @@ test('manager closure failures stay bounded and cannot report a successful Sync'
   await app.context.route('https://x.com/**',route=>route.fulfill({status:200,contentType:'text/html',body:'<title>Search / X</title><a data-testid="AppTabBar_Profile_Link"></a><h1>No results</h1>'}));
   try{
     await app.page.goto('https://backchnnl.app/');await app.page.locator('#app-list-body .browse-title-link').first().click();await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
-    const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});await app.page.evaluate(()=>window.__reloadXSettings());
+    app.store.set('HNewhere:source_account:x','signed-in');const settings=app.store.get('HNewhere:settings');app.store.set('HNewhere:settings',{...settings,sources:{...settings.sources,x:true}});await app.page.evaluate(()=>window.__reloadXSettings());
     await app.page.locator('#app-list-sync').click();
     assert(await waitFor(async()=>opened.length>0&&await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',25000),'a failed manager cannot leave Sync running indefinitely');
     assert(opened.length<=2,`automatic cleanup cannot keep creating more tabs when removal is broken (${opened.length})`);

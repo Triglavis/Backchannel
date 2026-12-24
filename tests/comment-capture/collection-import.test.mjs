@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { launchApp, STORIES, waitFor } from "./harness.mjs";
+import { openSettings, launchApp, STORIES, waitFor } from "./harness.mjs";
 
 const readerURL = "https://backchnnl.app/";
 const now = 1795104000000;
@@ -463,7 +463,7 @@ test("Sidebar Collection imports and exports bookmarks and notes in place", asyn
 		const { page } = app;
 		page.setDefaultTimeout(5000);
 		await page.goto(url);
-		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		await openSettings(page);
 		const settings = page.getByRole("dialog", { name: "Settings" });
 		await settings.getByRole("button", { name: "Collection", exact: true }).click();
 		assert(await waitFor(() => page.frame("backchannel-sidebar-settings"), 3500));
@@ -477,7 +477,7 @@ test("Sidebar Collection imports and exports bookmarks and notes in place", asyn
 		await frame.getByRole("button", { name: "Import 1 link", exact: true }).click();
 		assert(await waitFor(() => page.frame("backchannel-saved-list"), 3500));
 		await page.frame("backchannel-saved-list").getByRole("link", { name: "Imported from the Sidebar", exact: true }).waitFor();
-		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
+		await openSettings(page);
 		await settings.getByRole("button", { name: "Collection", exact: true }).click();
 		assert(await waitFor(() => page.frame("backchannel-sidebar-settings"), 3500));
 		const exports = page.frame("backchannel-sidebar-settings").getByRole("region", { name: "Export", exact: true });

@@ -29,9 +29,9 @@ test('dragging sources across topics persists order without opening a different 
     const railLabels=await app.page.locator('#app-rail-sources .rail-button').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('aria-label')));
     const viewport=app.page.viewportSize();
     await app.page.setViewportSize({width:390,height:844});
-    await app.page.locator('#app-rail-interests').click();
-    await app.page.locator('#app-list-body .app-interest-card').first().waitFor();
-    assert.deepEqual(await app.page.locator('#app-list-body .app-interest-card').evaluateAll(items=>items.map(item=>item.getAttribute('aria-label'))),railLabels,'the phone Interests page keeps Headlines first and shares the reordered rail order');
+    await app.page.locator('#app-show-sidebar').click();
+    assert.deepEqual(await app.page.locator('#app-rail-sources .rail-button:visible').evaluateAll(items=>items.map(item=>item.getAttribute('aria-label'))),railLabels,'the phone Sidebar keeps Headlines first and shares the reordered list');
+    await app.page.locator('#app-rail [data-app-view="all"]').click();
     await app.page.setViewportSize(viewport);
     await app.page.locator('#app-rail [data-app-view="all"]').click();
     assert(await waitFor(()=>app.store.get('HNewhere:app_rail_order')?.[0]==='source:lemmy',3000),'order is saved');

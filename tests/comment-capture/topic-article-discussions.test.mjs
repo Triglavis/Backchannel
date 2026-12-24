@@ -36,7 +36,7 @@ async function openTopic(t, { accentColor, phone, commentSort = "best", discussi
 		settings: { accentColor, commentSort, sources: { hn: true, reddit: signedIn, x: signedIn, ...Object.fromEntries(threads.map(({ source }) => [source, true])), ...enabled },
 			updateCheck: false, sourceRefreshMinutes: 0,
 			frontPageMode: "topics", frontPageTopics: ["technology"] },
-		values: { ...values, "HNewhere:app_browse_topics": true,
+		values: { "HNewhere:source_account:hn": "signed-in", ...values, "HNewhere:app_browse_topics": true,
 			"HNewhere:frontpage_feed:technology/hn/front/": { timestamp: now * 1000, stories: local } },
 		extraStories: stories,
 		responses: [
@@ -127,6 +127,7 @@ test("the phone Discussion button opens Topic Article replies over the current r
 	const {page, aside} = await openTopic(t, {phone: true, discussion: false, extraSources: inspectionSources(22)});
 	const toggle = page.locator("#app-bar-discussion");
 	assert(await toggle.isVisible());
+	assert(await waitFor(async () => await toggle.locator(".rail-badge").textContent() === "43"));
 	assert.equal(await aside.isVisible(), false);
 	await page.locator(".app-topic-sources > ol > li").nth(12).evaluate(node => node.scrollIntoView({block: "start"}));
 	const articleTop = await page.evaluate(() => window.scrollY);
@@ -138,7 +139,8 @@ test("the phone Discussion button opens Topic Article replies over the current r
 	assert(await aside.evaluate(node => getComputedStyle(node).position === "fixed" &&
 		Math.abs(node.getBoundingClientRect().bottom - window.innerHeight) < 1), "the discussion surface reaches the bottom of the viewport");
 	assert.equal(await page.locator('meta[name="theme-color"]').getAttribute("content"), "");
-	await toggle.tap();
+	assert(await toggle.isHidden());
+	await aside.locator(".app-discussion-close").tap();
 	await aside.waitFor({state: "hidden"});
 	assert(Math.abs(await page.evaluate(() => window.scrollY) - articleTop) <= 1, "closing Discussion keeps the article at the same visible position");
 });
@@ -249,7 +251,7 @@ for (const phone of [false, true]) {
 		await detail.waitFor({ state: "hidden" });
 		assert(await anchor.evaluate((node) => node.getRootNode().activeElement === node));
 		if (phone) {
-			await page.locator("#app-bar-back").tap();
+			await aside.locator(".app-discussion-close").tap();
 			await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
 			await page.locator("#app-bar-back").tap();
 			await page.locator('#app[data-stage="list"] [data-shared-topic="' + topic.id + '"]').waitFor();
@@ -346,11 +348,19 @@ test("Best previews grounded replies and holds reactions while another platform 
 	] });
 	await page.waitForFunction(() => typeof window.__releaseTopicResponse === "function");
 	const bodies = feedList(aside).locator(".app-topic-comment-body");
+	const sources = aside.locator('.page-header-disclosure');
+	await aside.locator('.discussion-loading .discussion-progress-label').waitFor();
+	assert.notEqual(await sources.getAttribute('aria-busy'), 'true');
 	await bodies.filter({ hasText: finding }).waitFor();
 	assert.deepEqual(await bodies.allTextContents(), [finding]);
+	assert.equal(await aside.locator('.discussion-loading').count(), 0);
+	assert.equal(await sources.getAttribute('aria-busy'), 'true');
+	assert(await sources.isEnabled());
+	assert.equal(await aside.locator('.app-topic-feed-status').isVisible(), false);
 	await page.evaluate(() => window.__releaseTopicResponse());
 	assert(await waitFor(async () => await bodies.count() === 3));
 	assert.deepEqual(await bodies.allTextContents(), [finding, official, reaction]);
+	assert.notEqual(await sources.getAttribute('aria-busy'), 'true');
 	assert.deepEqual(errors, []);
 });
 
@@ -485,6 +495,25 @@ for (const phone of [false, true]) test(`the ${phone ? "phone" : "desktop"} topi
 		"the discussion choices open above the field " + JSON.stringify({ menuBox, fieldBox }));
 });
 
+test("writing in a phone topic keeps the page hidden behind the keyboard area", async (t) => {
+	const { page, aside } = await openTopic(t, { phone: true, compose: true, viewport: { width: 390, height: 844 } });
+	const field = aside.getByRole("textbox", { name: /Add a comment/ });
+	const paper = page.locator(".sheet-paper");
+	await field.evaluate((node) => node.blur());
+	assert(await waitFor(async () => await paper.count() === 0), "nothing extra is drawn while reading");
+	await field.tap();
+	assert(await waitFor(async () => await paper.count() === 1));
+	const cover = await paper.evaluate((node) => {
+		const sheet = node.nextElementSibling, style = getComputedStyle(node), panel = getComputedStyle(sheet), box = node.getBoundingClientRect();
+		return { sheet: sheet.classList.contains("app-topic-discussions"), position: style.position, layer: style.zIndex === panel.zIndex, color: style.backgroundColor === panel.backgroundColor,
+			lap: sheet.getBoundingClientRect().bottom - box.top, below: box.bottom - innerHeight, clip: panel.clipPath };
+	});
+	assert(cover.sheet && cover.layer && cover.color && cover.position === "absolute" && cover.lap > 0 && cover.below > 440, JSON.stringify(cover));
+	assert.match(cover.clip, /^inset\(.+ 0px 0px\)$/);
+	await field.evaluate((node) => node.blur());
+	assert(await waitFor(async () => await paper.count() === 0));
+});
+
 test("a delayed comment page arrives in the phone discussion after leaving and reopening it", async (t) => {
 	const ids = Array.from({ length: 60 }, (_, i) => 8600100 + i);
 	const extraSources = Array.from({ length: 16 }, (_, i) => ({ id: "ref" + i, publisher: "Survey station " + i,
@@ -499,7 +528,7 @@ test("a delayed comment page arrives in the phone discussion after leaving and r
 	assert(await waitFor(async () => await items.count() === 24));
 	await items.last().evaluate((node) => node.scrollIntoView({ block: "end" }));
 	await page.waitForFunction(() => typeof window.__releaseTopicResponse === "function");
-	await page.locator("#app-bar-discussion").tap();
+	await aside.locator(".app-discussion-close").tap();
 	await aside.waitFor({state: "hidden"});
 	await page.evaluate(() => window.__releaseTopicResponse());
 	await openPhoneDiscussion(page);
@@ -546,9 +575,9 @@ test("phone Back closes a discussion before leaving a public topic with no local
 	assert.equal(await page.locator("#app-list-topic").isVisible(), false);
 	const detail = threadDetail(aside);
 	await threadContent(detail).getByText(/Comment 1 on Operators/).waitFor();
-	await page.locator("#app-bar-back").tap();
+	await aside.getByRole("button", {name:"Show all comments"}).tap();
 	await detail.waitFor({ state: "hidden" });
-	await page.locator("#app-bar-back").tap();
+	await aside.locator(".app-discussion-close").tap();
 	await page.locator('#app[data-stage="article"] .app-topic-article').waitFor();
 	assert.equal(page.url(), address);
 	await page.locator("#app-bar-back").tap();
@@ -605,7 +634,7 @@ test("an unavailable and an empty conversation give way to replies from another 
 
 test("a feed with only failed reads can retry and distinguishes an empty thread", async (t) => {
 	let fail = true;
-	const { aside } = await openTopic(t, { responses: [
+	const { page, aside } = await openTopic(t, { responses: [
 		{ match: (url) => fail && url === hnItem(stories[0].id), status: 503 },
 		{ match: (url) => stories.some((story) => url === hnItem(story.id)), json: { kids: [] } },
 	] });
@@ -614,9 +643,20 @@ test("a feed with only failed reads can retry and distinguishes an empty thread"
 	assert(await tools.isHidden(), "failed reads leave no empty tools row");
 	fail = false;
 	assert.equal(await aside.getByRole("button", {name: "Retry comments"}).count(), 0);
+	await page.evaluate(() => {
+		const request = window.__gmXHR;
+		const gate = new Promise(resolve => window.finishRefresh = resolve);
+		window.__gmXHR = async options => {
+			if (options.url.includes("hacker-news.firebaseio.com/v0/item/")) await gate;
+			return request(options);
+		};
+	});
 	await asideSources(aside).click();
 	await aside.getByRole("button", {name: "Refresh discussions"}).click();
+	assert(await waitFor(async () => await asideSources(aside).getAttribute("aria-busy") === "true", 2000));
+	await page.evaluate(() => window.finishRefresh());
 	await aside.getByText("No comments yet.", { exact: true }).waitFor();
+	assert.notEqual(await asideSources(aside).getAttribute("aria-busy"), "true");
 	assert.equal(await aside.locator(".app-topic-comment-body").count(), 0);
 	assert(await tools.isHidden());
 	assert(await asideSources(aside).isVisible());
@@ -1289,7 +1329,8 @@ test("the topic header matches the regular discussion header's controls and alig
 	await regular.page.goto("https://backchnnl.app/");
 	await regular.page.locator("#app-list-body .browse-title-link").first().click();
 	await regular.page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
-	await regular.page.locator(".discussion-progress-strip:not([aria-hidden=true])").waitFor({ state: "hidden" });
+	await regular.page.locator("#panel .page-header-disclosure[aria-busy=true]").waitFor({ state: "hidden" });
+	await regular.page.locator("#panel .discussion-loading").waitFor({ state: "hidden" });
 	const sidebar = await regular.page.locator("#app-discussion-meta .page-header-disclosure:visible").evaluate(measure);
 	assert.deepEqual(topic.buttons, sidebar.buttons);
 	for (const metrics of [topic, sidebar]) {
@@ -1321,12 +1362,23 @@ for (const [width, withoutPopover, paper] of [[1280, false, "paper"], [320, fals
 		await sources.click();
 		const menu = aside.getByRole("group", { name: "Filter discussions by source" });
 		if (withoutPopover) assert(await page.locator("#app-bar-back").isHidden(), "the floating Back button yields to the open menu");
-		await menu.getByRole("button", { name: /Hacker News discussions/ }).click();
+		const revealLast = async () => {
+			if (width === 320) {
+				const settled = () => menu.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished.catch(()=>{}))));
+				await menu.locator('[data-next="source:hn"]').click();
+				await settled();
+				const lastThread = menu.locator(".source-level:visible .source-next").last();
+				await lastThread.scrollIntoViewIfNeeded();
+				await lastThread.click();
+				await settled();
+			} else await menu.getByRole("button", { name: /Hacker News discussions/ }).click();
+		};
+		await revealLast();
 		const last = menu.getByRole("checkbox").last();
 		await menu.evaluate((el) => { el.scrollTop = el.scrollHeight; });
 		const geometry = await menu.evaluate((el) => {
 			const pane = el.closest(".app-topic-discussion-scroll").getBoundingClientRect();
-			const box = el.getBoundingClientRect(), last = [...el.querySelectorAll("input")].at(-1).getBoundingClientRect();
+			const box = el.getBoundingClientRect(), last = [...el.querySelectorAll("input")].filter(node=>node.getClientRects().length).at(-1).getBoundingClientRect();
 			const hit = el.getRootNode().elementFromPoint(last.x + last.width / 2, last.y + last.height / 2);
 			let edgesReachable = true;
 			for (let y = box.top + 14; y < box.bottom - 6; y += 12) {
@@ -1336,16 +1388,18 @@ for (const [width, withoutPopover, paper] of [[1280, false, "paper"], [320, fals
 				box.top >= Math.max(0, pane.top) && box.bottom <= Math.min(innerHeight, pane.bottom) + 1,
 				usable: edgesReachable && el.contains(hit) && el.scrollWidth <= el.clientWidth + 1 };
 		});
-		assert.deepEqual(geometry, { width: 280, within: true, usable: true });
+		assert.deepEqual(geometry, { width: width === 320 ? 208 : 280, within: true, usable: true });
 		await last.uncheck();
 		assert.equal(await last.isChecked(), false);
 		await last.press("Escape");
 		assert(await menu.isHidden());
-		if (withoutPopover) assert(await page.locator("#app-bar-back").isVisible());
+		if (withoutPopover) assert(await aside.locator(".app-discussion-close").isVisible());
 		assert(await sources.evaluate((el) => el.matches(":focus")));
 		await sources.press("Enter");
+		if (width === 320) await revealLast();
 		assert(!(await last.isChecked()));
-		assert(await last.evaluate((input) => input.matches(":focus")));
+		if (width === 320) assert(await menu.locator(".menu-back:visible").evaluate(el => el.matches(":focus")));
+		else assert(await last.evaluate((input) => input.matches(":focus")));
 		assert(await waitFor(() => last.evaluate((input) => {
 			const row = input.getBoundingClientRect();
 			return input.getRootNode().elementFromPoint(row.x + row.width / 2, row.y + row.height / 2) === input;
@@ -1591,10 +1645,11 @@ test("topic Sources retains focus on a flat source when comment counts arrive", 
 	const trigger = asideSources(aside);
 	await trigger.press("Enter");
 	const menu = aside.getByRole("group", { name: "Filter discussions by source" });
-	await menu.getByRole("button", { name: /Hacker News discussions/ }).click();
-	const leaf = menu.getByRole("checkbox", { name: threads[0].title, exact: true });
+	await menu.locator('[data-next="source:hn"]').click();
+	await menu.locator('[data-next="hn:98150"]').click();
+	const leaf = menu.getByRole("checkbox", { name: "Show comments", exact: true });
 	assert(await leaf.isVisible(), "Hacker News threads are directly visible in Sources");
-	const entry = menu.locator(".source-menu-entry").filter({ has: page.getByRole("checkbox", { name: title, exact: true }) });
+	const entry = menu.locator(".source-menu-entry").filter({ has: page.getByRole("checkbox", { name: "Show comments", exact: true }) });
 	const lines = await entry.locator(".choice-label").evaluate((label) => {
 		const height = label.getBoundingClientRect().height;
 		return Math.round(height / parseFloat(getComputedStyle(label).lineHeight));
@@ -1611,8 +1666,10 @@ test("topic Sources retains focus on a flat source when comment counts arrive", 
 	await updatedCount.press("Escape");
 	assert(await trigger.evaluate((button) => button.matches(":focus")));
 	await trigger.press("Enter");
+	await menu.locator('[data-next="source:hn"]').click();
+	await menu.locator('[data-next="hn:98150"]').click();
 	assert(await leaf.isVisible());
-	assert(await updatedCount.evaluate((link) => link.matches(":focus")));
+	assert(await menu.locator(".menu-back:visible").evaluate(link => link.matches(":focus")));
 	assert.equal(await menu.getByRole("button", {name:"Show all discussions"}).count(),0);
 	assert.deepEqual(errors, []);
 });
@@ -1632,17 +1689,21 @@ test("topic Sources filters all, platforms and individual threads and syncs the 
 	await sources.press("Enter");
 	const group = aside.getByRole("group", { name: "Filter discussions by source" });
 	const all = group.getByRole("button", {name:"Show all discussions",exact:true});
-	const platform = group.getByRole("checkbox", { name: "Hacker News", exact: true });
+	const hn = group.locator('[data-next="source:hn"]');
+	await hn.tap();
+	const platform = group.getByRole("checkbox", { name: "Show all threads" });
 	await platform.uncheck();
 	await aside.getByText("No discussions selected.").waitFor();
 	assert(await aside.locator(".app-discussion-sort").isHidden());
+	await group.locator('[data-next="hn:9742"]').tap();
+	await group.getByRole("checkbox", { name: "Show comments" }).check();
+	await group.locator(".menu-back:visible").tap();
+	assert(await platform.evaluate((box) => box.indeterminate));
+	await group.locator(".menu-back:visible").tap();
 	assert(await all.isVisible());
-	const heights = await group.locator(".source-menu-row, .source-menu-actions button").evaluateAll(nodes =>
+	const heights = await group.locator(".source-next, .source-menu-actions button").evaluateAll(nodes =>
 		nodes.map(node => node.getBoundingClientRect().height).filter(Boolean));
 	assert(heights.length >= 3 && heights.every(height => height === heights[0]), JSON.stringify(heights));
-	await group.getByRole("checkbox", { name: stories[1].title, exact: true }).check();
-	assert(await platform.evaluate((box) => box.indeterminate));
-	assert(await all.isVisible());
 	await list.getByText(/Comment 1 on Operators/).waitFor();
 	assert.equal(await list.getByText(/Comment 1 on Inspectors/).count(), 0);
 	const before = requests.filter(({ url }) => url === hnItem(stories[0].id)).length;
@@ -1881,30 +1942,33 @@ test("a topic draft survives an immediate reload after opening and leaving a thr
 });
 
 test("the mixed topic message bar keeps its draft and saves a note to the selected article", async (t) => {
-	const { aside, page, store, errors } = await openTopic(t, { phone: true, compose: true });
+	const { aside, page, store, errors } = await openTopic(t);
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
+	await openComposer(page);
 	const field = aside.getByRole("textbox", { name: /Add a comment/ });
-	assert(await field.isVisible(), "the phone feed offers the message bar");
+	assert(await field.isVisible(), "the desktop feed offers the message bar");
 	await fillComposer(field, "A local note about the operator interviews");
-	await commentAction(feedList(aside).getByRole("button", { name: "Comment actions" }).first(), "Focus comment", "tap");
+	await commentAction(feedList(aside).getByRole("button", { name: "Comment actions" }).first(), "Focus comment", "click");
+	await threadDetail(aside).waitFor();
+	await openComposer(page);
 	assert.equal(await threadDetail(aside).getByRole("textbox", { name: /Add a comment/ }).innerText(), "");
-	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).tap();
+	await aside.locator(".reader-discussion-tools").getByRole("button", { name: "Show all comments" }).click();
 	assert.equal(await field.innerText(), "A local note about the operator interviews");
 	assert(await waitFor(() => [...store.values()].includes("A local note about the operator interviews")));
 	await page.reload();
-	await openPhoneDiscussion(page, true);
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
+	await openComposer(page);
 	assert(await waitFor(async () => (await field.innerText()) === "A local note about the operator interviews"));
 	const save = aside.getByRole("button", { name: "Keep a note" });
 	const choices = aside.getByRole("group", { name: "Choose a source article" });
-	await save.tap();
+	await save.click();
 	await choices.waitFor();
 	await field.press("ControlOrMeta+a");
 	await field.press("ArrowRight");
 	await field.press("!");
 	assert(await choices.isHidden(), "editing a draft dismisses the pending note destination");
-	await save.tap();
-	await choices.getByRole("button", { name: new RegExp(stories[1].title) }).tap();
+	await save.click();
+	await choices.getByRole("button", { name: new RegExp(stories[1].title) }).click();
 	assert(await waitFor(() => store.get("HNewhere:notes:url:journal.example/findings")?.notes?.some((note) => note.text === "A local note about the operator interviews!")));
 	assert(await waitFor(async () => (await field.innerText()) === ""));
 	assert(!store.get("HNewhere:notes:url:maritime.example/inspection")?.notes?.length);
@@ -1912,12 +1976,12 @@ test("the mixed topic message bar keeps its draft and saves a note to the select
 });
 
 test("the phone message bar keeps its app-sized typography, Aa colors and draft", async (t) => {
-	const { aside, page, store, errors } = await openTopic(t, { accentColor: "#6334b2", phone: true, compose: true, values: { "HNewhere:reader_font": "georgia" } });
+	const { aside, page, errors } = await openTopic(t, { accentColor: "#6334b2", phone: true, compose: true, values: { "HNewhere:reader_font": "georgia" } });
 	await feedList(aside).getByText(/Comment 1 on Operators/).waitFor();
 	const field = aside.getByRole("textbox", { name: /Add a comment/ });
 	const send = aside.getByRole("button", { name: "Add a comment", exact: true });
 	const destination = aside.getByRole("group", { name: "Choose a discussion" });
-	await page.locator("#app-bar-expand").tap();
+	assert(await page.locator("#app-bar").isHidden());
 	const appearance = page.getByRole("button", { name: "Style settings", exact: true }).filter({ visible: true });
 	assert(await aside.evaluate((node) => node.scrollWidth <= node.clientWidth + 1), "the blank field fits on a phone");
 	await fillComposer(field, "Keep the harbor report draft while filtering");
@@ -1925,6 +1989,8 @@ test("the phone message bar keeps its app-sized typography, Aa colors and draft"
 		["night", "rgb(18, 18, 18)", "rgb(216, 216, 216)"],
 		["sepia", "rgb(244, 236, 216)", "rgb(59, 46, 30)"],
 	]) {
+		await aside.locator(".app-discussion-close").tap();
+		if (await page.locator("#app-bar-expand").getAttribute("aria-expanded") === "false") await page.locator("#app-bar-expand").tap();
 		await appearance.tap();
 		await page.locator('[data-reader-page="' + paper + '"]').tap();
 		if (paper === "night") {
@@ -1932,6 +1998,7 @@ test("the phone message bar keeps its app-sized typography, Aa colors and draft"
 			await page.locator("#app-zoom-in").tap();
 		}
 		await appearance.tap();
+		await openPhoneDiscussion(page, true);
 		const style = await field.evaluate((node) => {
 			const box = node.closest(".compose-box");
 			const comment = box.querySelector(".compose-send-comment");
@@ -1967,13 +2034,15 @@ test("the phone message bar keeps its app-sized typography, Aa colors and draft"
 	await sources.press("Enter");
 	assert(await destination.isHidden());
 	const group = aside.getByRole("group", { name: "Filter discussions by source" });
-	const excluded = group.getByRole("checkbox", { name: stories[0].title, exact: true });
+	await group.locator('[data-next="source:hn"]').tap();
+	await group.locator('[data-next="hn:9741"]').tap();
+	const excluded = group.getByRole("checkbox", { name: "Show comments" });
 	await excluded.uncheck();
 	await excluded.press("Escape");
 	assert(await sources.evaluate((node) => node.matches(":focus")));
 	assert.equal(await field.innerText(), "Keep the harbor report draft while filtering");
-	await aside.getByRole("button", { name: "Keep a note" }).tap();
-	assert(await waitFor(() => store.get("HNewhere:notes:url:journal.example/findings")?.notes?.some((note) => note.text === "Keep the harbor report draft while filtering")));
+	assert(await aside.getByRole("button", {name:"Keep a note"}).isHidden());
+	assert(await aside.locator("#topic-discussion-notes").isVisible());
 	assert.deepEqual(errors, []);
 });
 
@@ -2243,7 +2312,7 @@ test("Compact phone discussion fits a single row of controls and returns to the 
 	assert(box.x >= 0 && box.x + box.width <= 300);
 	await menu.getByRole("menuitemradio", {name: "Newest"}).tap();
 	await aside.getByRole("button", {name: "Sort Newest"}).waitFor();
-	await page.locator("#app-bar-discussion").tap();
+	await aside.locator(".app-discussion-close").tap();
 	await page.locator('#app[data-stage="article"]:not([data-moving]) .app-topic-article').waitFor();
 	assert.deepEqual(errors, []);
 });

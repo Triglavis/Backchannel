@@ -19,6 +19,15 @@ use to detect updates, so every release bumps it.
 - Each article has a private notepad with formatted text and Markdown editing.
 - Choose an article language and a refresh schedule in Settings → Content.
   Settings → Notifications controls alerts for watched items.
+- Reader View in the Aa menu shows an article’s text and images. If the
+  original page crashes, the story reopens in Reader View with a note that can
+  switch it back.
+- X can be turned on without an account. Backchannel then shows X posts that an
+  article links to, if they link back to it. Signing in adds search.
+- Settings → Content shows whether you’re signed in to Hacker News, Reddit and
+  X, and lets you sign in from there.
+- The Sources menu says when Reddit blocked the search and lists sources whose
+  comments couldn’t be loaded. An empty discussion says why it’s empty.
 
 ### Changed
 
@@ -26,8 +35,62 @@ use to detect updates, so every release bumps it.
   Turn off the unread filter to revisit articles you’ve already read.
 - The Timeline shows publisher names for links and interest groups for topics.
   Popular sorting takes discussion activity and recent coverage into account.
-- The Sidebar keeps discussions alongside the page you’re reading. Select
-  Backchannel to explore related stories in Reader.
+- The Sidebar keeps discussions alongside the page you’re reading. Choose More
+  from the site in its … menu to find more to read in Reader.
+- Best scores each comment by its place in its own thread and by what it says,
+  and lets sources take turns. Pinned Reddit comments and bot comments go last,
+  and an active discussion no longer jumps ahead of better comments.
+- The Sidebar has one row of controls. Save, Refresh, Hide Sidebar, Queue and
+  Collection, and Settings are in its … menu. You vote from a comment’s … menu.
+- In the Sidebar and on phones, Sources opens one step at a time, from a source
+  to its discussions. The button to write a comment appears when you’re signed
+  in to a site you can reply on.
+- When a page belongs to a larger topic, a card above the comments links to it,
+  and a button leads back to the page’s own discussion.
+- On phones, a Sidebar replaces the row of icons below the Timeline, Search is
+  at the bottom left, and + shows the article’s other buttons. Stories slide in
+  from the right, and the discussion is a sheet you can drag to full height.
+- Loading messages sit under the animation instead of pushing comments down,
+  and a ring turns around Sources while a discussion refreshes.
+- Refresh discussions in Reader refreshes only the discussion you have open.
+- Backchannel no longer loads in about 90 more kinds of frames, most of them
+  for advertising, tracking and consent.
+- Updates now come from github.com/Triglavis/Backchannel. The old address leads
+  to the same place.
+- Front Pages hides articles it recognizes as being in a language other than
+  your browser’s. To see them, choose All languages in Settings → Content.
+- After you update, X isn’t searched until you sign in to it from Settings →
+  Content. Reddit keeps loading, and Settings shows a dash beside it until
+  Backchannel sees that you’re signed in.
+
+### Fixed
+
+- When Reddit refuses the usual lookups, its discussions are found through
+  Reddit’s own search page.
+- One failed connection no longer pauses Reddit for a minute, and a slow Reddit
+  tab in Safari gets more time to answer.
+- When X refuses the usual check of a post, Backchannel tries another one before
+  dropping it. Finding posts on X or being signed out of it no longer makes a
+  sync end in Partial sync.
+- The number beside Front Pages counts unread articles even when the list shows
+  all of them. Switching between By topic and By link keeps your place.
+- More articles and topics have preview images, and YouTube links pick up the
+  video’s title.
+- Comments wait briefly for the other sources, so the conversation moves around
+  less as you start reading.
+
+### Removed
+
+- The Add note button on selected text. Write notes in the Notes tab.
+- Front Pages and Interests in the Sidebar, and the Interests page on phones.
+  Reader lists your interests by name in its own Sidebar.
+
+### Security
+
+- When you turn on Reddit, it stays off until Backchannel confirms that you’re
+  signed in to it. Closing the sign-in tab early leaves it off.
+- X is searched only after you sign in to it from Backchannel. Before you do, a
+  warning says that X could suspend an account for automated searches.
 
 ## [1.6.21] — 2026-12-04
 

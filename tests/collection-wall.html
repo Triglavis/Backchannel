@@ -185,7 +185,7 @@ function noteFixture(storage, { capture = () => {}, refuseFiling = false } = {})
 			fileSavedForWrite = refuse;
 		}
 		return {
-			write() { return saveNoteFromComposer({ ref: fixture.ref, context: fixture.context }, "a note"); },
+			write() { return addNote(fixture.ref, fixture.context, { created: Date.now(), text: "a note", exact: "", url: fixture.context.link }); },
 			async remove() {
 				const [note] = await loadNotes(fixture.ref);
 				return deleteNote(note.id);

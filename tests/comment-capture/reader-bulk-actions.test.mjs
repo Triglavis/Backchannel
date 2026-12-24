@@ -327,7 +327,7 @@ test("Mark all as read stays available during selection and includes unselected 
 			const { page } = app;
 			page.setDefaultTimeout(4000);
 			await page.goto(url);
-			const heading = page.locator("#app-list-heading-button");
+			const filter = page.locator("#app-heading-unread-filter");
 			if (phone) {
 				await page.evaluate(() => {
 					const request = window.__gmXHR;
@@ -336,8 +336,10 @@ test("Mark all as read stays available during selection and includes unselected 
 						? ready.then(() => request(options)) : request(options);
 				});
 				await showAllFrontPages(page);
-				await heading.click();
-				await page.getByRole("menuitem", { name: "Sync", exact: true }).click();
+				await page.locator("#app-show-sidebar").click();
+				await page.locator("#app-list-sync").click();
+				await page.touchscreen.tap(page.viewportSize().width - 8, 160);
+				await page.locator("#app-rail").waitFor({state:"hidden"});
 			} else {
 				await page.locator("#app-list-sync").click();
 			}
@@ -352,7 +354,7 @@ test("Mark all as read stays available during selection and includes unselected 
 			await checkbox(selected).check();
 			assert.equal(await checkbox(unselected).isChecked(), false);
 			await selectionBar(page).getByText("1 selected", { exact: true }).waitFor();
-			if (phone) await heading.click();
+			if (phone) await filter.click();
 			await page.getByRole(phone ? "menuitem" : "button", { name: "Mark all as read", exact: true }).click();
 			assert(await waitFor(() => app.store.get("HNewhere:seen_comments")?.[`hn:${unselected.id}`] > 0));
 			if (phone) {
@@ -382,6 +384,7 @@ test("Collection selection works on a phone and applies actions only to selected
 		const { page } = app;
 		page.setDefaultTimeout(5000);
 		await page.goto(url);
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="collection"]').click();
 		const rows = page.locator("#app-list-body .reader-collection-row");
 		const row = (number) => rows.filter({ has: page.getByRole("link", { name: `Saved link ${number}`, exact: true }) });
@@ -392,10 +395,10 @@ test("Collection selection works on a phone and applies actions only to selected
 		await row(2).getByRole("checkbox").check();
 		const bar = selectionBar(page);
 		assert(await waitFor(() => bar.evaluate((node) => {
-			const rail = node.getRootNode().getElementById("app-rail").getBoundingClientRect();
+			const search = node.getRootNode().getElementById("app-search");
 			const bounds = node.getBoundingClientRect();
-			return bounds.bottom <= rail.top && rail.top - bounds.bottom <= 20 && bounds.x >= 0 && bounds.right <= innerWidth;
-		}), 1500), "the phone bar fits just above the bottom navigation");
+			return !search.getClientRects().length && bounds.bottom <= innerHeight && innerHeight - bounds.bottom <= 20 && bounds.x >= 0 && bounds.right <= innerWidth;
+		}), 1500), "the phone bar replaces Search and floats above the bottom edge");
 		await bar.getByRole("button", { name: "Actions" }).click();
 		const menu = page.getByRole("menu", { name: "Selected link actions" });
 		const barBounds = await bar.boundingBox();
@@ -407,8 +410,10 @@ test("Collection selection works on a phone and applies actions only to selected
 		assert(app.store.get(collectedKey)[0].seenAt >= when);
 		assert.equal(app.store.get(collectedKey)[2].seenAt, undefined);
 		await beginSelection(page, row(1));
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="all"]').click();
 		await selectionBar(page).waitFor({ state: "hidden" });
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="collection"]').click();
 		assert.equal(await rows.getByRole("checkbox").count(), 0);
 	} finally {
@@ -504,6 +509,38 @@ test("sharing from Collection previews only the selected rows and preserves sele
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await bar.getByText("2 selected", { exact: true }).waitFor();
 		assert(await share.evaluate((button) => button.getRootNode().activeElement === button));
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Front Pages keeps its links after eight days without opening Reader", { timeout: 45000 }, async () => {
+	const prefix = "HNewhere:frontpage_feed:";
+	const [listed, earlier, current] = STORIES.slice(7, 10).map(story => ({ ...story, source: "hn", descendants: story.comments }));
+	const daysAgo = days => Date.now() - days * 86400000;
+	const app = await launchApp({
+		topHosts: ["backchnnl.app", new URL(STORIES[0].url).hostname], sharedStore: true, settings,
+		values: {
+			"HNewhere:last_sweep": 0,
+			[prefix + "/hn/front/"]: { timestamp: daysAgo(8), lastSuccessAt: daysAgo(8), stories: [listed], history: [{ story: earlier, lastListed: daysAgo(20) }] },
+			[prefix + "/lobsters/front/"]: { timestamp: daysAgo(31), stories: [] },
+		},
+		responses: [{ match: url => url === "https://news.ycombinator.com/news", text: frontPageHTML([current]) }],
+	});
+	try {
+		const { page, store } = app;
+		await page.goto(STORIES[0].url);
+		assert(await waitFor(() => !store.has(prefix + "/lobsters/front/"), 25000), "the daily clean-up removes a feed unused for more than 30 days");
+		await page.goto(url);
+		await showAllFrontPages(page);
+		const shows = story => page.locator("#app-list-body").getByRole("link", { name: story.title, exact: true }).waitFor({ timeout: 6000 });
+		await shows(listed);
+		await shows(earlier);
+		await page.locator("#app-list-sync").click();
+		await shows(current);
+		await shows(listed);
+		await shows(earlier);
+		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
 	}

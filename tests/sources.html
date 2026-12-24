@@ -45,7 +45,8 @@ const EXPORTS = [
 	"newestThreadComment",
 	"arrivalSource",
 	"isDiscussionLive",
-	"STANDING_ARRIVAL_BOOST",
+	"commentSubstance",
+	"commentWords",
 	"STANDING_LIVE_WINDOW",
 	"registerSource",
 	"getSource",
@@ -634,6 +635,97 @@ test("blend: one source is unchanged, and an empty set is empty", () => {
 	assertDeep(H.blendRoots([roots("only", 2)]).map((e) => e.key), ["only:c0", "only:c1"]);
 	assertDeep(H.blendRoots([]), []);
 	assertDeep(H.blendRoots([roots("a", 0)]), []);
+});
+
+const DAY = 86400;
+const BLEND_NOW = 1_785_974_400;
+
+const discussed = (source, id, bodies, { age = 0, times = null, headline = [], notices = [], ...story } = {}) => {
+	const rootKeys = bodies.map((_, i) => source + ":" + id + "-" + i);
+	return {
+		discussionKey: source + ":" + id,
+		rootKeys,
+		story: { source, key: source + ":" + id, createdAt: BLEND_NOW - age, ...story },
+		thread: { rootTimes: new Map(rootKeys.map((key, i) => [key, times?.[i] ?? BLEND_NOW - age])) },
+		signals: new Map(rootKeys.map((key, i) => [key, { ...H.commentSubstance(bodies[i], new Set(headline), "news.example"), notice: notices.includes(i) }])),
+	};
+};
+const blended = (groups, options) => H.blendRoots(groups, { now: BLEND_NOW, ...options }).map((e) => e.key);
+const REMARK = "The inspectors measured the clearance twice and the second reading explains why the crew moved the berth before the storm arrived on Tuesday evening.";
+
+// A 2013 thread with 284 top-level comments once pushed all of today's
+// conversation below its own first fifteen. Old is discounted, not erased: the
+// archive still gets a place near the top, never most of it.
+test("best: a large old thread neither buries today's conversation nor disappears", () => {
+	const today = discussed("hn", "today", Array(17).fill(REMARK), { age: DAY });
+	const archive = discussed("reddit", "archive", Array(284).fill(REMARK), { age: 13 * 365 * DAY });
+	const head = blended([archive, today]).slice(0, 10);
+	assertEqual(head[0], "hn:today-0", "today's conversation leads");
+	const old = head.filter((key) => key.startsWith("reddit:")).length;
+	assertEqual(old >= 1 && old <= 5, true, `expected 1 to 5 of the first ten from the archive, got ${old}`);
+	const same = blended([discussed("hn", "archive", Array(284).fill(REMARK), { age: 13 * 365 * DAY }), today]);
+	assertEqual(same[0], "hn:today-0", "the same holds for two threads on one site");
+});
+
+test("best: one fresh reply does not put a whole thread ahead of better comments", () => {
+	const quips = discussed("lemmy", "quips", [...Array(15).fill("Not a good look."), REMARK], { age: 3 * DAY, times: [BLEND_NOW - 600] });
+	const debate = discussed("hn", "debate", Array(30).fill(REMARK), { age: 3 * DAY });
+	const entries = H.blendRoots([quips, debate], { now: BLEND_NOW });
+	assertEqual(entries[0].key, "hn:debate-0");
+	assertEqual(entries.find((e) => e.key === "lemmy:quips-0").live, true, "the thread is still reported as live");
+	assertDeep(entries.slice(0, 10).filter((e) => e.source === "lemmy").map((e) => e.key), ["lemmy:quips-15"], "its one full comment is near the top and its quips are not");
+});
+
+test("best: sources take turns, but a passing remark never moves up for variety", () => {
+	const busy = discussed("hn", "busy", Array(30).fill(REMARK));
+	const head = (bodies) => blended([busy, discussed("lemmy", "small", bodies)]);
+	assertEqual(head([REMARK, REMARK]).findIndex((key) => key.startsWith("lemmy:")) < 4, true, "a full comment from a small thread is near the top");
+	assertEqual(head(["Wow.", "Good for them."]).findIndex((key) => key.startsWith("lemmy:")) >= 10, true, "a remark is not in the first ten");
+	assertEqual(head([`The survey itself is here: <a href="https://surveys.example.org/a.pdf">survey</a>`]).findIndex((key) => key.startsWith("lemmy:")) < 10, true, "a short comment that brings a source still is");
+});
+
+test("best: comments that tie keep the order they came in", () => {
+	assertDeep(blended([discussed("lemmy", "one", [REMARK]), discussed("lemmy", "two", [REMARK]), discussed("lemmy", "three", [REMARK])]), ["lemmy:one-0", "lemmy:two-0", "lemmy:three-0"]);
+});
+
+test("best: a story date that cannot be read loses no comments", () => {
+	const keys = blended([discussed("hn", "odd", [REMARK, REMARK], { createdAt: "soon" }), discussed("lemmy", "one", [REMARK])]);
+	assertDeep(keys.sort(), ["hn:odd-0", "hn:odd-1", "lemmy:one-0"]);
+});
+
+test("best: arriving from a source lifts its comments a little", () => {
+	const pair = [discussed("hn", "a", [REMARK]), discussed("reddit", "b", [REMARK])];
+	assertEqual(blended(pair)[0], "hn:a-0");
+	assertEqual(blended(pair, { arrivedFrom: "reddit" })[0], "reddit:b-0");
+});
+
+test("best: automated and pinned notices go last, however long", () => {
+	const notice = REMARK + " Read the <a href=\"https://rules.example.org/wiki\">rules</a> before posting, all 12 of them.";
+	assertDeep(blended([discussed("reddit", "r", [notice, "Fair enough.", REMARK], { notices: [0] })]), ["reddit:r-2", "reddit:r-1", "reddit:r-0"]);
+});
+
+test("best: what counts is what a comment adds to the headline, a quote or a link", () => {
+	const read = (html, title = "") => H.commentSubstance(html, new Set(H.commentWords(title)), "news.example");
+	const title = "Harbor bridge reopens after inspection";
+	assertEqual(read("Harbor bridge reopens after inspection <a href=\"https://news.example/a\">news.example/a</a>", title).words, 0, "a repeated headline");
+	assertEqual(read("<p>&gt; The crew measured the clearance twice.</p><p>Only on one side.</p>").words, 4, "a quoted line");
+	assertEqual(read("<blockquote>The crew measured the clearance twice.</blockquote>Only on one side.").words, 4, "a quote block");
+	assertEqual(read("\"The crew measured the clearance twice before the bridge could reopen on Monday.\" Only on one side.").words, 4, "a quoted sentence");
+	assertEqual(read("He said \"yes\" and then explained in detail how the clearance was measured twice \"to be safe\".").words, 17, "short quotes stay part of the comment");
+	assertEqual(read("\u092a\u0941\u0932 \u0915\u0940 \u090a\u0901\u091a\u093e\u0908").words, 3, "vowel signs do not split words");
+	assertEqual(read("\u6a4b\u306f\u518d\u958b\u3057\u305f").words >= 3, true, "text without spaces still has length");
+	assertEqual(read("+1").number, false, "+1 is not a figure");
+	assertEqual(read("The second reading was 2.4 metres").number, true);
+	const link = (href, words = "The survey itself is here") => read(`${words} <a href="${href}">link</a>`).link;
+	assertEqual(link("https://surveys.example.org/2026.pdf"), true, "a source elsewhere");
+	assertEqual(link("https:&#x2F;&#x2F;surveys.example.org&#x2F;2026.pdf"), true, "a source as Hacker News writes it");
+	assertEqual(link("https://medium.com/@pilot/reading-tides-1a2b"), true, "a post on a personal page");
+	assertEqual(link("https://surveys.example.org/2026.pdf", "Here"), false, "a link with nothing said about it");
+	for (const href of ["https://news.example/a", "https://archive.ph/https://news.example/a", "https://news.ycombinator.com/item?id=1", "https://i.imgur.com/a.gif",
+		"https://pics.example.org/cat.jpg", "https://lemmy.world/c/bridges", "https://mastodon.social/@pilot", "javascript:alert(1)"]) assertEqual(link(href), false, href);
+	const slow = performance.now();
+	for (const text of ["\u201c", "\"", "<a ", "<blockquote", "&#x", "https://"]) read(text.repeat(200000));
+	assertEqual(performance.now() - slow < 500, true, "a hostile comment is read quickly");
 });
 
 test("blend: every root survives the merge", () => {
@@ -1251,17 +1343,8 @@ test("standing: a null score is omitted, not zeroed", () => {
 	assertEqual(H.standing(discussion({ score: undefined }), 0, { now: NOW }), nulled, "undefined is treated as absent too");
 });
 
-test("standing: arriving from a source lifts it", () => {
-	const plain = H.standing(discussion(), 0, { now: NOW });
-	const warm = H.standing(discussion(), 0, { now: NOW, arrivedFrom: "reddit" });
-	assertEqual(warm / plain, H.STANDING_ARRIVAL_BOOST);
-});
-
-// Being live is NOT a term in standing, and that is the point. As a 1.5x
-// multiplier it lost to a thirteen-year-old thread with 284 roots -- the exact
-// case it existed for -- because "a conversation is happening right now" is not a
-// quantity a big enough archive can out-argue. blendRoots sorts on it first
-// instead, so standing must be blind to it.
+// A discussion's age and size are weighed here. Whether it is live is not:
+// blendRoots only reports that, so standing must be blind to it.
 test("standing: being live is not a factor here", () => {
 	const plain = H.standing(discussion(), 0, { now: NOW });
 	assertEqual(H.standing(discussion(), NOW - 60, { now: NOW }), plain);
@@ -1275,11 +1358,6 @@ test("isDiscussionLive: inside the window, outside it, and unknown", () => {
 	assertEqual(H.isDiscussionLive(at(NOW - H.STANDING_LIVE_WINDOW - 1), NOW), false);
 	assertEqual(H.isDiscussionLive(at(0), NOW), false, "no known time is not live");
 	assertEqual(H.isDiscussionLive(null, NOW), false);
-});
-
-test("standing: arrival matches on source, not on key", () => {
-	const plain = H.standing(discussion(), 0, { now: NOW });
-	assertEqual(H.standing(discussion(), 0, { now: NOW, arrivedFrom: "hn" }), plain);
 });
 
 test("standing: an empty discussion still scores positive", () => {
@@ -1395,42 +1473,39 @@ test("blend: the archive keeps its share of the merged list", () => {
 	assertEqual(share > 0.85, true, `archive kept ${Math.round(share * 100)}%`);
 });
 
-// The reported regression, and the reason live is a tier rather than a weight.
-// Opening the page cold -- typed, bookmarked, no referrer -- the live thread must
-// still lead. As a 1.5x boost inside standing it did not: the archive led it by
-// 1.70x and stayed in front, which is the bug exactly as it was reported.
+// The reported regression. Opening the page cold -- typed, bookmarked, no
+// referrer -- today's thread must still lead a much larger archive. Age settles
+// that, comment by comment, so being live needs no tier of its own.
 test("blend: a live discussion leads even with no arrival context", () => {
 	const cold = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW });
 	assertEqual(cold[0].discussionKey, "hn", "live must open the list unprompted");
 });
 
-// The whole live run comes first, uninterrupted. This is what lets the list
-// bookend it instead of tagging every comment inside it.
-test("blend: live comments are one contiguous run at the head", () => {
-	const merged = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW });
-	const lastLive = merged.reduce((last, e, i) => (e.live ? i : last), -1);
-	assertEqual(lastLive, 16, "all 17 hn roots lead, and nothing else is inside them");
-	assertEqual(merged.slice(0, lastLive + 1).every((e) => e.live), true, "no archive comment inside the run");
-	assertEqual(merged.slice(lastLive + 1).some((e) => e.live), false, "no live comment after it");
+// Overtaken, not shut out: the archive's best has a place near the top, and
+// today's conversation keeps most of it.
+test("blend: a live discussion leads the head of the list without filling it", () => {
+	const head = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW }).slice(0, 10);
+	const live = head.filter((e) => e.live).length;
+	assertEqual(live >= 5 && live <= 9, true, `expected 5 to 9 live comments in the first ten, got ${live}`);
 });
 
-test("blend: arrival orders within the live tier, not across it", () => {
+test("blend: arriving from an archive does not put it above a live conversation", () => {
 	const warm = H.blendRoots([ARCHIVE(), CURRENT()], { now: NOW, arrivedFrom: "til" });
 	assertEqual(warm[0].discussionKey, "hn",
 		"arriving from the archive must not pull it above a live conversation");
 });
 
-// Two sources live on the same day is the case the bookends exist for: they
-// interleave inside the run by merit, rather than one owning the whole of it.
-test("blend: several live discussions interleave within the run", () => {
+// Two sources live on the same day interleave by merit, rather than one owning
+// the top.
+test("blend: several live discussions interleave", () => {
 	const a = weighted("live-a", 6, discussion({ source: "reddit", score: 500, commentCount: 200, createdAt: NOW - 3600 }),
 		Array.from({ length: 6 }, () => NOW - 1800));
 	const b = weighted("live-b", 6, discussion({ source: "hn", score: 400, commentCount: 180, createdAt: NOW - 3600 }),
 		Array.from({ length: 6 }, () => NOW - 1800));
 	const merged = H.blendRoots([a, b, ARCHIVE()], { now: NOW });
 	const run = merged.filter((e) => e.live).map((e) => e.discussionKey);
-	assertEqual(new Set(run).size, 2, "both live discussions are inside the run");
-	assertEqual(run.length, 12, "and only they are");
+	assertEqual(run.length, 12, "both live discussions are reported, and only they are");
+	assertEqual(new Set(run.slice(0, 3)).size, 2, "neither holds the first three alone");
 });
 
 test("blend: newest and oldest are exact inverses", () => {
@@ -1546,7 +1621,7 @@ const archived = (key, source, roots, score, comments, years = 5) =>
 		discussion({ source, score, commentCount: comments, createdAt: NOW - years * YEAR }),
 		Array.from({ length: roots }, (_, i) => NOW - years * YEAR - i * 60));
 
-test("three sources: every live one is inside the run, and only they are", () => {
+test("three sources: every live one is reported, and each is near the top", () => {
 	const merged = H.blendRoots([
 		live("hn", "hn", 17, 102, 63),
 		live("r/prog", "reddit", 9, 340, 55),
@@ -1555,12 +1630,10 @@ test("three sources: every live one is inside the run, and only they are", () =>
 	], { now: NOW });
 
 	const run = merged.filter((e) => e.live);
-	const runKeys = new Set(run.map((e) => e.discussionKey));
 
 	assertEqual(run.length, 29, "17 + 9 + 3");
-	assertDeep([...runKeys].sort(), ["bsky", "hn", "r/prog"]);
-	assertEqual(merged.slice(0, 29).every((e) => e.live), true, "the run is contiguous at the head");
-	assertEqual(merged.slice(29).every((e) => !e.live), true, "and nothing live follows it");
+	assertDeep([...new Set(run.map((e) => e.discussionKey))].sort(), ["bsky", "hn", "r/prog"]);
+	for (const key of ["hn", "r/prog", "bsky"]) assertEqual(merged.findIndex((e) => e.discussionKey === key) < 5, true, key);
 });
 
 // The bug this whole release began with, at three sources rather than two: the
@@ -1574,7 +1647,8 @@ test("three sources: a 284-root archive still cannot open the list", () => {
 	], { now: NOW });
 
 	assertEqual(merged[0].live, true);
-	assertEqual(merged.findIndex((e) => e.discussionKey === "til"), 20, "archive starts after the run");
+	const share = merged.slice(0, 10).filter((e) => e.discussionKey === "til").length;
+	assertEqual(share <= 5, true, `the archive took ${share} of the first ten`);
 });
 
 // A Bluesky collective reports score: null. It must not be ranked as though it
@@ -1591,7 +1665,7 @@ test("three sources: a null-score collective is not ranked as a zero", () => {
 		"a reported zero must not outrank a reported nothing");
 });
 
-test("three sources: arrival chooses inside the run, never across it", () => {
+test("three sources: arrival favors the live thread on that site, not its archive", () => {
 	const groups = [
 		live("hn", "hn", 12, 102, 63),
 		live("r/prog", "reddit", 12, 340, 55),
@@ -1604,14 +1678,12 @@ test("three sources: arrival chooses inside the run, never across it", () => {
 	assertEqual(fromReddit[0].discussionKey, "r/prog",
 		"arriving from Reddit picks the LIVE Reddit thread, not the big archived one");
 	assertEqual(fromReddit[0].live, true);
-	// Whichever way in, the archive is still below the whole run.
 	for (const merged of [fromHN, fromReddit]) {
-		assertEqual(merged.slice(0, 24).every((e) => e.live), true);
+		assertEqual(merged.slice(0, 5).filter((e) => e.live).length >= 4, true, "the archive stays below them");
 	}
 });
 
-// Newest and oldest deliberately ignore the tier. They are time orders, and a
-// reader who asks for one has asked for the archive to be interleaved.
+// Newest and oldest are time orders and nothing else.
 test("three sources: newest and oldest cross the live boundary", () => {
 	const groups = [
 		live("hn", "hn", 3, 102, 63, HOUR),
@@ -1624,12 +1696,10 @@ test("three sources: newest and oldest cross the live boundary", () => {
 	assertEqual(newest[0].discussionKey, "hn", "the most recent comment leads");
 	assertEqual(newest.at(-1).discussionKey, "til", "the oldest trails");
 	assertDeep(newest.map((e) => e.key), [...oldest].reverse().map((e) => e.key));
-	// The tier must not leak into a time sort: the archive is not pushed to the end
-	// by being archived, it is there because it is old.
 	assertEqual(oldest[0].discussionKey, "til");
 });
 
-test("three sources: nothing live at all means no run to bookend", () => {
+test("three sources: nothing live at all means nothing to mark", () => {
 	const merged = H.blendRoots([
 		archived("til", "reddit", 20, 1916, 761, 13),
 		archived("hn", "hn", 9, 102, 63, 4),
@@ -1639,7 +1709,7 @@ test("three sources: nothing live at all means no run to bookend", () => {
 	assertEqual(merged.length, 29);
 });
 
-test("three sources: everything live means the run is the whole list", () => {
+test("three sources: everything live is reported as live", () => {
 	const merged = H.blendRoots([
 		live("hn", "hn", 5, 102, 63),
 		live("r/prog", "reddit", 5, 340, 55),

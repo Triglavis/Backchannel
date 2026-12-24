@@ -18,13 +18,16 @@ for (const bundled of [false, true]) test(bundled ? "Safari Sidebar links to the
 	const id = await first.getAttribute("data-comment-id");
 	assert.equal(await page.locator("#browse-tab-all, #browse-tab-interests, #browse-view #app-list-view").count(), 0);
 	const site = new URL(STORIES[0].url).hostname;
-	const link = page.getByRole("link", { name: "More from " + site });
+	const link = page.getByRole("menuitem", { name: "More from " + site });
 	const base = bundled ? "backchannel://front-pages" : "https://backchnnl.app/?view=front-pages";
+	await page.locator("#sidebar-more").click();
 	assert.equal(await link.getAttribute("href"), base + "#site=" + site);
 	if (bundled) {
 		await page.locator("#sidebar-library").click();
-		assert.equal(await page.getByRole("link", { name: "Open Front Pages" }).getAttribute("href"), "backchannel://front-pages");
+		await page.locator("#sidebar-more").click();
+		assert.equal(await page.getByRole("menuitem", { name: "Open Front Pages" }).getAttribute("href"), "backchannel://front-pages");
 		await page.locator("#sidebar-library").click();
+		await page.locator("#sidebar-more").click();
 		await link.waitFor();
 		const clicked = await link.evaluate(node => {
 			history.replaceState(null, "", "?id=42&term=a%2Bb#section");

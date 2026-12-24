@@ -277,6 +277,70 @@ test("banking: an ordinary site is not caught by the money patterns", () => {
 	}
 });
 
+// Userscripts hands every matching frame its own copies of the whole script, and
+// a news page can hold a hundred ad frames. The script does nothing in them, so
+// the header keeps it from being delivered there at all.
+const AD_FRAMES = [
+	"https://0b1c2d3e4f5061728394a5b6c7d8e9f0.safeframe.googlesyndication.com/safeframe/1-0-46/html/container.html",
+	"https://tpc.googlesyndication.com/sodar/sodar2/257/runner.html",
+	"https://ep2.adtrafficquality.google/sodar/sodar2/257/runner.html",
+	"https://imasdk.googleapis.com/js/core/bridge3.803.0_en.html",
+	"https://googleads.g.doubleclick.net/xbbe/pixel?d=1",
+	"https://s.amazon-adsystem.com/iu3?cm3ppd=1",
+	"https://gum.criteo.com/syncframe?origin=publishertag",
+	"https://ads.pubmatic.com/AdServer/js/user_sync.html?p=1",
+	"https://eus.rubiconproject.com/usync.html",
+	"https://btloader.com/trustedIframe.html",
+	"https://s.seedtag.com/cs/cookiesync/prebid",
+	"https://cs-server-s2s.yellowblue.io/sync-iframe",
+	"https://google-bidout-d.openx.net/w/1.0/pd",
+	"https://onetag-sys.com/usync/?pubId=1",
+	"https://ssum-sec.casalemedia.com/usermatch?s=1",
+	"https://eb2.3lift.com/sync?",
+	"https://hbx.media.net/checksync.php?cid=1",
+	"https://cdn.privacy-mgmt.com/us_pm/index.html?siteId=1",
+	"https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html",
+	"https://ssgtm.futurism.com/_/service_worker/6cg0/sw_iframe.html?origin=https%3A%2F%2Ffuturism.com",
+];
+
+test("ad frames: the script is never delivered to them", () => {
+	for (const url of AD_FRAMES) {
+		assertExcluded(url);
+		assertTMExcluded(url);
+	}
+});
+
+test("ad frames: the companies' own sites and blogs still get the Sidebar", () => {
+	for (const url of [
+		"https://www.criteo.com/blog/",
+		"https://pubmatic.com/blog/",
+		"https://www.taboola.com/engineering/",
+		"https://www.outbrain.com/blog/",
+		"https://www.mediavine.com/",
+		"https://www.seedtag.com/",
+		"https://blog.cloudflare.com/a-post/",
+		"https://stripe.com/blog/a-post",
+		"https://www.hcaptcha.com/post/a-post",
+		"https://trinitymedia.ai/",
+		"https://www.infolinks.com/blog/",
+	]) {
+		assertAllowed(url);
+		if (tmExcluded(url)) throw new Error(`${url} should NOT be excluded under Tampermonkey, is`);
+	}
+});
+
+test("the frames Backchannel itself uses still get the script", () => {
+	for (const url of [
+		"https://backchnnl.app/",
+		"https://backchnnl.app/sidebar-settings",
+		"https://topics.backchnnl.app/sidebar-composer",
+		"https://www.sfgate.com/bayarea/article/a-story-22593225.php",
+	]) {
+		assertAllowed(url);
+		if (tmExcluded(url)) throw new Error(`${url} should NOT be excluded under Tampermonkey, is`);
+	}
+});
+
 test("an ordinary article is not excluded", () => {
 	assertAllowed("https://simonwillison.net/2026/Jul/31/stateless-mcp/");
 	assertAllowed("https://30fps.net/pages/255-vs-256-division/");

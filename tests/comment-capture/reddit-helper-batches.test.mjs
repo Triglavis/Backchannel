@@ -133,11 +133,11 @@ test('Reddit preparation stages enabled feeds and current discovery before openi
     await app.page.goto('https://backchnnl.app/');
     await app.page.waitForFunction(()=>typeof window.__prepareBatch==='function');
     const result=await app.page.evaluate(nonce=>window.__prepareBatch(nonce),nonce);
-    assert.equal(result.staged.requests?.length,4,'one enabled feed and three independent discovery paths are staged before opening');
+    assert.equal(result.staged.requests?.length,5,'one enabled feed, three discovery paths and the search page are staged before opening');
     assert(result.staged.requests.some(request=>request.path==='/r/popular.json?limit=100'));
     assert(!result.staged.requests.some(request=>request.path.includes('/comments/')),'metadata is authoritative before any thread request');
-    assert.equal(result.after.requests.length,4,'consuming a staged path adds no duplicate');
-    assert.equal(result.sequence,4);
+    assert.equal(result.after.requests.length,5,'consuming a staged path adds no duplicate');
+    assert.equal(result.sequence,5);
     assert.equal(result.ok,true);
     assert.equal(result.disabled,'disabled','staged results cannot bypass a later source disable');
   } finally {await app.browser.close()}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { launchApp, STORIES, waitFor } from './harness.mjs';
+import { openSettings, launchApp, STORIES, waitFor } from './harness.mjs';
 
 for (const surface of ['Reader', 'Sidebar']) {
   test(`${surface} source setup keeps Reddit off until sign-in finishes`, async t => {
@@ -34,6 +34,31 @@ for (const surface of ['Reader', 'Sidebar']) {
     assert.equal(app.store.get('HNewhere:settings').sources.reddit, true);
   });
 
+  test(`${surface} source setup keeps X chosen without an account`, async t => {
+    const reader = surface === 'Reader';
+    const address = reader ? 'https://backchnnl.app/' : STORIES[0].url;
+    const app = await launchApp({appHost: new URL(address).hostname, sharedStore: true, tabs: true, topHosts: ['x.com'], handler: 'Userscripts',
+      settings: {sources: {}, sourceRefreshMinutes: 0, updateCheck: false}});
+    t.after(() => app.browser.close());
+    await app.context.route('https://x.com/**', route => route.fulfill({contentType: 'text/html', body: '<button data-testid="loginButton">Sign in</button>'}));
+    await app.page.goto(address);
+    if (!reader) await app.page.locator('#hn-setup-button').click();
+    const picker = app.page.locator(reader ? '#app-onboarding' : '.source-picker');
+    const x = picker.locator('input[data-source="x"]');
+    const opened = app.context.waitForEvent('page');
+    await x.click();
+    await app.page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
+    const login = await opened;
+    await login.waitForFunction(() => !!sessionStorage.getItem('backchannel:source-signin'));
+    await login.close();
+    await x.waitFor();
+    assert(await x.evaluate(n => n.checked && n.indeterminate));
+    await picker.getByRole('button', {name: reader ? 'Start reading' : 'Save', exact: true}).click();
+    assert(await waitFor(() => app.store.get('HNewhere:settings')?.sources?.x === true));
+    assert.equal(app.store.get('HNewhere:source_account:x'), 'signed-out');
+    assert.deepEqual(app.errors, []);
+  });
+
   test(`${surface} source setup preserves X enabled in another tab`, async t => {
     const reader = surface === 'Reader';
     const address = reader ? 'https://backchnnl.app/' : STORIES[0].url;
@@ -64,7 +89,7 @@ for (const surface of ['Reader', 'Sidebar']) {
     const gate = Promise.withResolvers();
     try {
       await app.page.goto(address);
-      await app.page.locator('#settings-toggle').click();
+      await openSettings(app.page);
       await app.page.locator('[data-settings-section="content"]').click();
       const lobsters = app.page.getByRole('checkbox', { name: 'Lobsters', exact: true });
       const lemmy = app.page.getByRole('checkbox', { name: 'Lemmy', exact: true });
@@ -119,6 +144,7 @@ test('legacy source migration and a simultaneous Settings edit retain X', async 
   await tab.goto('https://backchnnl.app/');
   assert(await waitFor(() => !slowGets.armed), 'the migration read the old settings');
   await app.page.locator('#settings-panel input[data-source="x"]').click();
+  await app.page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
   assert(await waitFor(() => app.store.get(migration)));
   await app.page.locator('#settings-panel input[data-source="x"]:enabled:visible').waitFor();
   assert.equal(app.store.get(key).sources?.x, true);
@@ -148,7 +174,7 @@ for (const [surface, provider] of [['Reader', 'reddit'], ['Sidebar', 'x']]) {
     await providerPage.goto(origin + '/');
     assert(await waitFor(() => app.store.get(connectionKey) === 'signed-in', 2000), 'the provider displays a signed-in session');
     await app.page.bringToFront();
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="content"]').click();
     const account = app.page.locator('[data-source-account="' + provider + '"]');
     assert(await waitFor(async () => await account.getAttribute('data-account-state') === 'signed-in'),
@@ -177,7 +203,7 @@ for (const [surface, provider] of [['Reader', 'reddit'], ['Sidebar', 'x']]) {
       values: {'HNewhere:reddit_read_window_notice': 2}});
     try {
       await app.page.goto(address);
-      await app.page.locator('#settings-toggle').click();
+      await openSettings(app.page);
       await app.page.locator('[data-settings-section="content"]').click();
       const checkbox = app.page.locator('input[data-source="' + provider + '"]');
       assert.equal(await checkbox.isChecked(), true);
@@ -229,6 +255,7 @@ for (const provider of ['reddit','x']) test('Reader confirms '+provider+' sign-i
   const login=async target=>{
     const opened=context.waitForEvent('page');
     await target.click();
+    if(provider==='x')await page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
     const tab=await opened;
     await tab.getByText('Sign in').waitFor();
     await tab.waitForFunction(()=>!!sessionStorage.getItem('backchannel:source-signin'));
@@ -240,6 +267,14 @@ for (const provider of ['reddit','x']) test('Reader confirms '+provider+' sign-i
   const canceled=await login(box);
   await canceled.close();
   await box.waitFor();
+  if(!reddit){
+    assert(await waitFor(()=>box.evaluate(n=>n.checked&&n.indeterminate)),'X stays on without an account');
+    assert.equal(store.get('HNewhere:settings').sources.x,true);
+    assert.equal(store.get(key),'signed-out');
+    assert.equal(await page.locator('[data-source-warning]').count(),0);
+    await box.click();
+    assert(await waitFor(()=>!store.get('HNewhere:settings').sources.x));
+  }
   assert(!await box.isChecked());
   assert(!store.get('HNewhere:settings').sources[provider]);
   const tab=await login(account);
@@ -290,6 +325,8 @@ test('Reader flags an enabled Reddit source without a local sign-in and clears b
   const box=page.locator('#settings-panel input[data-source="reddit"]');
   assert.equal(await content.evaluate(n=>getComputedStyle(n,'::after').position),'absolute');
   assert(await box.evaluate(n=>n.indeterminate));
+  const filled=await page.locator('#settings-panel input[data-source="hn"]').evaluate(n=>getComputedStyle(n).backgroundColor);
+  assert(await waitFor(()=>box.evaluate((n,color)=>getComputedStyle(n).backgroundColor===color,filled)),'a signed-out source still looks turned on');
   assert.equal(await box.evaluate(n=>getComputedStyle(n,'::after').transform),'none');
   const opened=context.waitForEvent('page');
   await page.locator('[data-source-account="reddit"]').click();
@@ -346,6 +383,7 @@ test('Reader flags a restricted X login without enabling the source', async t =>
   const box=page.locator('#settings-panel input[data-source="x"]');
   const opened=context.waitForEvent('page');
   await box.click();
+  await page.locator('#x-sign-in-modal').getByRole('button', {name: 'Sign in to X', exact: true}).click();
   const login=await opened;
   await login.getByText('Your account has been locked').waitFor();
   await box.waitFor();
@@ -354,4 +392,111 @@ test('Reader flags a restricted X login without enabling the source', async t =>
   assert.equal(await page.locator('[data-source-account="x"]').getAttribute('data-account-state'),'restricted');
   assert.equal(await page.locator('[data-source-warning]').count(),2);
   assert.deepEqual(app.errors,[]);
+});
+
+for (const surface of ['Sidebar', 'Reader']) test(surface+' checks Hacker News login independently of public reading', async t => {
+  const sidebar = surface === 'Sidebar';
+  const address = sidebar ? STORIES[0].url : 'https://backchnnl.app/';
+  const origin = 'https://news.ycombinator.com';
+  const key = 'HNewhere:source_account:hn';
+  const guest = '<span class="pagetop"><a href="login?goto=news">login</a></span>';
+  const member = '<span class="pagetop"><a id="me" href="user?id=reader">reader</a> | <a id="logout" href="logout?goto=news">logout</a></span>';
+  const news = {match:url => url===origin+'/news', text:guest};
+  let firstParty=guest;
+  const app=await launchApp({appHost:new URL(address).hostname,topHosts:['news.ycombinator.com'],
+    settings:{sources:{hn:true},autoOpenSidebar:sidebar,sourceRefreshMinutes:0,updateCheck:false},handler:'Userscripts',
+    sharedStore:true,responses:[news]});
+  t.after(()=>app.browser.close());
+  const {page,context,store}=app;
+  context.setDefaultTimeout(7000);
+  await context.route(origin+'/**',route=>route.fulfill({contentType:'text/html',body:firstParty}));
+  await page.goto(address);
+  await openSettings(page);
+  await page.locator('[data-settings-section="content"]').click();
+  const enabled=page.locator('#settings-panel input[data-source="hn"]');
+  const account=page.locator('[data-source-account="hn"]');
+  assert(await waitFor(()=>store.get(key)==='signed-out'));
+  assert(await enabled.isChecked());
+  assert(!await enabled.evaluate(node=>node.indeterminate));
+  assert.equal(await page.locator('#settings-toggle[data-source-warning]').count(),0);
+  const opened=context.waitForEvent('page');
+  await account.click();
+  const login=await opened;
+  await login.waitForFunction(()=>!!sessionStorage.getItem('backchannel:source-signin'));
+  assert.equal(new URL(login.url()).pathname,'/login');
+  assert(!await login.evaluate(()=>Boolean(window.opener)));
+  const closed=login.waitForEvent('close');
+  firstParty=member;
+  await login.goto(origin+'/news',{waitUntil:'commit'});
+  await closed;
+  assert(await waitFor(async()=>await account.getAttribute('data-account-state')==='signed-in',6000));
+  assert.equal(store.get(key),'signed-in');
+  assert(await enabled.isChecked());
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(500);
+  assert.equal(store.get(key),'signed-in','a guest background response cannot invalidate a first-party session');
+  await enabled.uncheck();
+  assert(await waitFor(()=>!store.get(key)));
+  const checking=context.waitForEvent('page');
+  await enabled.click();
+  const tab=await checking;
+  assert(await waitFor(()=>tab.isClosed()));
+  assert(await waitFor(async()=>await account.getAttribute('data-account-state')==='signed-in'));
+  firstParty=guest;
+  const signedOut=await context.newPage();
+  await signedOut.goto(origin+'/news');
+  assert(await waitFor(()=>store.get(key)==='signed-out'));
+  await signedOut.close();
+  await page.bringToFront();
+  assert(await enabled.isChecked());
+  await enabled.uncheck();
+  assert(await waitFor(()=>!store.get(key)));
+  const checkingGuest=context.waitForEvent('page');
+  await enabled.click();
+  const guestTab=await checkingGuest;
+  assert(await waitFor(()=>guestTab.isClosed()),'a guest check also dismisses itself');
+  assert(await waitFor(async()=>await enabled.isChecked() && await account.getAttribute('data-account-state')==='unknown'));
+  assert.equal(await account.getAttribute('aria-label'),'Sign in to Hacker\u00a0News');
+  assert.deepEqual(app.errors,[]);
+});
+
+for (const surface of ['Reader', 'Sidebar']) test(`${surface} warns about the account risk before opening X sign-in`, {timeout: 30000}, async t => {
+  const reader = surface === 'Reader';
+  const address = reader ? 'https://backchnnl.app/' : STORIES[0].url;
+  const app = await launchApp({appHost: new URL(address).hostname, sharedStore: true, tabs: true, topHosts: ['x.com'], handler: 'Userscripts',
+    settings: {sources: {hn: true}, frontPageMode: 'sources', autoOpenSidebar: !reader, sourceRefreshMinutes: 0, updateCheck: false}});
+  t.after(() => app.browser.close());
+  const {page, context} = app;
+  page.setDefaultTimeout(8000);
+  await context.route('https://x.com/**', route => route.fulfill({contentType: 'text/html', body: '<button data-testid="loginButton">Sign in</button>'}));
+  await page.goto(address);
+  await openSettings(page);
+  await page.locator('[data-settings-section="content"]').click();
+  const box = page.locator('#settings-panel input[data-source="x"]');
+  const account = page.locator('#settings-panel [data-source-account="x"]');
+  const warning = page.getByRole('dialog', {name: 'X could suspend your account'});
+  let opened = 0;
+  context.on('page', () => opened++);
+  await box.click();
+  await warning.waitFor();
+  assert.equal(await warning.getByRole('link').getAttribute('href'), 'https://help.x.com/en/rules-and-policies/x-automation');
+  await warning.getByRole('button', {name: 'Stay signed out', exact: true}).click();
+  await box.waitFor();
+  assert(await waitFor(() => app.store.get('HNewhere:settings')?.sources?.x === true));
+  assert.equal(app.store.get('HNewhere:source_account:x'), 'signed-out');
+  assert(await waitFor(() => box.evaluate(n => n.indeterminate)));
+  await account.click();
+  await warning.waitFor();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Escape');
+  await warning.waitFor({state: 'detached'});
+  assert(await page.locator('#settings-panel').isVisible(), 'Escape closes only the warning');
+  assert.equal(opened, 0, 'no X tab opens before the reader agrees');
+  await waitFor(() => account.isEnabled());
+  await account.click();
+  const login = context.waitForEvent('page');
+  await warning.getByRole('button', {name: 'Sign in to X', exact: true}).click();
+  await (await login).waitForFunction(() => !!sessionStorage.getItem('backchannel:source-signin'));
+  await (await login).close();
+  assert.deepEqual(app.errors, []);
 });

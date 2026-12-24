@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fillComposer, launchApp,STORIES,waitFor} from './harness.mjs';
+import { fillComposer, frontPageHTML, launchApp,STORIES,waitFor} from './harness.mjs';
 
 async function ready(app){
   await app.page.goto('https://backchnnl.app/');
@@ -140,6 +140,40 @@ test('Reader remembers the expanded Sidebar and uses the live theme across width
   assert.deepEqual(app.errors, []);
 });
 
+test('Refresh and Sources share one syncing ring that turns with the Refresh arrows',{timeout:20000},async()=>{
+  const app=await launchApp({sharedStore:true,viewport:{width:1600,height:950},settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  try{
+    await ready(app);
+    await app.page.emulateMedia({reducedMotion:'no-preference'});
+    await app.page.locator('#app-list-body .browse-title-link').first().click();
+    await app.page.locator('#app-discussion-meta .page-header-disclosure').waitFor();
+    const ring=selector=>app.page.locator(selector).evaluate(node=>{
+      node.setAttribute('aria-busy','true');
+      const style=getComputedStyle(node,'::after');
+      const turning=node.getAnimations({subtree:true}).find(animation=>animation.animationName===style.animationName);
+      turning.pause();turning.currentTime=250;
+      const quarter=new DOMMatrix(getComputedStyle(node,'::after').transform);
+      return {name:style.animationName,length:style.animationDuration,width:style.width,height:style.height,border:style.borderTopWidth,color:style.borderTopColor,radius:style.borderRadius,quarter:Math.round(quarter.b),icon:getComputedStyle(node.querySelector('svg')).visibility};
+    });
+    const refresh=await ring('#app-list-sync'),sources=await ring('#app-discussion-meta .page-header-disclosure');
+    assert.deepEqual(sources,refresh);
+    assert.equal(refresh.quarter,-1,'the ring turns counterclockwise');
+    assert.equal(refresh.icon,'visible');
+    assert.deepEqual(app.errors,[]);
+  }finally{await app.browser.close()}
+});
+
+test('the phone article Back button points left like the topic Back button',{timeout:20000},async()=>{
+  const app=await launchApp({sharedStore:true,viewport:{width:390,height:844},settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  try{
+    await app.page.goto('https://backchnnl.app/');
+    await app.page.locator('#app-list-body .browse-title-link').first().waitFor();
+    const icon=selector=>app.page.locator(selector+' svg').innerHTML();
+    assert.equal(await icon('#app-bar-back'),await icon('#app-list-topic-back'));
+    assert.deepEqual(app.errors,[]);
+  }finally{await app.browser.close()}
+});
+
 test('wide Reader moves Expand Sidebar and Sync ahead of the Timeline title when collapsed',{timeout:20000},async()=>{
   const app=await launchApp({sharedStore:true,viewport:{width:1600,height:950},settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
   try{
@@ -148,9 +182,9 @@ test('wide Reader moves Expand Sidebar and Sync ahead of the Timeline title when
     await assertToolbarOrder(app.page, actions, ['#app-mark-read', '.app-select-links', '#app-unread-filter']);
     assert.equal(await app.page.locator('#app-toggle-list').count(), 0);
     const tools = app.page.locator('#app-rail-tools');
-    const buttons = ['#app-toggle-sidebar', '#app-list-sync', '#app-rail-search'];
+    const buttons = ['#app-toggle-sidebar', '#app-rail-search', '#app-list-sync'];
     const leading = app.page.locator('#app-list-navigation');
-    const [toggle,sync] = await assertToolbarOrder(app.page, leading, buttons.slice(0,2));
+    const [toggle,sync] = await assertToolbarOrder(app.page, leading, ['#app-toggle-sidebar', '#app-list-sync']);
     const title = await app.page.locator('#app-list-title').boundingBox();
     assert(sync.x+sync.width<=title.x && title.width>0);
     assert.equal(toggle.y,sync.y);
@@ -208,6 +242,7 @@ for (const [width, heading] of [[1600, '#app-list > .app-pane-head'], [390, '#ap
     try {
       const {page} = app;
       await page.goto('https://backchnnl.app/');
+      if (width <= 700) await page.locator('#app-show-sidebar').click();
       await page.locator('#app-rail [data-app-view="collection"]').click();
       await page.locator('#app-list-body').getByRole('link', {name: 'A saved article', exact: true}).waitFor();
       const controls = ['.app-select-links', '.app-collection-filter', '.app-collection-import'];
@@ -331,7 +366,11 @@ for (const [width, hasTouch] of [[1600, false], [320, true]]) {
       }
       const sources = page.locator('#app-discussion-meta');
       await sources.getByRole('button', {name: /across 2 discussions/}).click();
-      await sources.locator('[data-discussion-key] input').first().uncheck();
+      if (hasTouch) {
+        await sources.locator('[data-next="source:hn"]').click();
+        await sources.locator('.source-level:visible .source-next').first().click();
+      }
+      await sources.locator('[data-discussion-key] input:visible').first().uncheck();
       const closeSize = await size(page.locator('#filter-banner').getByRole('button', {name: 'Show all discussions', exact: true}));
       assert.deepEqual(closeSize, [[15, 15], [12, 12]]);
       assert.deepEqual(app.errors, []);
@@ -347,6 +386,7 @@ for(const width of [390])test(`${width}px Reader expands article actions beside 
     sharedStore: true, viewport: {width, height: 900}, votable: {[story.id]: true},
     settings: {sources: {hn: true}, frontPageMode: 'sources', sourceRefreshMinutes: 0, updateCheck: false},
     values: {
+      'HNewhere:source_account:hn': 'signed-in',
       'HNewhere:frontpage_feed:/hn/front/': {
         timestamp: Date.now(), stories: [{...story, source: 'hn', descendants: story.comments}],
       },
@@ -370,11 +410,20 @@ for(const width of [390])test(`${width}px Reader expands article actions beside 
     const expand = app.page.locator('#app-bar-expand');
     await expand.waitFor();
     assert.equal(await like.isVisible(), false);
+    const rise = () => expand.locator('.app-expand-rise').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).d);
+    assert.equal(await rise(), 1, 'collapsed actions show a plus');
+    assert.notEqual(await expand.innerHTML(), await app.page.locator('#app-bar-back').innerHTML());
     await expand.click();
     await like.waitFor();
+    assert(await waitFor(async () => await rise() === 0), 'open actions show a minus');
     await app.page.locator('#app-bar-view').waitFor();
-    const letters = await app.page.locator('#app-bar-view .app-view-glyph').boundingBox();
-    assert(letters.width >= 11 && letters.width <= 15, JSON.stringify(letters));
+    for (const selector of ['#app-bar-view', '#app-bar-save', '#app-bar-discussion']) {
+      const button = app.page.locator(selector);
+      assert.equal((await button.boundingBox()).height, 36);
+      assert(Math.abs((await button.locator('svg').boundingBox()).width - 17) < 0.1);
+      assert.equal(await button.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+    }
+    assert.equal(await app.page.locator('#app-bar-discussion .rail-badge').textContent(), String(story.comments));
     assert.equal(await app.page.locator('#app-bar-open').count(), 0);
     const controls = ['#app-bar-expand', '#app-bar-like', '#app-bar-view', '#app-bar-save', '#app-bar-discussion'];
     const boxes = await assertToolbarOrder(app.page, app.page.locator('#app-bar'), controls);
@@ -391,10 +440,10 @@ for(const width of [390])test(`${width}px Reader expands article actions beside 
     assert.equal(await original.getAttribute('href'), story.url);
     await app.page.locator('#app-bar-view').click();
     await app.page.locator('#app-bar-discussion').click();
-    const compose = app.page.getByRole('button', {name: 'Comment and note composer'});
+    const compose = app.page.getByRole('button', {name: 'Write a comment'});
     await compose.waitFor();
     const header = app.page.locator('#panel > header');
-    assert.equal(await header.getByRole('button', {name: 'Comment and note composer'}).count(), 1);
+    assert.equal(await header.getByRole('button', {name: 'Write a comment'}).count(), 1);
     const field = app.page.locator('#app-discussion-compose .composer-text');
     assert.equal(await field.isVisible(), false);
     await compose.click();
@@ -545,6 +594,55 @@ test('the discussion composer opens from the header and minimizes without a floa
     await app.browser.close();
   }
 });
+test('writing a comment on a phone keeps the article hidden behind the keyboard area and keeps its place', {timeout: 20000}, async () => {
+  const app = await launchApp({sharedStore: true, viewport: {width: 390, height: 844}, hasTouch: true, values: {'HNewhere:source_account:hn': 'signed-in'}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
+  try {
+    const {page} = app;
+    page.setDefaultTimeout(8000);
+    await page.goto('https://backchnnl.app/');
+    await page.locator(`#app-list-body .browse-title-link[href="${STORIES[1].url}"]`).first().tap();
+    await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
+    await page.locator('.bc-reader p').first().waitFor();
+    await page.locator('.bc-reader').evaluate(node => { node.style.minHeight = '4000px'; });
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await page.locator('#app-bar-discussion').tap();
+    await page.locator('#app[data-stage="discussion"]:not([data-moving])').waitFor();
+    const base = page.locator('.sheet-paper');
+    assert.equal(await base.count(), 0, 'nothing extra is drawn while reading');
+    await page.locator('#app-bar-compose').tap();
+    const field = page.locator('#app-discussion-compose .composer-text');
+    assert(await waitFor(() => field.evaluate(node => node.getRootNode().activeElement === node)), 'the composer takes focus');
+    const read = () => base.evaluate(node => {
+      const root = node.getRootNode(), sheet = root.querySelector('#panel'), box = node.getBoundingClientRect(), panel = sheet.getBoundingClientRect(), style = getComputedStyle(node);
+      return {position: style.position, below: box.bottom - innerHeight, lap: panel.bottom - box.top, left: box.left, right: box.right - innerWidth,
+        under: node.nextElementSibling === sheet && style.zIndex === getComputedStyle(sheet).zIndex, same: style.backgroundColor === getComputedStyle(sheet).backgroundColor,
+        clip: getComputedStyle(sheet).clipPath};
+    });
+    const check = (now, when) => {
+      assert.equal(now.position, 'absolute', when + ': iOS cuts fixed elements off at the bottom of the page box');
+      assert(now.below > 440, when + ': reaches behind the whole keyboard ' + JSON.stringify(now));
+      assert(now.lap > 0 && now.under && now.same, when + ': tucked under the sheet in its own color ' + JSON.stringify(now));
+      assert(now.left <= 0 && now.right >= 0, when);
+      assert.match(now.clip, /^inset\(.+ 0px 0px\)$/, when + ': the shadow of the sheet stops at its lower edge');
+    };
+    check(await read(), 'on focus');
+    const strip = await page.locator('#app-discussion-compose').evaluate(node => {
+      const box = node.getBoundingClientRect(), panel = node.closest('#panel').getBoundingClientRect(), cover = getComputedStyle(node, '::before');
+      return {gap: panel.bottom - box.bottom, cover: -parseFloat(cover.bottom), color: cover.backgroundColor, paper: getComputedStyle(node.closest('#panel')).backgroundColor};
+    });
+    assert(strip.gap > 0 && strip.cover > strip.gap - 0.5 && strip.color === strip.paper, 'no sliced comment text under the composer ' + JSON.stringify(strip));
+    await page.evaluate(() => window.scrollTo(0, 1360));
+    assert(await waitFor(async () => (await read()).below > 440), 'follows the page when iOS scrolls it');
+    check(await read(), 'after iOS scrolls the page');
+    await field.evaluate(node => node.blur());
+    assert(await waitFor(async () => (await base.count()) === 0));
+    assert(await waitFor(async () => await page.evaluate(() => scrollY) === 900), 'the article is back where it was, not at ' + await page.evaluate(() => scrollY));
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.browser.close();
+  }
+});
+
 test('a saved draft opens the discussion composer on its own', {timeout: 20000}, async () => {
   const values = Object.fromEntries(STORIES.map(({id}) => ['HNewhere:comment_draft:' + id, 'An unfinished thought']));
   const app = await launchApp({sharedStore: true, values, viewport: {width: 1600, height: 950}, settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false}});
@@ -901,5 +999,400 @@ test('Phone Reader search opens the same command palette and clears or dismisses
   await palette.getByRole('button',{name:'Close search',exact:true}).tap();
   await palette.waitFor({state:'hidden'});
   assert(await page.locator('#app-list-body').isVisible());
+  assert.deepEqual(app.errors,[]);
+});
+
+test('phone Timeline keeps a centered title, themed segments and Search in reach while scrolling', async t => {
+  const app = await launchApp({
+    viewport: {width: 393, height: 740}, hasTouch: true, sharedStore: true,
+    settings: {sources: {hn: true}, frontPageMode: 'sources', accentColor: '#6334b2', updateCheck: false},
+  });
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  const title = page.getByRole('heading', {level: 1, name: 'Front Pages', exact: true});
+  const search = page.locator('#app-search');
+  const rail = page.locator('#app-rail');
+  const heading = page.locator('#app-list-toolbar');
+  const tabs = page.locator('#app-list-view');
+  const selected = tabs.locator('[aria-selected="true"]');
+  assert(await rail.isHidden());
+  const before = await heading.boundingBox();
+  const tabBoxes = await tabs.getByRole('tab').evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().width));
+  assert.equal(tabBoxes.length, 2);
+  assert(Math.abs(tabBoxes[0] - tabBoxes[1]) <= 1);
+  await page.evaluate(() => scrollTo(0, 440));
+  assert(await page.evaluate(() => scrollY > 300));
+  assert.deepEqual(await heading.boundingBox(), before);
+  await tabs.waitFor({state: 'hidden'});
+  assert(await title.isVisible());
+  await page.evaluate(() => scrollBy(0, -30));
+  await tabs.waitFor();
+  assert(await page.evaluate(() => scrollY > 300), 'a reversal reveals the segments away from the top');
+  await page.evaluate(() => scrollTo(0, 510));
+  await tabs.waitFor({state: 'hidden'});
+  await page.evaluate(() => scrollTo(0, 0));
+  await tabs.waitFor();
+  assert(await title.evaluate(el => Math.abs(el.getBoundingClientRect().x + el.offsetWidth/2 - innerWidth/2) < 1 && !el.closest('button')));
+  const box = await search.boundingBox();
+  assert(box.x <= 20 && box.y + box.height >= 720);
+  const colors = () => selected.evaluate(node => {
+    const s = getComputedStyle(node);
+    return [s.backgroundColor, s.color];
+  });
+  const initial = await colors();
+  assert.equal(initial[0], 'rgb(99, 52, 178)');
+  assert.notEqual(initial[0], initial[1]);
+  await page.locator('[data-accent="#ff6600"]').first().evaluate(n => n.onclick());
+  assert(await waitFor(async () => (await colors())[0] !== initial[0]));
+  await page.emulateMedia({colorScheme: 'dark'});
+  await page.locator('#panel.hnewhere-dark').waitFor({state:'attached'});
+  const dark = await colors();
+  assert.notEqual(dark[0], dark[1]);
+  await page.locator('#app-show-sidebar').tap();
+  const first = rail.locator('[data-app-view="all"]');
+  await first.waitFor();
+  assert(await rail.locator('#app-toggle-sidebar').isHidden());
+  await page.waitForFunction(() => {
+    const root = document.querySelector('[data-hnewhere-app]').shadowRoot;
+    const list = root.getElementById('app-list');
+    const drawer = root.getElementById('app-rail');
+    return list.inert && Math.abs(list.getBoundingClientRect().left) < 1 && drawer.getBoundingClientRect().left > 0 && !drawer.getAnimations().length;
+  }, null, {timeout: 3000});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert((await rail.boundingBox()).width < 280);
+  assert((await first.boundingBox()).height <= 38);
+  assert(await first.locator('.rail-label').evaluate(el => parseFloat(getComputedStyle(el).fontSize) <= 14));
+  const drawerSearch = rail.locator('#app-rail-search');
+  const position = await drawerSearch.boundingBox();
+  const sync = await rail.locator('#app-list-sync').boundingBox();
+  assert(position.y < 30 && position.y === sync.y && position.x + position.width < sync.x, 'Sidebar Search sits immediately left of Sync at the top');
+  assert(await search.isHidden());
+  await drawerSearch.tap();
+  await page.locator('#app-search-input').waitFor();
+  await rail.waitFor({state: 'hidden'});
+  assert.equal((await heading.boundingBox()).x, before.x);
+  assert.deepEqual(app.errors, []);
+});
+
+test('phone Sidebar floats inside Safari over a stationary Timeline with a full busy footer', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const app = await launchApp({viewport:{width:393,height:695},hasTouch:true,isMobile:true,colorScheme:'dark',sharedStore:true,
+    values:{'HNewhere:frontpage_feed:/hn/front/':{timestamp:Date.now(),status:'ok',stories:STORIES.map(story => ({...story,source:'hn'}))}},
+    responses:[{match:url => url === 'https://news.ycombinator.com/news',text:frontPageHTML(STORIES),gate}],
+    settings:{sources:{hn:true},frontPageMode:'sources',accentColor:'#6334b2',updateCheck:false}});
+  t.after(() => { release(); return app.browser.close(); });
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-row').first().waitFor();
+  const surface = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--backchannel-reader-canvas').trim());
+  const timeline = await surface();
+  await page.locator('#app-show-sidebar').tap();
+  const rail = page.locator('#app-rail');
+  const background = () => rail.evaluate(el => getComputedStyle(el).backgroundColor);
+  const color = await background();
+  assert.notEqual(timeline, color);
+  assert.equal(await surface(), timeline);
+  await page.locator('[data-accent="#ff6600"]').first().evaluate(el => el.onclick());
+  assert(await waitFor(async () => await background() !== color && await surface() === timeline));
+  const before = await rail.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    const app = el.closest('#app');
+    app.style.setProperty('--app-safe-top','59px');
+    app.style.setProperty('--app-safe-bottom','34px');
+    return el.querySelector('#app-rail-footer').getBoundingClientRect().top;
+  });
+  await rail.locator('#app-list-sync').tap();
+  const progress = rail.locator('#app-rail-status');
+  await progress.waitFor();
+  const geometry = await rail.evaluate(el => {
+    const footer = el.querySelector('#app-rail-footer');
+    const status = el.querySelector('#app-rail-status');
+    const cover = el.getRootNode().getElementById('app-dismiss-sidebar');
+    const rect = status.getBoundingClientRect();
+    const drawer = el.getBoundingClientRect();
+    return {x:drawer.left,y:drawer.top,end:drawer.bottom,round:parseFloat(getComputedStyle(el).borderRadius),
+      shade:getComputedStyle(cover).backgroundColor,
+      after:footer.getBoundingClientRect().top, height:innerHeight, bottom:rect.bottom,
+      width:rect.width, rail:el.getBoundingClientRect().width, left:rect.left,
+      top:el.querySelector('#app-rail-tools').getBoundingClientRect().top};
+  });
+  assert(geometry.x >= 8 && geometry.y >= 59 && geometry.round >= 14 && geometry.end < geometry.height - 34);
+  assert.notEqual(geometry.shade, 'rgba(0, 0, 0, 0)');
+  assert.equal(before, geometry.after);
+  assert.equal(geometry.left, geometry.x);
+  assert.equal(geometry.width, geometry.rail);
+  assert.equal(geometry.bottom, geometry.end);
+  assert(geometry.top >= 59 && geometry.after + 36 <= geometry.height - 34);
+  release();
+  await progress.waitFor({state:'hidden'});
+  await page.locator('#app-dismiss-sidebar').tap({position:{x:360,y:100}});
+  await rail.waitFor({state:'hidden'});
+  assert.equal(await surface(), await page.locator('#app-list').evaluate(el => getComputedStyle(el).backgroundColor));
+  assert.deepEqual(app.errors, []);
+});
+
+test('phone Timeline scrolls through the safe areas while controls stay inside them', async t => {
+  const app = await launchApp({viewport:{width:393,height:852},hasTouch:true,isMobile:true,sharedStore:true,
+    settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  await page.goto('https://backchnnl.app/');
+  const rows = page.locator('#app-list-body .browse-row');
+  await rows.first().waitFor();
+  await page.locator('#app').evaluate(el => {
+    el.style.setProperty('--app-safe-top', '59px');
+    el.style.setProperty('--app-safe-bottom', '34px');
+  });
+  const heading = page.locator('#app-list-heading');
+  const search = await page.locator('#app-search').boundingBox();
+  assert(search.y + search.height <= 852 - 34);
+  assert.equal((await heading.boundingBox()).y, 59);
+  const first = await rows.first().boundingBox();
+  await page.evaluate(y => scrollTo(0, y - 10), first.y);
+  assert(await waitFor(async () => (await rows.first().boundingBox()).y <= 11, 2000));
+  assert.equal((await heading.boundingBox()).y, 59);
+  assert(await rows.evaluateAll(nodes => nodes.some(node => node.getBoundingClientRect().bottom > innerHeight - 34)));
+  assert.deepEqual(app.errors, []);
+});
+
+test('phone Reader discussion sheet resizes, keeps Notes available and omits unauthenticated replies', async t => {
+  const app = await launchApp({
+    viewport: {width: 375, height: 800}, hasTouch: true, sharedStore: true,
+    settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false},
+    values: {'HNewhere:source_account:hn': 'signed-out'},
+  });
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().tap();
+  await page.locator('#app[data-stage="article"]:not([data-moving]) #app-bar-discussion').tap();
+  const panel = page.locator('#app[data-stage="discussion"]:not([data-moving]) #panel');
+  await panel.locator('#comments-content .comment').first().waitFor();
+  assert(await page.locator('#app-bar').isHidden());
+  assert(await panel.locator('#app-bar-compose').isHidden());
+  const segments = panel.locator('.discussion-switch button');
+  assert.equal(await segments.count(), 2);
+  assert(await segments.evaluateAll(buttons => buttons.every(button =>
+    parseFloat(getComputedStyle(button).paddingInlineStart) >= 10 && button.scrollWidth <= button.clientWidth)));
+  const grab = panel.locator('.discussion-grabber');
+  const {x, y, width, height} = await grab.boundingBox();
+  assert(height >= 44 && y >= 300);
+  const scroll = await page.evaluate(() => scrollY);
+  await page.mouse.move(x + width/2, y + height/2);
+  await page.mouse.down();
+  await page.mouse.move(x + width/2, 44, {steps: 8});
+  await page.mouse.up();
+  assert(await waitFor(async () => (await grab.getAttribute('aria-expanded')) === 'true'));
+  assert.equal(await page.evaluate(() => scrollY), scroll);
+  assert(await waitFor(async () => (await panel.boundingBox()).y < 20));
+  await panel.locator('#discussion-notes').tap();
+  await panel.locator('.article-notepad').waitFor();
+  await panel.locator('.app-discussion-close').tap();
+  await page.locator('#app[data-stage="article"]:not([data-moving]) #app-bar-discussion').waitFor();
+  assert.deepEqual(app.errors, []);
+});
+
+
+test('Settings keeps its glass close button at the leading edge and the title centered', async t => {
+  const app = await launchApp({viewport:{width:393,height:695},hasTouch:true,isMobile:true,sharedStore:true,
+    settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-show-sidebar').tap();
+  await page.locator('#settings-toggle').tap();
+  const close = page.locator('#app-settings-close');
+  await close.waitFor();
+  for (const width of [393,1140]) {
+    await page.setViewportSize({width,height:695});
+    await page.locator('[data-settings-section="content"]').click();
+    const header = await close.evaluate(button => {
+      const title = button.parentNode.querySelector('#app-settings-title');
+      const mid = el => el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2;
+      const style = getComputedStyle(button);
+      return {title:title.textContent, offset:mid(title)-mid(button.parentNode),
+        left:button.getBoundingClientRect().left-button.parentNode.getBoundingClientRect().left,
+        blur:style.backdropFilter || style.webkitBackdropFilter, radius:style.borderRadius};
+    });
+    assert.equal(header.title,'Settings');
+    assert(Math.abs(header.offset) < 1 && header.left < 18, JSON.stringify(header));
+    assert.match(header.blur, /blur/);
+    assert.equal(header.radius,'50%');
+  }
+  await close.click();
+  await page.locator('#app-settings-modal').waitFor({state:'hidden'});
+  assert.deepEqual(app.errors,[]);
+});
+
+test('phone Reader keeps the full feed while mounting only nearby Timeline rows', async t => {
+  const timestamp = Date.now();
+  const stories = Array.from({length:512},(_,i)=>({...STORIES[0],id:80000+i,source:'hn',
+    url:'https://test.example.org/story/'+i,title:'Story number '+i,time:Math.floor(timestamp/1000)-i,descendants:12}));
+  const app = await launchApp({viewport:{width:393,height:695},hasTouch:true,isMobile:true,sharedStore:true,
+    settings:{sources:{hn:true},frontPageMode:'sources',sourceRefreshMinutes:0,updateCheck:false},
+    values:{'HNewhere:frontpage_feed:/hn/front/':{timestamp,stories,status:'ok'}}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  const rows = page.locator('#app-list-body .browse-row');
+  await rows.first().waitFor();
+  const total = page.locator('[data-app-badge="all"]');
+  assert(await waitFor(async () => await total.textContent() === String(stories.length)));
+  assert(await rows.count() <= 64);
+  const first = await rows.first().locator('.browse-title-link').textContent();
+  const scrollLast = () => rows.last().evaluate(el => el.scrollIntoView({block:'end'}));
+  for (let i=0; i<5; i++) {
+    const last = await rows.last().locator('.browse-title-link').textContent();
+    await scrollLast();
+    assert(await waitFor(async () => await rows.last().locator('.browse-title-link').textContent() !== last, 2500));
+  }
+  assert(await waitFor(async () => await rows.count() <= 128));
+  assert.equal(await total.textContent(),String(stories.length));
+  const shown = await rows.evaluateAll(nodes => nodes.filter(node => {
+    const box = node.getBoundingClientRect();
+    return box.top > 100 && box.bottom < innerHeight - 80;
+  }).map(node => node.querySelector('.browse-title-link').href));
+  assert(shown.length >= 2);
+  const byAddress = url => page.locator('#app-list-body .browse-title-link[href="'+url+'"]');
+  await byAddress(shown[0]).tap();
+  await page.locator('#app[data-stage=article]:not([data-moving]) #app-bar-back').tap();
+  await page.locator('#app[data-stage=list]:not([data-moving])').waitFor();
+  assert(await waitFor(async () => await total.textContent() === String(stories.length-1)));
+  assert.equal(await byAddress(shown[0]).count(), 0);
+  const neighbor = await byAddress(shown[1]).boundingBox();
+  assert(neighbor && neighbor.y > 0 && neighbor.y < 695, 'Back should return to the same neighborhood after removing a read link');
+  await page.evaluate(() => window.scrollTo(0,0));
+  assert(await waitFor(async () => await rows.first().locator('.browse-title-link').textContent() === first));
+  await rows.first().locator('.browse-title-link').tap();
+  await page.locator('#app[data-stage=article]').waitFor();
+  assert.deepEqual(app.errors,[]);
+});
+
+test('phone Reader releases the article and discussion on Back and reopens the same link', async t => {
+  const app = await launchApp({viewport:{width:393,height:695},hasTouch:true,isMobile:true,sharedStore:true,
+    values:{'HNewhere:app_unread_filters':{all:false},'HNewhere:frontpage_feed:/hn/front/':{timestamp:Date.now(),stories:[{...STORIES[0],source:'hn'}],status:'ok'}},
+    settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  const url = STORIES[0].url;
+  const link = page.locator('#app-list-body .browse-title-link[href="'+url+'"]').first();
+  const comments = page.locator('#comments-content .comment').first();
+  const frame = page.locator('#app-article-body iframe');
+  for (const reducedMotion of ['no-preference','reduce']) {
+    await page.emulateMedia({reducedMotion});
+    await link.tap();
+    await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
+    await frame.waitFor();
+    await page.locator('#app-bar-discussion').tap();
+    await comments.waitFor();
+    await page.locator('#panel .app-discussion-close').tap();
+    await page.locator('#app[data-stage="article"]:not([data-moving]) #app-bar-back').tap();
+    await page.locator('#app[data-stage="list"]:not([data-moving])').waitFor();
+    assert.equal(await frame.count(),0);
+    assert.equal(await comments.count(),0);
+  }
+  assert.deepEqual(app.errors,[]);
+});
+
+test('phone Reader pages topics and links independently and keeps every article searchable', async t => {
+  const timestamp = Date.now();
+  const topics = Array.from({length:75},(_,i)=>({id:'story:district-'+i,kind:'story',label:'New telescope at observatory district '+i,curated:true}));
+  const stories = Array.from({length:topics.length*2},(_,i)=>({id:90000+i,source:'hn',topic:'technology',
+    title:i===149 ? 'Rare violet telescope' : 'Research in observatory '+i, url:'https://district.example.org/report/'+i,
+    time:Math.floor(timestamp/1000)-i,descendants:300-i}));
+  const pages = stories.map((story,i)=>({key:story.url.slice(8),topicIds:[topics[Math.floor(i/2)].id]}));
+  const app = await launchApp({viewport:{width:393,height:695},hasTouch:true,isMobile:true,sharedStore:true,
+    settings:{sources:{hn:true},frontPageMode:'topics',frontPageTopics:['technology'],sourceRefreshMinutes:0,updateCheck:false},
+    values:{'HNewhere:app_browse_topics':true,'HNewhere:frontpage_feed:technology/hn/front/':{timestamp,stories}},
+    responses:[{match:url => url === 'https://topics.backchnnl.app/api/topics',json:{version:1,generatedAt:new Date(timestamp).toISOString(),topics,pages}}]});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  const cards = page.locator('#app-list-body .app-topic-row');
+  await cards.first().waitFor();
+  assert(await cards.count() <= 48);
+  assert(await waitFor(() => page.locator('#app-list-body').evaluate(list => {
+    const next = list.querySelector('[data-timeline-page="1"]');
+    if (!next) return false;
+    if (next.getBoundingClientRect().top >= innerHeight) next.scrollIntoView({block:'start'});
+    return Boolean(next.querySelector('.app-topic-row'));
+  })), 'the second page of topics mounts when scrolled into view');
+  const tabs = page.locator('#app-list-view');
+  await tabs.waitFor({state:'hidden'});
+  await page.evaluate(()=>scrollTo(0,0));
+  await tabs.waitFor();
+  await tabs.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  await page.getByRole('tab',{name:'By link',exact:true}).tap();
+  const rows = page.locator('#app-list-body .browse-row');
+  await rows.first().waitFor();
+  assert(await rows.count() <= 48);
+  assert.equal(await cards.count(),0);
+  assert.equal(await page.locator('[data-app-badge="all"]').textContent(),String(stories.length));
+  assert.equal(await rows.filter({hasText:'Rare violet telescope'}).count(),0);
+  await page.locator('#app-search').tap();
+  await page.locator('#app-search-input').fill('Rare violet telescope');
+  await page.locator('#app-search-page').getByText('Rare violet telescope',{exact:true}).first().waitFor();
+  assert.deepEqual(app.errors,[]);
+});
+
+test('phone articles slide in from the right and leave the same way while the discussion still rises',{timeout:25000},async t=>{
+  const app=await launchApp({viewport:{width:390,height:844},hasTouch:true,settings:{sources:{hn:true},updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  const record=()=>page.evaluate(()=>{
+    const root=document.querySelector('[data-hnewhere-sidebar]').shadowRoot;
+    const frames=window.__slide=[];
+    const read=node=>{const m=new DOMMatrix(getComputedStyle(node).transform);return {x:Math.round(m.e),y:Math.round(m.f),shown:node.getClientRects().length>0};};
+    const app=root.getElementById('app');
+    let seen=false;
+    const step=()=>{
+      const moving=app.dataset.moving;
+      if(moving){seen=true;frames.push({moving,article:read(root.getElementById('app-article')),bar:read(root.getElementById('app-bar-back')),panel:read(root.getElementById('panel')),scrollX,wide:document.documentElement.scrollWidth-innerWidth});}
+      if(moving||!seen)requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  const slid=async stage=>{
+    await page.locator('#app[data-stage="'+stage+'"]:not([data-moving])').waitFor();
+    const frames=await page.evaluate(()=>window.__slide);
+    assert(frames.length>3,'the move was observed: '+frames.length);
+    assert(frames.every(frame=>frame.scrollX===0&&frame.wide<=0),'the page never becomes wider than the screen: '+JSON.stringify(frames[0]));
+    return frames;
+  };
+  const sideways=(frames,arriving)=>{
+    const xs=frames.map(frame=>frame.article.x);
+    assert(frames.every(frame=>frame.article.y===0&&frame.bar.y===0),'nothing moves vertically');
+    assert(Math.max(...xs)>100&&Math.min(...xs)>=0,'the article is off to the right: '+xs);
+    assert(xs.every((x,i)=>!i||(arriving?x<=xs[i-1]:x>=xs[i-1])),'it moves one way: '+xs);
+    const shown=frames.filter(frame=>frame.bar.shown);
+    assert(arriving||shown.length>3,'the controls leave with the article');
+    assert(shown.every(frame=>Math.abs(frame.article.x-frame.bar.x)<=1),'its controls move with it');
+  };
+  await record();
+  await page.locator('#app-list-body .browse-title-link').first().tap();
+  sideways(await slid('article'),true);
+  await page.locator('#app-bar-discussion').waitFor();
+  await record();
+  await page.locator('#app-bar-discussion').tap();
+  const sheet=await slid('discussion');
+  assert(sheet.every(frame=>frame.panel.x===0&&frame.article.x===0)&&Math.max(...sheet.map(frame=>frame.panel.y))>100,'the discussion rises from below');
+  await page.locator('#app-bar-discussion').evaluate(button=>button.click());
+  await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
+  await record();
+  await page.locator('#app-bar-back').tap();
+  sideways(await slid('list'),false);
   assert.deepEqual(app.errors,[]);
 });

@@ -75,6 +75,7 @@ function rowFor(page, title) {
 }
 
 async function clickView(page, view) {
+	if (page.viewportSize().width <= 700) await page.locator("#app-show-sidebar").tap();
 	await page.locator(`#app-rail [data-app-view="${view}"]`).click();
 }
 

@@ -87,6 +87,7 @@ test("sync preserves already expanded replies and keeps the remaining replies lo
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id]').count() === 101, 15000));
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(async () => await app.page.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true', 15000));
     assert.equal(await app.page.locator('#comments-content .comment[data-comment-id]').count(), 101, 'expanded comments remain visible after sync');
@@ -111,6 +112,7 @@ test("a reply expansion interrupted by sync remains retryable", { timeout: 45000
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await more.isDisabled());
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(async () => await app.page.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true', 15000));
     assert(await waitFor(async () => await more.count() === 1 && !(await more.isDisabled()), 10000), 'the interrupted expansion can be retried');
@@ -144,6 +146,7 @@ test("sync keeps expanded Bluesky replies without restoring an exhausted more bu
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await waitFor(async () => (await app.page.locator('#comments-content').textContent()).includes('Bluesky depth 11'), 15000));
+    await app.page.locator("#sidebar-more").click();
     const sync = app.page.locator('#browse-home-sync');
     await sync.click();
     assert(await waitFor(async () => await sync.getAttribute('aria-busy') !== 'true', 15000));

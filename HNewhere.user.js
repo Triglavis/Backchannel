@@ -41,6 +41,97 @@
 // @exclude      https://*.netflix.com/*
 // @exclude      https://web.whatsapp.com/*
 // @exclude      https://*.instagram.com/*
+// @exclude      https://*.safeframe.googlesyndication.com/*
+// @exclude      https://tpc.googlesyndication.com/*
+// @exclude      https://ep1.adtrafficquality.google/*
+// @exclude      https://ep2.adtrafficquality.google/*
+// @exclude      https://imasdk.googleapis.com/*
+// @exclude      https://s0.2mdn.net/*
+// @exclude      https://*.amazon-adsystem.com/*
+// @exclude      https://gum.criteo.com/*
+// @exclude      https://dis.criteo.com/*
+// @exclude      https://ssp-sync.criteo.com/*
+// @exclude      https://ads.pubmatic.com/*
+// @exclude      https://image6.pubmatic.com/*
+// @exclude      https://st.pubmatic.com/*
+// @exclude      https://eus.rubiconproject.com/*
+// @exclude      https://btloader.com/*
+// @exclude      https://cdn.btloader.com/*
+// @exclude      https://s.seedtag.com/*
+// @exclude      https://cs.seedtag.com/*
+// @exclude      https://*.yellowblue.io/*
+// @exclude      https://*.openx.net/*
+// @exclude      https://onetag-sys.com/*
+// @exclude      https://ms-cookie-sync.presage.io/*
+// @exclude      https://ssum.casalemedia.com/*
+// @exclude      https://ssum-sec.casalemedia.com/*
+// @exclude      https://sync.ex.co/*
+// @exclude      https://exchange.mediavine.com/*
+// @exclude      https://scripts.mediavine.com/*
+// @exclude      https://i.liadm.com/*
+// @exclude      https://rtb.gumgum.com/*
+// @exclude      https://usersync.gumgum.com/*
+// @exclude      https://*.smartadserver.com/*
+// @exclude      https://cdn.intergient.com/*
+// @exclude      https://widgets.outbrain.com/*
+// @exclude      https://b1sync.outbrain.com/*
+// @exclude      https://widgets.outbrainimg.com/*
+// @exclude      https://cdn.taboola.com/*
+// @exclude      https://la-match.taboola.com/*
+// @exclude      https://cdn.taboola-display.com/*
+// @exclude      https://*.a-mo.net/*
+// @exclude      https://synchroscript.deliveryengine.adswizz.com/*
+// @exclude      https://eb2.3lift.com/*
+// @exclude      https://cdn.flashtalking.com/*
+// @exclude      https://*.360yield.com/*
+// @exclude      https://hbx.media.net/*
+// @exclude      https://contextual.media.net/*
+// @exclude      https://ads-alt.adthrive.com/*
+// @exclude      https://*.minutemedia-prebid.com/*
+// @exclude      https://sync.go.sonobi.com/*
+// @exclude      https://js-sec.indexww.com/*
+// @exclude      https://cdn.undertone.com/*
+// @exclude      https://creative-p.undertone.com/*
+// @exclude      https://exchange.journeymv.com/*
+// @exclude      https://csync.smilewanted.com/*
+// @exclude      https://router.infolinks.com/*
+// @exclude      https://resources.infolinks.com/*
+// @exclude      https://pixel.servebom.com/*
+// @exclude      https://static.cdn.trustx.org/*
+// @exclude      https://static.admaster.cc/*
+// @exclude      https://sync.ottadvisors.com/*
+// @exclude      https://sync.pmbmonetize.live/*
+// @exclude      https://pcs.ssp.cadent.com/*
+// @exclude      https://user-sync.fwmrm.net/*
+// @exclude      https://match.adsrvr.org/*
+// @exclude      https://c1.adform.net/*
+// @exclude      https://creativecdn.com/*
+// @exclude      https://sync-tm.everesttech.net/*
+// @exclude      https://pandg.tapad.com/*
+// @exclude      https://crb.kargo.com/*
+// @exclude      https://rtb.nexverse.ai/*
+// @exclude      https://js.ad-score.com/*
+// @exclude      https://widgets.teads-xo.com/*
+// @exclude      https://vop.sundaysky.com/*
+// @exclude      https://cdn.privacy-mgmt.com/*
+// @exclude      https://web.cmp.usercentrics.eu/*
+// @exclude      https://m.stripe.network/*
+// @exclude      https://newassets.hcaptcha.com/*
+// @exclude      https://challenges.cloudflare.com/*
+// @exclude      https://imprlatbmp.taboola.com/*
+// @exclude      https://ads-alt.rapt-i-i-1.net/*
+// @exclude      https://ads-alt.rapt-i-rnf-1.net/*
+// @exclude      https://cdn.kiwi.shigotech.io/*
+// @exclude      https://ads.blogherads.com/*
+// @exclude      https://pbjs.mobkoi.com/*
+// @exclude      https://tr.snapchat.com/*
+// @exclude      https://ib.adnxs.com/*
+// @exclude      https://csxd.contentsquare.net/*
+// @exclude      https://a.rfihub.com/*
+// @exclude      https://sync.inmobi.com/*
+// @exclude      https://sync.teads.tv/*
+// @exclude      https://trinitymedia.ai/player/*
+// @exclude      https://*/_/service_worker/*/sw_iframe.html*
 // @grant        GM.getValue
 // @grant        GM.setValue
 // @grant        GM.deleteValue
@@ -74,7 +165,6 @@
 // @connect      api.github.com
 // @connect      topics.backchnnl.app
 // @connect      backchannel-topics.triglavis-llc.workers.dev
-// @connect      discussions.backchnnl.app
 // @connect      *
 // @run-at       document-end
 // ==/UserScript==
@@ -458,7 +548,6 @@
 		webWatchAlerts: false,
 		annotationsWhenSidebarClosed: false,
 		notepad: true,
-		noteOnSelection: true,
 		watchUpdates: true,
 		pdfReader: false,
 		sidebarEnabled: true,
@@ -654,19 +743,21 @@
 		}
 	}
 
-	async function withSharedStorageLock(name, task, { required = false } = {}) {
-		if (!(await listKeys())) {
+	async function withSharedStorageLock(name, task, { required = false, quick = false } = {}) {
+		const listed = quick && withSharedStorageLock.listed || Boolean(await listKeys());
+		withSharedStorageLock.listed = listed;
+		if (!listed) {
 			if (required) throw new Error("Shared storage coordination is unavailable");
 			return task({ check: async () => {}, commit: (operation) => operation() });
 		}
 		const expired = Symbol("expired shared storage lock");
 		for (;;) {
-			try { return await acquireSharedStorageLock(name, task, expired); }
+			try { return await acquireSharedStorageLock(name, task, expired, quick); }
 			catch (error) { if (error !== expired) throw error; }
 		}
 	}
 
-	async function acquireSharedStorageLock(name, task, expired) {
+	async function acquireSharedStorageLock(name, task, expired, quick) {
 		const prefix = `HNewhere:storage_lock:${name}:`;
 		const id = [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 		const key = prefix + id;
@@ -674,6 +765,8 @@
 		let timer = null;
 		let renewal = Promise.resolve();
 		let closed = false;
+		let held = null;
+		const hold = async (value) => { await save(key, value); held = value; };
 		const onPageHide = () => {
 			closed = true;
 			if (timer !== null) clearInterval(timer);
@@ -682,16 +775,16 @@
 		};
 		window.addEventListener("pagehide", onPageHide, { once: true });
 		const lease = {
-			async check() {
+			async check(stored = !quick) {
 				if (closed) throw new DOMException("Page closed", "AbortError");
-				const current = await load(key, null);
+				const current = stored ? await load(key, null) : held;
 				if (closed) throw new DOMException("Page closed", "AbortError");
 				if (!current || !Number.isFinite(current.expires) || current.expires <= Date.now()) throw expired;
 			},
-			async commit(operation) { await this.check(); return operation(); },
+			async commit(operation) { await this.check(true); return operation(); },
 		};
 		try {
-			await save(key, { choosing: true, ticket: 0, expires: expires() });
+			await hold({ choosing: true, ticket: 0, expires: expires() });
 			await lease.check();
 			const keys = await listKeys();
 			if (!keys) throw new Error("Shared storage coordination is unavailable");
@@ -700,11 +793,12 @@
 			const now = Date.now();
 			const expiredKeys = new Set(others.filter((_, index) => candidates[index]?.expires <= now));
 			const ticket = 1 + Math.max(0, ...candidates.filter((item) => item?.expires > now).map((item) => Number(item.ticket) || 0));
-			await lease.commit(() => save(key, { choosing: false, ticket, expires: expires() }));
+			await lease.check();
+			await hold({ choosing: false, ticket, expires: expires() });
 			timer = window.setInterval(() => {
 				renewal = renewal.then(async () => {
 					const current = await load(key, null);
-					if (!closed && current && Number.isFinite(current.expires) && current.expires > Date.now()) await save(key, { ...current, expires: expires() });
+					if (!closed && current && Number.isFinite(current.expires) && current.expires > Date.now()) await hold({ ...current, expires: expires() });
 				}).catch(console.error);
 			}, 1000);
 			const waiting = await listKeys();
@@ -799,7 +893,6 @@
 		};
 
 		merged.notepad = true;
-		merged.noteOnSelection = true;
 		if (merged.safariAnnotations == null) {
 			merged.safariAnnotations = (typeof GM === "undefined" || GM.info?.scriptHandler !== "Backchannel Safari") && Boolean(merged.annotations);
 		}
@@ -825,7 +918,7 @@
 
 	let settingsWrite = Promise.resolve();
 
-	function saveSettings(patch, confirmed = []) {
+	function saveSettings(patch, confirmed = [], guests = []) {
 		settingsWrite = settingsWrite.catch(() => {}).then(async () => {
 			const { next, changes } = await withCollectionStorage(async (write) => {
 				const current = await loadSettings({ forWrite: true });
@@ -834,9 +927,10 @@
 				if (changes.sources) next.sources = { ...current.sources, ...changes.sources };
 				next.sourceRefreshMinutes = normalizeSourceRefreshMinutes(next.sourceRefreshMinutes);
 				await write(STORAGE.settings, next);
-				for (const source of ["reddit", "x"]) {
+				for (const source of Object.keys(providerLogin)) {
 					if (changes.sources?.[source] === false) await write(sourceAccountKey(source), null);
 					else if (changes.sources?.[source] && confirmed.includes(source)) await write(sourceAccountKey(source), "signed-in");
+					else if (changes.sources?.[source] && guests.includes(source)) await write(sourceAccountKey(source), "signed-out");
 				}
 				return { next, changes };
 			}, false);
@@ -861,24 +955,54 @@
 	function sourceAccountKey(source) { return "HNewhere:source_account:" + source; }
 
 	function refreshAccountBadges() {
-		sidebarUI?.shadow.querySelector("#settings-panel")?.dispatchEvent(new Event("source-account-changed"));
+		const panel = sidebarUI?.shadow.querySelector("#settings-panel");
+		if (panel) panel.dispatchEvent(new Event("source-account-changed"));
+		else if (sidebarUI?.sidebarComposer) updateSidebarReplies(sidebarUI);
+		if (appState?.sheet) {
+			appState.sheet.replies = null;
+			paintAppComposer();
+		}
 	}
 
-	async function recordSourceAccount(source, state) {
+	async function recordSourceAccount(source, state, { background = false } = {}) {
 		const key = sourceAccountKey(source);
 		if (await load(key, null) === state) return;
 		await withCollectionStorage(async write => {
+			if (background && state === "signed-out" && await GM.getValue(key, null) === "signed-in") return;
 			if ((await GM.getValue(STORAGE.settings, {}))?.sources?.[source]) await write(key, state);
 		}, false);
 		refreshAccountBadges();
 	}
 
 	const providerLogin = {
+		hn: HN_ORIGIN + "/login?goto=news",
 		reddit: "https://www.reddit.com/login/",
 		x: "https://x.com/i/flow/login",
 	};
 
+	function hnSession(doc) {
+		const header = doc.querySelector(".pagetop #me")?.closest(".pagetop");
+		if (header?.querySelector('a#logout[href^="logout"]')) return "signed-in";
+		if (doc.querySelector('.pagetop a[href^="login"]')) return "signed-out";
+		return null;
+	}
+
+	let hnCheck = null;
+	async function checkHNAccount() {
+		if (hnCheck) return hnCheck;
+		const started = settingsWrite;
+		hnCheck = (async () => {
+			if (!(await load(STORAGE.settings, {}))?.sources?.hn) return;
+			const response = await requestResource({ method: "GET", url: HN_ORIGIN + "/news", anonymous: false }, 6000);
+			if (started !== settingsWrite || response?.status !== 200 || (response.finalUrl && new URL(response.finalUrl).origin !== HN_ORIGIN)) return;
+			const state = hnSession(new DOMParser().parseFromString(response.responseText || "", "text/html"));
+			if (state) await recordSourceAccount("hn", state, { background: true });
+		})().finally(() => { hnCheck = null; });
+		return hnCheck;
+	}
+
 	function providerSession(source) {
+		if (source === "hn") return location.origin === HN_ORIGIN ? hnSession(document) : null;
 		const visible = selector => [...document.querySelectorAll(selector)].some(node =>
 			!node.closest('article, [hidden], [inert], [aria-hidden="true"]') && node.getClientRects().length && getComputedStyle(node).visibility === "visible");
 		const connected = visible(source === "x"
@@ -889,16 +1013,16 @@
 		return connected === guest ? null : connected ? "signed-in" : "signed-out";
 	}
 
-	async function requestProviderSignIn(source) {
-		const login = new URL(providerLogin[source]);
+	async function requestProviderSignIn(source, { checkOnly = false } = {}) {
+		const login = new URL(checkOnly ? HN_ORIGIN + "/news" : providerLogin[source]);
 		const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-		const expires = Date.now() + SIGN_IN_TIMEOUT;
-		const tab = window.open("about:blank", "_blank");
+		const tab = source === "x" ? await confirmXSignIn() : window.open("about:blank", "_blank");
 		if (!tab) return null;
+		const expires = Date.now() + SIGN_IN_TIMEOUT;
 		const key = BRIDGE_RESULT_PREFIX + nonce;
 		try {
 			tab.opener = null;
-			await stageBridgePayload(nonce, { kind: "source-signin", source, origin: login.origin, expires });
+			await stageBridgePayload(nonce, { kind: "source-signin", source, origin: login.origin, expires, checkOnly });
 			login.hash = "backchannel_signin=1&nonce=" + nonce;
 			tab.location.replace(login.href);
 			let closedAt;
@@ -922,7 +1046,7 @@
 
 	async function resumeProviderSignIn() {
 		if (window !== window.top) return false;
-		const source = location.origin === "https://x.com" ? "x" : location.origin === "https://www.reddit.com" ? "reddit" : null;
+		const source = Object.keys(providerLogin).find(id => new URL(providerLogin[id]).origin === location.origin);
 		if (!source) return false;
 		const key = "backchannel:source-signin";
 		const marker = parseBridgeHash("backchannel_signin");
@@ -953,7 +1077,9 @@
 					if (response.ok && (await response.json())?.data?.name) state = "signed-in";
 				} catch {}
 			}
+			const checkedHN = source === "hn" && intent.checkOnly;
 			if (review === "restricted") state = review;
+			else if (checkedHN) state ||= "unknown";
 			else if (review === "verification" || state !== "signed-in") {
 				window.setTimeout(() => check().catch(console.error), 500);
 				return;
@@ -961,7 +1087,7 @@
 			if (!await current()) { clearIntent(); return; }
 			await GM.setValue(BRIDGE_RESULT_PREFIX + nonce, { source, nonce, state, ts: Date.now() });
 			clearIntent();
-			if (state !== "signed-in") return;
+			if (!checkedHN && state !== "signed-in") return;
 			try { window.close(); } catch {}
 			if (!window.closed && typeof GM.closeTab === "function") {
 				try { await GM.closeTab(); } catch {}
@@ -974,7 +1100,7 @@
 	function watchBrowserProviderAccount() {
 		if (window !== window.top) return;
 		const origin = location.origin;
-		const source = origin === "https://x.com" ? "x"
+		const source = origin === HN_ORIGIN ? "hn" : origin === "https://x.com" ? "x"
 			: ["https://www.reddit.com", "https://old.reddit.com", "https://reddit.com"].includes(origin) ? "reddit" : null;
 		if (!source) return;
 		let checking = false;
@@ -995,11 +1121,12 @@
 					const key = sourceAccountKey(source);
 					const previous = await GM.getValue(key, null);
 					lastState = state;
-					pending = source === "reddit" ? state === "signed-out" : !xSearchDocumentNonce && review !== "available";
+					pending = source !== "x" ? state === "signed-out" : !xSearchDocumentNonce && review !== "available";
 					if (source === "x" && ["restricted", "verification"].includes(previous) && !restricted &&
 						(review !== "available" || xSearchDocumentNonce)) {
 						return;
 					}
+					if (source === "x" && (!previous || previous === "signed-out")) return;
 					if (previous !== state) await write(key, state);
 				}, false);
 			} finally {
@@ -1903,7 +2030,7 @@
 	function tagExcerpt(text, limit = 120) {
 		const flat = String(text || "").replace(/\s+/g, " ").trim();
 
-		return flat.length > limit ? `${flat.slice(0, limit).trimEnd()}…` : flat;
+		return flat.length > limit ? `${flat.slice(0, limit).trimEnd()}\u2026` : flat;
 	}
 
 	function collectionTagModel(
@@ -2501,7 +2628,7 @@
 			}
 			if (metadata.articleLanguage && metadata.articleLanguage !== previousMetadata.articleLanguage &&
 				appState?.rowsByURL.has(key) && appViewIsFrontPage(appState.view)) {
-				renderAppList({ cachedOnly: true }).catch(console.error);
+				refreshAppLanguageFilter();
 			}
 		};
 
@@ -2732,7 +2859,7 @@ ${links.join("\n")}
 <h3 id="collection-import-heading" class="settings-subheading">Import</h3>
 <div class="appearance-row settings-action-row">
 <div class="appearance-row-hint">Import your bookmarks from other services</div>
-<button id="collection-import-open" class="settings-button" type="button">Choose file…</button>
+<button id="collection-import-open" class="settings-button" type="button">Choose file\u2026</button>
 </div>
 </section>
 <section class="settings-group" aria-labelledby="collection-export-heading">
@@ -2814,7 +2941,7 @@ ${links.join("\n")}
 					}).catch(console.error);
 				}
 				refreshCollectionViews().catch(console.error);
-				const next = result.syncReady ? "They’ll sync with your account." : "Saved on this device. Sign in to sync across devices.";
+				const next = result.syncReady ? "They\u2019ll sync with your account." : "Saved on this device. Sign in to sync across devices.";
 				showToast(`Imported ${pluralize(result.added, "link")}. ${next}`, {
 					page: !sidebarUI,
 					duration: 12000,
@@ -2869,7 +2996,7 @@ ${links.join("\n")}
 				"bookmark-too-many-links": "This file has more than 10,000 bookmarks. Split it into smaller exports.",
 				"snapshot-too-large": "Adding these links would make your library too large to sync. Try a smaller export.",
 				"bookmark-import-owner-changed": "The local library or account changed. Open the file again to check your links.",
-				"Shared storage coordination is unavailable": "Backchannel couldn’t coordinate storage for this import. Try again or update your userscript manager.",
+				"Shared storage coordination is unavailable": "Backchannel couldn\u2019t coordinate storage for this import. Try again or update your userscript manager.",
 			}[error.message] || "Couldn't import bookmarks. Try again.";
 		};
 
@@ -2885,7 +3012,7 @@ ${links.join("\n")}
 			selection = null;
 			find("name").textContent = file.name;
 			summary.hidden = fields.hidden = confirm.hidden = true;
-			status.textContent = "Reading bookmarks…";
+			status.textContent = "Reading bookmarks\u2026";
 			dialog.showModal();
 			try {
 				if (file.size > 32 * 1024 * 1024) throw new Error("bookmark-file-too-large");
@@ -2901,7 +3028,7 @@ ${links.join("\n")}
 		confirm.onclick = async () => {
 			if (!selection || busy) return;
 			busy = confirm.disabled = cancel.disabled = true;
-			status.textContent = "Importing bookmarks…";
+			status.textContent = "Importing bookmarks\u2026";
 			try {
 				const result = await importBookmarks(selection);
 				if (result.additions) dialog.close();
@@ -3129,7 +3256,7 @@ ${links.join("\n")}
 			}
 			lookup.hide();
 			send.disabled = cancel.disabled = true;
-			status.textContent = "Sending report…";
+			status.textContent = "Sending report\u2026";
 			try {
 				const token = await sessionToken();
 				if (!token) {
@@ -3160,7 +3287,7 @@ ${links.join("\n")}
 				if (!current()) return;
 				if (error.status === 401) requireSignIn();
 				else if (error.status === 429) status.textContent = "Too many reports. Try again in a minute.";
-				else status.textContent = "Couldn’t send the report. Try again.";
+				else status.textContent = "Couldn\u2019t send the report. Try again.";
 			} finally {
 				if (dialog.onclose === close) send.disabled = cancel.disabled = false;
 			}
@@ -3365,7 +3492,7 @@ ${links.join("\n")}
 		checkboxes.quotes.checked = checkboxes.notes.checked = false;
 		markdown.hidden = copy.disabled = true;
 		markdown.value = count.textContent = "";
-		feedback = "Preparing preview…";
+		feedback = "Preparing preview\u2026";
 		update();
 		dialog.onclose = close;
 		dialog.oninput = (event) => { if (event.target !== markdown) update(); };
@@ -3398,8 +3525,8 @@ ${links.join("\n")}
 		const [library, cached] = await Promise.allSettled([loadCollectionDocuments(), load(DISCOVERY_CACHE_KEY, null)]);
 		if (!current()) return;
 		pages = readingListSharePages(entries, library.value || [], rows, keptDiscoveries(cached.value, Date.now()), open);
-		feedback = !pages.length ? "No shareable links selected." : pages.length < entries.length ? "Some selected links couldn’t be included." : "";
-		if (library.status === "rejected") feedback = [feedback, "Saved details couldn’t load."].filter(Boolean).join(" ");
+		feedback = !pages.length ? "No shareable links selected." : pages.length < entries.length ? "Some selected links couldn\u2019t be included." : "";
+		if (library.status === "rejected") feedback = [feedback, "Saved details couldn\u2019t load."].filter(Boolean).join(" ");
 		update();
 	}
 
@@ -3637,7 +3764,7 @@ ${links.join("\n")}
 		const cut = text.slice(0, limit);
 		const boundary = cut.lastIndexOf(" ");
 
-		return (boundary > limit / 2 ? cut.slice(0, boundary) : cut).trim() + "…";
+		return (boundary > limit / 2 ? cut.slice(0, boundary) : cut).trim() + "\u2026";
 	}
 
 	function savedKeyFor(story) {
@@ -3721,6 +3848,10 @@ ${links.join("\n")}
 			button.setAttribute("aria-label", name);
 			button.setAttribute("aria-pressed", String(saved));
 			button.title = name;
+			if (button.closest("#sidebar-more-menu")) {
+				button.innerHTML = commentActionIcon(label) + name;
+				return;
+			}
 		}
 		button.textContent = button.closest(".browse-row-menu") ? label.charAt(0).toUpperCase() + label.slice(1) : label;
 	}
@@ -3983,7 +4114,7 @@ ${links.join("\n")}
 		});
 	}
 
-	function requestWithMeta(url, headers, { anonymous = false } = {}) {
+	function requestWithMeta(url, headers, { anonymous = false, parse = JSON.parse } = {}) {
 		return new Promise((resolve) => {
 			const failure = { ok: false, status: 0, json: null, rateLimit: null };
 			let settled = false;
@@ -4002,7 +4133,7 @@ ${links.join("\n")}
 					let parsed = false;
 
 					try {
-						json = JSON.parse(response.responseText);
+						json = parse(response.responseText);
 						parsed = true;
 					} catch {
 						json = null;
@@ -4657,9 +4788,9 @@ ${links.join("\n")}
 		}
 
 		const IDLE = "Check for updates";
-		const CHECKING = '<svg class="settings-update-spinner" viewBox="0 0 12 12" aria-hidden="true"><g class="settings-update-spin"><circle cx="6" cy="6" r="4.6"/></g></svg><span class="settings-update-glimmer">Checking…</span>';
+		const CHECKING = '<svg class="settings-update-spinner" viewBox="0 0 12 12" aria-hidden="true"><g class="settings-update-spin"><circle cx="6" cy="6" r="4.6"/></g></svg><span class="settings-update-glimmer">Checking\u2026</span>';
 		const CURRENT = `<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="m2.3 6 2.4 2.4 5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>You're up to date`;
-		const FAILED = "Couldn’t reach GitHub";
+		const FAILED = "Couldn\u2019t reach GitHub";
 		const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 		const widthOf = (html) => {
@@ -4850,6 +4981,7 @@ ${links.join("\n")}
 		replyKeys: { type: "array" },
 		replyCount: { type: "number", optional: true },
 		more: { type: "object", nullable: true, optional: true },
+		notice: { type: "boolean", optional: true },
 	};
 
 	const STORY_SHAPE = {
@@ -5274,6 +5406,7 @@ ${links.join("\n")}
 			createdAt: data.created_utc ?? 0,
 			isOP: Boolean(data.is_submitter),
 			deleted: data.author === "[deleted]" && !data.body_html && (!data.body || /^\[(?:deleted|removed)\]$/i.test(String(data.body).trim())),
+			...((data.stickied || data.author === "AutoModerator") && { notice: true }),
 			replyKeys: [],
 		};
 	}
@@ -5336,6 +5469,7 @@ ${links.join("\n")}
 			createdAt: Math.floor(Date.parse(status?.created_at || "") / 1000) || 0,
 			isOP: false,
 			deleted: false,
+			...(status?.account?.bot && { notice: true }),
 			replyKeys: [],
 		};
 	}
@@ -5560,7 +5694,7 @@ ${links.join("\n")}
 	const WIKIPEDIA_SIGNATURE_TIME = /\d{1,2}:\d{2},\s+\d{1,2}\s+\w+\s+\d{4}\s+\(UTC[^)]*\)\s*$/;
 	const WIKIPEDIA_SIGNATURE_LINK =
 		/^(?:\.\/|https:\/\/en\.wikipedia\.org\/wiki\/)(?:User:|User_talk:|Special:Contributions\/)/;
-	const WIKIPEDIA_SIGNATURE_PUNCTUATION = /[^\s(),|·—–\- ]/;
+	const WIKIPEDIA_SIGNATURE_PUNCTUATION = /[^\s(),|·\u2014\u2013\- ]/;
 
 	function isWikipediaSignaturePart(node) {
 		if (node.nodeType === Node.TEXT_NODE) {
@@ -5622,7 +5756,7 @@ ${links.join("\n")}
 		}
 
 		if (cursor?.nodeType === Node.TEXT_NODE) {
-			cursor.textContent = cursor.textContent.replace(/[\s—–\-|·]+$/, "");
+			cursor.textContent = cursor.textContent.replace(/[\s\u2014\u2013\-|·]+$/, "");
 		}
 
 		return template.innerHTML;
@@ -6132,6 +6266,7 @@ ${links.join("\n")}
 				Boolean(commentView.creator?.id) &&
 				commentView.creator.id === discussion.creatorId,
 			deleted: removed,
+			...(commentView.creator?.bot_account && { notice: true }),
 			replyKeys: [],
 		};
 	}
@@ -6173,7 +6308,6 @@ ${links.join("\n")}
 	];
 
 	const STANDING_GRAVITY = 1;
-	const STANDING_ARRIVAL_BOOST = 1.5;
 	const STANDING_LIVE_WINDOW = 86400;
 	const SECONDS_PER_YEAR = 31557600;
 
@@ -6192,13 +6326,7 @@ ${links.join("\n")}
 				: Math.log10(1 + Math.max(discussion.score, 0));
 		const comments = Math.log10(1 + Math.max(discussion.commentCount || 0, 0));
 
-		let value = (1 + votes + comments) / (1 + ageYears) ** STANDING_GRAVITY;
-
-		if (options.arrivedFrom && discussion.source === options.arrivedFrom) {
-			value *= STANDING_ARRIVAL_BOOST;
-		}
-
-		return value;
+		return (1 + votes + comments) / (1 + ageYears) ** STANDING_GRAVITY;
 	}
 
 	function newestThreadComment(thread) {
@@ -6219,33 +6347,126 @@ ${links.join("\n")}
 		return Boolean(newest) && now - newest <= STANDING_LIVE_WINDOW;
 	}
 
+	const BEST_SPREAD = 1.5;
+	const BEST_BRIEF = 16;
+	const BEST_HUBS = /(?:^|\.)(?:ycombinator\.com|lobste\.rs|reddit\.com|redd\.it|bsky\.app|x\.com|twitter\.com|t\.co|youtube\.com|youtu\.be|tenor\.com|giphy\.com|imgur\.com|archive\.(?:ph|is|today|fo|li|md|vn))$/;
+
+	function commentWords(text) {
+		return String(text || "").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'\u2019-]*/gu) || [];
+	}
+
+	function pointsElsewhere(href, host) {
+		try {
+			const url = new URL(href);
+			const name = url.hostname.replace(/^www\./, "");
+
+			return /^https?:$/.test(url.protocol) && name !== host && !BEST_HUBS.test(name) && !(host && href.includes(host + "/")) &&
+				!/\.(?:gif|jpe?g|png|webp|mp4)$|^\/(?:(?:c|u|m|user|hashtag|tags?)\/[^/]+|@[^/]+)\/?$/i.test(url.pathname);
+		} catch {
+			return false;
+		}
+	}
+
+	function commentSubstance(html, headline = new Set(), host = "") {
+		const body = String(html || "").slice(0, 6000).replace(/<blockquote\b[\s\S]*?<\/blockquote>/gi, " ");
+		const links = Array.from(body.matchAll(/\bhref\s*=\s*["']?([^"'\s>]+)/gi), (match) => unescapeHTML(match[1]));
+		const text = unescapeHTML(body.replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, " ").replace(/<\/?(?:br|p|li|div)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, ""))
+			.replace(/^\s*>.*$/gm, " ")
+			.replace(/"[^"\n]*"|\u201c[^\u201c\u201d\n]*\u201d/g, (quote) => quote.length > 60 ? " " : quote)
+			.replace(/https?:\/\/\S+/g, (href) => {
+				links.push(href);
+				return " ";
+			});
+		const own = commentWords(text).filter((word) => !headline.has(word));
+		const unspaced = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/gu) || [];
+		const words = own.length + unspaced.length / 2;
+
+		return {
+			words,
+			link: words >= 4 && links.some((href) => pointsElsewhere(href, host)),
+			number: words >= 4 && own.some((word) => /^\d/.test(word)),
+		};
+	}
+
+	function commentWorth({ place, size, words = 0, link = false, number = false, grade = 0, notice = false, years = 0, arrived = false }) {
+		return 0.5 * Math.log2((size + 1) / (place + 1)) + 0.7 * Math.min(6, Math.log2(1 + words)) +
+			(link ? 1.5 : 0) + (number ? 1 : 0) + grade + (arrived ? 0.5 : 0) - Math.log2(1 + years) - (notice ? 12 : 0);
+	}
+
+	function alternateSources(entries) {
+		const lines = new Map();
+		const recent = [];
+		const order = [];
+		const turns = (source) => recent.reduce((sum, name, index) => sum + (name === source ? 1 - index / 4 : 0), 0);
+
+		for (const entry of entries) {
+			const name = entry.source + "\0" + entry.brief;
+			if (!lines.has(name)) lines.set(name, []);
+			lines.get(name).push(entry);
+		}
+
+		for (const line of lines.values()) line.sort((a, b) => b.worth - a.worth || a.place - b.place).reverse();
+
+		while (order.length < entries.length) {
+			const busiest = Math.max(0, ...recent.map(turns));
+			let next = null;
+			let most = -Infinity;
+
+			for (const line of lines.values()) {
+				const entry = line[line.length - 1];
+				if (!entry) continue;
+				const value = entry.worth - BEST_SPREAD * (entry.brief ? busiest : turns(entry.source));
+				if (!next || value > most) {
+					most = value;
+					next = line;
+				}
+			}
+
+			const entry = next.pop();
+			order.push(entry);
+			recent.unshift(entry.source);
+			recent.length = Math.min(recent.length, 4);
+		}
+
+		return order;
+	}
+
 	function blendRoots(groups, options = {}) {
 		const entries = [];
 		const now = options.now ?? Math.floor(Date.now() / 1000);
+		const best = (options.sort || "best") === "best";
 
 		for (const group of groups) {
-			const total = group.rootKeys.length;
-			const weight = group.story
-				? standing(group.story, newestThreadComment(group.thread), options)
-				: 1;
-			const live = Boolean(group.story) && isDiscussionLive(group.thread, now);
+			const { story, thread } = group;
+			const size = Math.max(group.rootKeys.length, thread?.rootCount || 0);
+			const live = Boolean(story) && isDiscussionLive(thread, now);
+			const years = Math.max(now - (story?.createdAt || now), 0) / SECONDS_PER_YEAR;
+			const arrived = Boolean(options.arrivedFrom) && story?.source === options.arrivedFrom;
 
 			group.rootKeys.forEach((key, index) => {
-				const createdAt = group.thread?.rootTimes?.get(key) || 0;
+				const createdAt = thread?.rootTimes?.get(key) || 0;
+				const place = group.places?.get(key) ?? index;
+				const signals = group.signals?.get(key);
 
 				entries.push({
 					key,
 					discussionKey: group.discussionKey,
-					position: (index + 1) / weight,
+					source: story?.related ? "related" : story?.source || group.discussionKey,
+					place,
+					worth: best ? commentWorth({ place, size, years, arrived, ...signals }) : 0,
+					brief: Boolean(signals && signals.words < BEST_BRIEF && !signals.link),
 					createdAt,
 					unread: isNewComment({ createdAt }, group.seenTime || 0),
 					live,
-					size: total,
+					size,
 				});
 			});
 		}
 
-		return sortCommentEntries(entries, options);
+		if (!best) return sortCommentEntries(entries, options);
+		const rounds = options.unreadFirst ? [entries.filter((entry) => entry.unread), entries.filter((entry) => !entry.unread)] : [entries];
+
+		return rounds.flatMap(alternateSources);
 	}
 
 	function sortCommentEntries(entries, options) {
@@ -6265,13 +6486,7 @@ ${links.join("\n")}
 			);
 		}
 
-		return entries.sort(
-			(a, b) =>
-				Number(b.live) - Number(a.live) ||
-				unreadFirst(a, b) ||
-				a.position - b.position ||
-				b.size - a.size,
-		);
+		return entries.sort((a, b) => unreadFirst(a, b) || a.position - b.position);
 	}
 
 	function blendStories(lists, options = {}) {
@@ -6642,7 +6857,7 @@ ${links.join("\n")}
 		return discussion;
 	}
 
-	const DISCUSSION_INDEX_ORIGIN = "https://discussions.backchnnl.app";
+	const DISCUSSION_INDEX_ORIGIN = null;
 	const DISCUSSION_INDEX_TIMEOUT = 1800;
 
 	function indexedArticleURL(value) {
@@ -6662,6 +6877,7 @@ ${links.join("\n")}
 	}
 
 	async function discussionIndexPage(path, params, signal) {
+		if (!DISCUSSION_INDEX_ORIGIN) return null;
 		const url = new URL(path, DISCUSSION_INDEX_ORIGIN);
 		url.search = new URLSearchParams(params);
 		const response = await requestResource({ method: "GET", url: url.href, anonymous: true, headers: { Accept: "application/json" } },
@@ -6945,7 +7161,7 @@ ${links.join("\n")}
 	function sourceHelpHTML(source) {
 		const points = escapeHTML([
 			...sourcePoints(source),
-			...(source.id === "reddit" && usesRedditReadWindow() ? ["Reddit’s access changes mean Backchannel refreshes Reddit through a reddit.com tab opened in the background with your Reddit login. If Reddit asks you to sign in, switch to that tab; it closes by itself when finished."] : []),
+			...(source.id === "reddit" && usesRedditReadWindow() ? ["Reddit\u2019s access changes mean Backchannel refreshes Reddit through a reddit.com tab opened in the background with your Reddit login. If Reddit asks you to sign in, switch to that tab; it closes by itself when finished."] : []),
 		].join("\n"));
 
 		return `<button class="source-help" type="button" aria-label="About ${escapeHTML(source.label)}" aria-description="${points}" data-tip="${points}">?</button>`;
@@ -7019,7 +7235,7 @@ ${help || Object.hasOwn(providerLogin, source.id) ? `<span class="source-enable-
 <span>${escapeHTML(source.label)}</span>
 </label>
 ${help && sourcePoints(source).length ? sourceHelpHTML(source) : ""}
-${help && ["x", "reddit"].includes(source.id) ? `<button type="button" class="source-account-button" data-source-account="${source.id}" data-account-state="disabled" aria-label="Enable and sign in to ${escapeHTML(source.label)}">${sourceAccountIcon()}</button>` : ""}${help ? "</div>" : ""}
+${help && Object.hasOwn(providerLogin, source.id) ? `<button type="button" class="source-account-button" data-source-account="${source.id}" data-account-state="disabled" aria-label="Enable and sign in to ${escapeHTML(source.label)}">${sourceAccountIcon()}</button>` : ""}${help ? "</div>" : ""}
 ${
 	sourcePoints(source).length && !help
 		? `<ul class="source-points">${sourcePoints(source).map((point) => `<li>${escapeHTML(point)}</li>`).join("")}</ul>`
@@ -7031,18 +7247,25 @@ ${
 
 	async function chooseInitialSource(input, chosen, ready) {
 		const source = input.dataset.source;
-		if (input.checked && Object.hasOwn(providerLogin, source)) {
+		if (input.checked && source !== "hn" && Object.hasOwn(providerLogin, source)) {
 			input.checked = false;
 			input.hidden = input.disabled = true;
 			input.nextElementSibling.hidden = false;
 			ready.disabled = true;
-			try { input.checked = await requestProviderSignIn(source) === "signed-in"; }
-			catch { input.checked = false; }
+			let result = null;
+			try { result = await requestProviderSignIn(source); } catch {}
+			input.indeterminate = result !== "signed-in" && result !== "restricted" && Boolean(getSource(source)?.accountOptional);
+			input.checked = result === "signed-in" || input.indeterminate;
 			input.nextElementSibling.hidden = true;
 			input.hidden = input.disabled = false;
 			if (!input.checked) return;
 		}
 		chosen[source] = input.checked;
+	}
+
+	function saveInitialSources(chosen, inputs, choices = {}) {
+		const guests = [...inputs].filter((input) => input.checked && input.indeterminate).map((input) => input.dataset.source);
+		return saveSettings({ sources: { ...chosen }, ...choices }, Object.keys(chosen).filter((id) => id !== "hn" && !guests.includes(id)), guests);
 	}
 
 	function syncSourceHint(input) {
@@ -7149,9 +7372,10 @@ ${
 		async frontPage() {
 			const response = await requestSource(HN_ORIGIN + "/news", { text: true });
 			if (!response.ok) throw sourceResponseError(response);
-			const stories = parseFrontPage(
-				new DOMParser().parseFromString(response.text, "text/html"),
-			).map(hnStory);
+			const doc = new DOMParser().parseFromString(response.text, "text/html");
+			const stories = parseFrontPage(doc).map(hnStory);
+			const account = hnSession(doc);
+			if (account) recordSourceAccount("hn", account, { background: true }).catch(console.error);
 
 			if (!stories.length) throw new Error("Hacker\u00a0News feed unavailable");
 			return stories;
@@ -7198,6 +7422,9 @@ ${
 	const REDDIT_TIER_TTL = 10 * 60 * 1000;
 	const REDDIT_RATE_FLOOR = 10;
 	const REDDIT_POLL_KEY = "HNewhere:reddit_poll";
+	const REDDIT_BLOCKED_PREFIX = "HNewhere:reddit_blocked:";
+	const REDDIT_BLOCKED_TTL = 60 * 60 * 1000;
+	const REDDIT_SEARCH_CHECKS = 4;
 
 	function redditFrontPagePath(subreddits = "popular") {
 		return `/r/${encodeURIComponent(subreddits)}.json?limit=100`;
@@ -7221,9 +7448,34 @@ ${
 		let allowed = false;
 		if (url.pathname === "/api/info.json") allowed = only("url", "id") && keys.length === 1 && (article(params.get("url")) || /^t3_[a-z0-9]+$/i.test(params.get("id") || ""));
 		else if (url.pathname === "/search.json") allowed = only("type", "limit", "q") && params.get("type") === "link" && limit(25) && params.get("q")?.startsWith("url:") && article(params.get("q").slice(4));
+		else if (url.pathname === "/search/") allowed = only("type", "q") && params.get("type") === "posts" && /^url:\S+$/.test(params.get("q") || "") && article("https://" + params.get("q").slice(4));
+		else if (/^\/duplicates\/[a-z0-9]{1,16}\.json$/i.test(url.pathname)) allowed = only("limit") && limit(100);
 		else if (/^\/(?:r\/[a-z0-9_]+\/)?comments\/[a-z0-9]+(?:\/[^/?#]+)?\/?\.json$/i.test(url.pathname)) allowed = only("limit", "sort") && limit(500) && (!params.has("sort") || params.get("sort") === "confidence");
 		else if (url.pathname === "/api/morechildren.json") allowed = only("api_type", "link_id", "sort", "children") && params.get("api_type") === "json" && /^t3_[a-z0-9]+$/i.test(params.get("link_id") || "") && (!params.has("sort") || params.get("sort") === "confidence") && /^[a-z0-9]+(?:,[a-z0-9]+)*$/i.test(params.get("children") || "") && params.get("children").split(",").length <= 100;
 		return allowed ? url.pathname + url.search : null;
+	}
+
+	function redditLookup(path) {
+		const { pathname } = new URL(path, "https://www.reddit.com");
+		if (pathname.startsWith("/duplicates/")) return "duplicates";
+		return { "/api/info.json": "info", "/search.json": "search", "/search/": "page", "/api/morechildren.json": "more" }[pathname] || "";
+	}
+
+	function redditLookupBlocked(path, response) {
+		const lookup = redditLookup(path);
+		return Boolean(lookup) && response?.contentType === "text/html" && (response.status === 403 || lookup === "page" && response.status === 200 && !response.json);
+	}
+
+	function redditSearchResults(text) {
+		const page = new DOMParser().parseFromString(String(text || ""), "text/html");
+		const ids = [...page.querySelectorAll('[data-testid="search-sdui-post"][data-thingid]')]
+			.map((post) => /^t3_([a-z0-9]{1,16})$/i.exec(post.getAttribute("data-thingid"))?.[1]).filter(Boolean);
+		if (!ids.length && !page.querySelector('[data-testid="search-error-message"]')) throw new Error("Reddit search results were not recognized");
+		return { data: { children: [...new Set(ids)].map((id) => ({ kind: "t3", data: { id } })) } };
+	}
+
+	function redditResponseParser(path) {
+		return redditLookup(path) === "page" ? redditSearchResults : JSON.parse;
 	}
 
 	function redditThreadPaths(id, permalink, label) {
@@ -7235,6 +7487,10 @@ ${
 			const community = /^r\/[a-z0-9_]+$/i.test(label || "") && /^\/comments\//i.test(url.pathname) ? "/" + label : "";
 			return { permalink: community + url.pathname, listing: community + match[1] + ".json" };
 		} catch { return null; }
+	}
+
+	function primaryRedditStory(stories) {
+		return stories.find(story => story.source === "reddit" && normalizeURL(story.url) === openPageKey() && redditDiscussionFromFeed(story));
 	}
 
 	function redditDiscussionFromFeed(story) {
@@ -7249,7 +7505,7 @@ ${
 
 	function publicRedditJSON(value) {
 		const containers = new Set(["data", "children", "replies", "json", "things", "errors"]);
-		const fields = new Set(["kind", "id", "title", "url", "permalink", "author", "score", "num_comments", "created_utc", "subreddit", "subreddit_name_prefixed", "selftext", "selftext_html", "body", "body_html", "parent_id", "link_id", "is_submitter", "removed_by_category", "count", "reason", "error", "message"]);
+		const fields = new Set(["kind", "id", "title", "url", "permalink", "author", "score", "num_comments", "created_utc", "subreddit", "subreddit_name_prefixed", "selftext", "selftext_html", "body", "body_html", "parent_id", "link_id", "is_submitter", "stickied", "removed_by_category", "count", "reason", "error", "message"]);
 		let nodes = 0;
 		let size = 0;
 		const visit = (item, depth = 0) => {
@@ -7291,10 +7547,13 @@ ${
 	let redditReadReportedActionId = -1;
 	let redditReadDisplayedNotice = null;
 	const REDDIT_READ_NOTICE_KEY = "HNewhere:reddit_read_window_notice";
+	const X_ACCOUNT_NOTICE_KEY = "HNewhere:x_account_notice";
 	const REDDIT_READ_RESUME_KEY = "HNewhere:reddit_read_resume";
 	const REDDIT_READ_SOURCE = "hnewhere-reddit-read";
 	const REDDIT_OPEN_TIMEOUT_MS = 30000;
 	const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;
+	const REDDIT_READ_ALIVE_TIMEOUT_MS = 30000;
+	const redditReadQueueKey = (nonce) => BRIDGE_PAYLOAD_PREFIX + nonce + ":queue";
 	const REDDIT_LOGIN_WRITE_TIMEOUT_MS = 3000;
 	const REDDIT_SHARED_REFRESH_KEY = "HNewhere:reddit_shared_refresh";
 	const SHARED_REDDIT_PAGE_PREFIX = "HNewhere:reddit_page_cache:";
@@ -7310,6 +7569,21 @@ ${
 	const redditViewId = redditReadID();
 	let sharedRefreshSince = 0;
 	let sharedEmptyReddit = new Set();
+	let sharedFoundReddit = new Map();
+	const redditFound = new Map();
+
+	function rememberRedditFound(target, rows) {
+		redditFound.delete(target);
+		redditFound.set(target, { at: Date.now(), rows });
+		while (redditFound.size > THREAD_CACHE_MAX) redditFound.delete(redditFound.keys().next().value);
+	}
+
+	function redditFoundFor(targets, since) {
+		return Object.fromEntries(targets.flatMap((target) => {
+			const entry = redditFound.get(target);
+			return entry?.at >= since ? [[target, entry.rows]] : [];
+		}));
+	}
 	let consumedSharedRefresh = "";
 	let consumedSharedPage = "";
 	const readHelperHandles = new Map();
@@ -7651,59 +7925,134 @@ ${
 		}, 0);
 	}
 
+	function showNotice(shadow, { id, image = "", title, body, actions, dismiss }) {
+		const modal = document.createElement("div");
+
+		modal.id = id;
+		modal.className = "app-settings-modal notice-modal";
+		modal.innerHTML = `<div class="app-settings-dialog notice-dialog" role="dialog" aria-modal="true" aria-labelledby="${id}-title" aria-describedby="${id}-description" tabindex="-1">
+${image}
+<div class="notice-content"><h2 id="${id}-title">${escapeHTML(title)}</h2>
+<div id="${id}-description" class="notice-description">${body}</div></div>
+<div class="notice-actions">${actions.map(({ label, primary }) => `<button type="button"${primary ? ' class="notice-confirm"' : ""}>${escapeHTML(label)}</button>`).join("")}</div></div>`;
+		const returnTo = shadow.activeElement;
+		const behind = [...shadow.children].filter((element) => element.tagName !== "STYLE").map((element) => [element, element.inert]);
+
+		for (const [element] of behind) element.inert = true;
+		shadow.append(modal);
+		const close = (then) => {
+			modal.remove();
+			for (const [element, inert] of behind) element.inert = inert;
+			if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+			then();
+		};
+		const stops = [...modal.querySelectorAll("a[href], button")];
+
+		modal.querySelectorAll(".notice-actions button").forEach((button, at) => { button.onclick = () => close(actions[at].run); });
+		modal.addEventListener("click", (event) => {
+			event.stopPropagation();
+			if (event.target === modal) close(dismiss);
+		});
+		modal.addEventListener("pointerdown", () => delete modal.dataset.keyboard);
+		modal.addEventListener("keydown", (event) => {
+			event.stopPropagation();
+			if (event.key === "Escape") { event.preventDefault(); close(dismiss); }
+			if (event.key !== "Tab") return;
+			event.preventDefault();
+			modal.dataset.keyboard = "true";
+			const from = stops.indexOf(shadow.activeElement);
+			const next = stops[event.shiftKey ? (from <= 0 ? stops.length : from) - 1 : (from + 1) % stops.length];
+			next.focus();
+			next.scrollIntoView({ block: "nearest" });
+		});
+		modal.querySelector("[role=dialog]").focus({ preventScroll: true });
+	}
+
+	const X_ACCOUNT_RISK = {
+		title: "X could suspend your account",
+		body: `<p>To find posts about a page, Backchannel searches X in a background tab using your account. <a href="https://help.x.com/en/rules-and-policies/x-automation" target="_blank" rel="noopener noreferrer">X\u2019s rules</a> don\u2019t allow automated searches like this, and X may suspend accounts for them, sometimes permanently.</p>`,
+	};
+
+	async function warnXAccount() {
+		const [settings, account, seenBefore, redditAccepted] = await Promise.all([
+			loadSettings(), load(sourceAccountKey("x"), null), load(X_ACCOUNT_NOTICE_KEY, false), load(REDDIT_READ_NOTICE_KEY, false),
+		]);
+
+		if (!settings.sources?.x || account !== "signed-in" || seenBefore) return;
+		if (usesRedditReadWindow() && settings.sources.reddit && !redditAccepted) return;
+
+		const shadow = sidebarUI?.shadow;
+
+		if (!shadow || !isSidebarVisible() || shadow.querySelector(".app-settings-modal:not([hidden])")) return;
+
+		const seen = () => save(X_ACCOUNT_NOTICE_KEY, true).catch(console.error);
+
+		showNotice(shadow, {
+			id: "x-account-modal",
+			title: X_ACCOUNT_RISK.title,
+			body: `${X_ACCOUNT_RISK.body}<p>You don\u2019t need an account. Without one, Backchannel still shows X posts that a page links to.</p><p>If you keep searching, use an account you can afford to lose.</p>`,
+			dismiss: seen,
+			actions: [
+				{ label: "Stop searching X", run: () => seen().then(() => recordSourceAccount("x", "signed-out")).catch(console.error) },
+				{ label: "Keep searching", primary: true, run: seen },
+			],
+		});
+	}
+
+	function confirmXSignIn() {
+		const shadow = sidebarUI?.shadow;
+
+		if (!shadow || shadow.querySelector("#x-sign-in-modal")) return Promise.resolve(null);
+		return new Promise((resolve) => showNotice(shadow, {
+			id: "x-sign-in-modal",
+			title: X_ACCOUNT_RISK.title,
+			body: `${X_ACCOUNT_RISK.body}<p>You don\u2019t need to sign in. Without an account, Backchannel still shows X posts that a page links to.</p><p>If you do sign in, use an account you can afford to lose.</p>`,
+			dismiss: () => resolve(null),
+			actions: [
+				{ label: "Stay signed out", run: () => resolve(null) },
+				{
+					label: "Sign in to X",
+					primary: true,
+					run: () => {
+						resolve(window.open("about:blank", "_blank"));
+						save(X_ACCOUNT_NOTICE_KEY, true).catch(console.error);
+					},
+				},
+			],
+		}));
+	}
+
 	function showRedditReadNotice() {
 		const ui = sidebarUI;
 		const shadow = ui?.shadow;
 
 		if (!shadow || !isSidebarVisible() || shadow.querySelector("#reddit-read-modal")) return;
 		redditReadNoticeShown = true;
-		const modal = document.createElement("div");
-
-		modal.id = "reddit-read-modal";
-		modal.className = "app-settings-modal reddit-read-modal";
-		modal.innerHTML = `<div class="app-settings-dialog reddit-read-dialog" role="dialog" aria-modal="true" aria-labelledby="reddit-read-title" aria-describedby="reddit-read-description" tabindex="-1">
-<img class="reddit-read-image" src="https://backchnnl.app/src/reddit-connection.jpg" width="750" height="499" alt="" referrerpolicy="no-referrer">
-<div class="reddit-read-content"><h2 id="reddit-read-title">Reddit is changing how apps connect</h2>
-<div id="reddit-read-description"><p>Reddit is restricting access for third-party apps and ending RSS feed support. To keep articles and discussions available, Backchannel now connects through your Reddit login.</p><p>Whenever your Reddit session needs refreshing, Backchannel opens a Reddit tab in the background. Sign in there if asked; the tab closes by itself when the refresh finishes.</p><p>Choose Continue to start your first refresh.</p></div></div>
-<div class="reddit-read-actions"><button class="reddit-read-confirm" type="button">Continue</button></div></div>`;
-		const returnTo = shadow.activeElement;
-		const behind = [...shadow.children].filter((element) => element.tagName !== "STYLE").map((element) => [element, element.inert]);
-
-		for (const [element] of behind) element.inert = true;
-		shadow.append(modal);
-		const close = () => {
-			modal.remove();
-			for (const [element, inert] of behind) element.inert = inert;
-			if (returnTo?.isConnected) returnTo.focus({ preventScroll: true });
+		const accept = () => {
 			redditReadNoticeAccepted = true;
 			return save(REDDIT_READ_NOTICE_KEY, 2).then(scheduleFrontPageRefresh);
 		};
-		const confirm = modal.querySelector(".reddit-read-confirm");
 
-		confirm.onclick = () => {
-			const accepted = close();
+		showNotice(shadow, {
+			id: "reddit-read-modal",
+			image: '<img class="notice-image" src="https://backchnnl.app/src/reddit-connection.jpg" width="750" height="499" alt="" referrerpolicy="no-referrer">',
+			title: "Reddit is changing how apps connect",
+			body: `<p>Reddit is restricting access for third-party apps and ending RSS feed support. To keep articles and discussions available, Backchannel now connects through your Reddit login.</p><p>Whenever your Reddit session needs refreshing, Backchannel opens a Reddit tab in the background. Sign in there if asked; the tab closes by itself when the refresh finishes.</p><p>Choose Continue to start your first refresh.</p>`,
+			dismiss: () => accept().catch(console.error),
+			actions: [{
+				label: "Continue",
+				primary: true,
+				run: () => {
+					const accepted = accept();
 
-			runSync(async (releaseRead) => {
-				await accepted;
-				if (!(await loadSettings()).sources?.reddit || sidebarUI !== ui) return;
-				return refreshRedditReadViews(ui, { onThreadsLoaded: releaseRead });
-			}).catch(console.error);
-		};
-		modal.addEventListener("click", (event) => {
-			event.stopPropagation();
-			if (event.target === modal) close().catch(console.error);
+					runSync(async (releaseRead) => {
+						await accepted;
+						if (!(await loadSettings()).sources?.reddit || sidebarUI !== ui) return;
+						return refreshRedditReadViews(ui, { onThreadsLoaded: releaseRead });
+					}).catch(console.error);
+				},
+			}],
 		});
-		modal.addEventListener("pointerdown", () => delete modal.dataset.keyboard);
-		modal.addEventListener("keydown", (event) => {
-			event.stopPropagation();
-			if (event.key === "Escape") { event.preventDefault(); close().catch(console.error); }
-			if (event.key !== "Tab") return;
-			event.preventDefault();
-			modal.dataset.keyboard = "true";
-			confirm.focus();
-			confirm.scrollIntoView({ block: "nearest" });
-		});
-		modal.querySelector("[role=dialog]").focus({ preventScroll: true });
 	}
 
 	async function refreshRedditReadViews(ui, { onThreadsLoaded = null } = {}) {
@@ -7756,6 +8105,69 @@ ${
 		return type !== "opaqueredirect" && (status === 0 || status === 429 || status >= 500);
 	}
 
+	function redditPause(response, cooldown) {
+		const exhausted = response.rateLimit?.remaining < REDDIT_RATE_FLOOR;
+		const failures = redditTransientFailure(response) ? Math.min(5, Math.max(0, Number(cooldown?.failures) || 0) + 1) : 0;
+		const step = response.status === 0 ? failures - 1 : failures;
+		return {
+			seconds: Math.max(
+				response.retryAfterSeconds || 0,
+				exhausted ? response.rateLimit.resetSeconds || 600 : response.status === 429 ? response.rateLimit?.resetSeconds || 0 : 0,
+				step > 0 ? Math.min(900, 60 * 2 ** (step - 1)) : 0,
+			),
+			status: exhausted || response.status === 429 ? "limited" : "unavailable",
+			failures,
+		};
+	}
+
+	async function skipsRedditLookup(path) {
+		const lookup = redditLookup(path);
+		const names = lookup === "page" ? ["page", "duplicates"] : lookup ? [lookup] : [];
+		const held = await Promise.all(names.map((name) => load(REDDIT_BLOCKED_PREFIX + name, 0)));
+		return held.some((until) => Number(until) > Date.now());
+	}
+
+	async function noteRedditLookup(path, response) {
+		const blocked = redditLookupBlocked(path, response);
+		if (blocked && response.status === 403) await save(REDDIT_BLOCKED_PREFIX + redditLookup(path), Date.now() + REDDIT_BLOCKED_TTL);
+		return blocked;
+	}
+
+	async function readRedditSearch(path, read) {
+		const search = await read(path);
+		if (!search.ok) return search;
+		const posts = new Map();
+		const checked = new Set();
+		let unchecked = "";
+		for (const { data: { id } } of search.json.data.children) {
+			if (checked.has(id) || posts.has(id)) continue;
+			if (checked.size === REDDIT_SEARCH_CHECKS) {
+				unchecked = "blocked";
+				break;
+			}
+			checked.add(id);
+			const check = `/duplicates/${id}.json?limit=100`;
+			const reply = await read(check);
+			if (!reply.ok || !Array.isArray(reply.json)) {
+				unchecked = redditLookupBlocked(check, reply) ? "blocked" : "unavailable";
+				break;
+			}
+			for (const child of reply.json.flatMap((listing) => listing?.data?.children || [])) if (child?.data?.id) posts.set(child.data.id, child);
+		}
+		return { ...search, json: { data: { children: [...posts.values()] } }, unchecked };
+	}
+
+	async function recordRedditPause(response, cooldown) {
+		const { seconds, status, failures } = redditPause(response, cooldown);
+		if (!seconds && !failures) return 0;
+		const now = Date.now();
+		const until = seconds ? now + seconds * 1000 : 0;
+		const latest = await load(REDDIT_POLL_KEY, null);
+		if (latest?.until > Math.max(until, now)) return latest.until;
+		await save(REDDIT_POLL_KEY, { until, status, failures, httpStatus: response.status });
+		return until;
+	}
+
 	function currentRedditReadReply(reply, batch, requestId) {
 		return reply?.source === REDDIT_READ_SOURCE && reply.nonce === batch.nonce && reply.requestId === requestId &&
 			Number.isFinite(reply.ts) && reply.ts >= batch.created && reply.ts <= batch.expires;
@@ -7764,12 +8176,10 @@ ${
 	async function waitRedditReadReply(batch, requestId, timeout = 20000) {
 		let deadline = Math.min(batch.expires, Date.now() + timeout);
 
-		while (!batch.cancelled && Date.now() < deadline) {
-			const reply = await load(BRIDGE_RESULT_PREFIX + batch.nonce + (typeof requestId === "number" && requestId > 0 ? ":" + requestId : ""), null);
-			if (typeof requestId === "number" && requestId > 0 && !reply) {
-				const status = await load(BRIDGE_RESULT_PREFIX + batch.nonce, null);
-				if (currentRedditReadReply(status, batch, 0) && status.phase === "error") return status;
-			}
+		while (!batch.cancelled && !batch.disowned && Date.now() < deadline) {
+			const numbered = typeof requestId === "number" && requestId > 0;
+			const [reply, status] = await Promise.all([load(BRIDGE_RESULT_PREFIX + batch.nonce + (numbered ? ":" + requestId : ""), null), numbered ? load(BRIDGE_RESULT_PREFIX + batch.nonce, null) : null]);
+			if (numbered && !reply && currentRedditReadReply(status, batch, 0) && status.phase === "error") return status;
 
 			if (currentRedditReadReply(reply, batch, requestId)) {
 				if (reply.phase === "login") {
@@ -7789,12 +8199,11 @@ ${
 
 	async function prepareRedditReadBatch(batch) {
 		if (!batch.popup && !batch.tab) return { error: batch.activated ? "popup-blocked" : "no-gesture" };
-		const settings = await loadSettings();
-		const cooldown = await load(REDDIT_POLL_KEY, null);
+		const [settings, cooldown] = await Promise.all([loadSettings(), load(REDDIT_POLL_KEY, null)]);
 
 		if (!settings.sources?.reddit || cooldown?.until > Date.now()) return { error: "not-needed" };
 		const paths = [];
-		if (!batch.reuseFresh && (batch.feedOnly || appState || isBrowsing(sidebarUI))) {
+		if (!batch.discussionOnly && !batch.reuseFresh && (batch.feedOnly || appState || isBrowsing(sidebarUI))) {
 			const feeds = frontPageFeedsForView(settings, activeFrontPageView());
 			for (const feed of feeds.filter((feed) => feed.source === "reddit")) {
 				const key = frontPageFeedKey(feed);
@@ -7804,16 +8213,20 @@ ${
 				paths.push(redditFrontPagePath(feed.target));
 			}
 		}
-		if (!batch.feedOnly && openPageKey()) {
-			for (const address of pageAddresses()) {
-				paths.push(...redditDiscoveryPaths(address).map(([path]) => path));
+		if (!batch.discussionOnly && !batch.feedOnly && openPageKey()) {
+			const known = batch.readerArticle && appState?.open?.row && primaryRedditStory(appRowThreads(appState.open.row, settings));
+			if (known) {
+				paths.push("/api/info.json?id=t3_" + encodeURIComponent(known.id));
+			} else {
+				for (const address of pageAddresses()) paths.push(...redditDiscoveryPaths(address).map(([path]) => path), redditSearchPagePath(address));
 			}
 		}
 		batch.pathIds = new Map();
 		const requests = [];
-		for (const path of paths) {
+		const skipped = await Promise.all(paths.map(skipsRedditLookup));
+		for (const [index, path] of paths.entries()) {
 			const safePath = redditReadPath(path);
-			if (!safePath || batch.pathIds.has(safePath) || batch.sequence >= 50) continue;
+			if (!safePath || batch.pathIds.has(safePath) || batch.sequence >= 50 || skipped[index]) continue;
 			const id = ++batch.sequence;
 			batch.pathIds.set(safePath, id);
 			requests.push({ id, path: safePath });
@@ -7825,11 +8238,8 @@ ${
 		const url = "https://www.reddit.com/#" + new URLSearchParams({ backchannel_read: "1", nonce: batch.nonce });
 
 		if (batch.tab) {
-			const [index, ownership] = await Promise.allSettled([indexed, batch.onOpened?.(batch.nonce, false, indexed)]);
-			if (index.status === "rejected") throw index.reason;
+			indexed.catch(() => {});
 			batch.tabAttempted = true;
-			if (ownership.status === "rejected") throw ownership.reason;
-			if (batch.onOpened && !ownership.value) return { error: "window-unavailable" };
 			const opened = await openRedditReadTab(url, batch);
 
 			if (!opened) {
@@ -7838,29 +8248,43 @@ ${
 				return { error: "window-unavailable" };
 			}
 			batch.tabId = opened.id;
-			if (batch.onOpened && !(await batch.onOpened(batch.nonce, true))) {
-				batch.skipTabClose = true;
-				await markRedditReadDone(batch.nonce).catch(() => {});
-				return { error: "window-unavailable" };
-			}
 		} else {
 			await indexed;
 			rememberReadHelperTab(batch.nonce, "reddit", batch.popup, batch.created);
 			batch.popup.location = url;
 		}
-		const reply = await waitRedditReadReply(batch, 0, REDDIT_READ_CONNECT_TIMEOUT_MS);
-		const cleanup = await load(BRIDGE_RESULT_PREFIX + batch.nonce + ":cleanup", null);
-		const cleaned = cleanup?.source === REDDIT_READ_SOURCE && cleanup.nonce === batch.nonce && cleanup.ts >= batch.created && Array.isArray(cleanup.cleaned) ? cleanup.cleaned : [];
-		const pending = redditAbandonedTabs(stage.abandoned).filter((tab) => !cleaned.some((item) => sameRedditAbandonedTab(item, tab)));
-		batch.cleanupPending = pending.length > 0;
-		if (batch.onCleaned && stage.abandoned.length) {
-			const currentPending = await batch.onCleaned(cleaned, pending);
-			batch.cleanupPending ||= currentPending;
+		const owning = Promise.allSettled([indexed, batch.tab ? batch.onOpened?.(batch.nonce) : null]).then((results) => {
+			batch.disowned = Boolean(batch.tab && batch.onOpened && !results[1].value);
+			return results;
+		});
+		let reply = await waitRedditReadReply(batch, 0, REDDIT_READ_CONNECT_TIMEOUT_MS);
+		if (reply.error === "timeout" && (await load(readHelperRecordKey(batch.nonce), null))?.state === "owned") reply = await waitRedditReadReply(batch, 0, REDDIT_READ_ALIVE_TIMEOUT_MS);
+		const [index, ownership] = await owning;
+		if (batch.disowned) {
+			batch.skipTabClose = true;
+			await markRedditReadDone(batch.nonce).catch(() => {});
+			if (ownership.status === "rejected") throw ownership.reason;
+			return { error: "window-unavailable" };
 		}
-
+		if (index.status === "rejected") throw index.reason;
+		if (stage.abandoned.length) batch.cleaning = settleRedditCleanup(batch, stage.abandoned, reply.phase === "ready").catch(() => { batch.cleanupPending = true; });
 		batch.connected = reply.phase === "ready";
-		if (batch.connected) await recordSourceAccount("reddit", "signed-in");
+		if (batch.connected) batch.recording = recordSourceAccount("reddit", "signed-in").catch(console.error);
 		return reply;
+	}
+
+	async function settleRedditCleanup(batch, abandoned, connected) {
+		const deadline = Date.now() + (connected ? REDDIT_READ_CONNECT_TIMEOUT_MS : 0);
+		let cleanup = null;
+		for (;;) {
+			cleanup = await load(BRIDGE_RESULT_PREFIX + batch.nonce + ":cleanup", null);
+			if (cleanup || Date.now() >= deadline || batch.cancelled) break;
+			await new Promise((resolve) => window.setTimeout(resolve, 150));
+		}
+		const cleaned = cleanup?.source === REDDIT_READ_SOURCE && cleanup.nonce === batch.nonce && cleanup.ts >= batch.created && Array.isArray(cleanup.cleaned) ? cleanup.cleaned : [];
+		const pending = redditAbandonedTabs(abandoned).filter((tab) => !cleaned.some((item) => sameRedditAbandonedTab(item, tab)));
+		batch.cleanupPending ||= pending.length > 0;
+		if (batch.onCleaned && await batch.onCleaned(cleaned, pending)) batch.cleanupPending = true;
 	}
 
 	async function openRedditReadTab(url, batch) {
@@ -7871,7 +8295,7 @@ ${
 			opening.then((tab) => {
 				rememberReadHelperTab(batch.nonce, "reddit", tab, batch.created);
 				if (expired) {
-					if (tab && batch.onOpened) batch.onOpened(batch.nonce, true).catch(() => {});
+					if (tab && batch.onOpened) batch.onOpened(batch.nonce).catch(() => {});
 					closeManagedReadHelper(batch.nonce).catch(() => {});
 					return;
 				}
@@ -7885,14 +8309,14 @@ ${
 		return withSharedStorageLock("reddit-stage:" + nonce, async (lease) => {
 			const stage = await readBridgePayload(nonce);
 			if (stage?.kind === "reddit-read" && stage.nonce === nonce) await lease.commit(() => save(BRIDGE_PAYLOAD_PREFIX + nonce, { kind: stage.kind, nonce, origin: stage.origin, ts: stage.ts, expires: stage.expires, done: true, request: null, requests: [] }));
-		});
+		}, { quick: true });
 	}
 
 	async function finishRedditReadBatch(batch) {
 		batch.closing = true;
 		try {
 			while (redditRequests.size) await Promise.allSettled([...redditRequests.values()]);
-			const stage = await readBridgePayload(batch.nonce);
+			const [stage] = await Promise.all([readBridgePayload(batch.nonce), batch.cleaning, batch.recording]);
 
 			if (stage) {
 				await markRedditReadDone(batch.nonce);
@@ -7902,7 +8326,7 @@ ${
 			}
 			batch.cleanupPending ||= Boolean(batch.connected && !batch.closeAcknowledged);
 		} finally {
-			await Promise.allSettled([batch.closeAcknowledged ? clearBridgePayload(batch.nonce) : markRedditReadDone(batch.nonce), forgetMany([BRIDGE_RESULT_PREFIX + batch.nonce, BRIDGE_RESULT_PREFIX + batch.nonce + ":cleanup", ...Array.from({ length: batch.sequence }, (_, index) => BRIDGE_RESULT_PREFIX + batch.nonce + ":" + (index + 1))])]);
+			await Promise.allSettled([batch.closeAcknowledged ? clearBridgePayload(batch.nonce) : markRedditReadDone(batch.nonce), forgetMany([redditReadQueueKey(batch.nonce), BRIDGE_RESULT_PREFIX + batch.nonce, BRIDGE_RESULT_PREFIX + batch.nonce + ":cleanup", ...Array.from({ length: batch.sequence }, (_, index) => BRIDGE_RESULT_PREFIX + batch.nonce + ":" + (index + 1))])]);
 			try { if (batch.popup?.location?.href === "about:blank") batch.popup.close(); } catch {}
 			if (redditReadBatch === batch) redditReadBatch = null;
 			if (batch.cleanupPending && isSidebarVisible()) reportRedditReadNotice(batch, "cleanup");
@@ -7998,7 +8422,7 @@ ${
 	function beginSyncOperation(kind, { target = openPageKey(), redditReady = null, feedOnly = false } = {}) {
 		const parent = [...syncOperations.values()].filter((entry) => entry.target === target && !entry.feedOnly).at(-1);
 		const operation = { id: ++syncOperationSequence, kind, target, feedOnly, startedAt: Date.now(), status: "running", results: new Map(), cancellations: new Set() };
-		const outcome = () => [...operation.results.values()].some((result) => !["ok", "empty", "cached"].includes(result.status)) ? "partial" : "ok";
+		const outcome = () => [...operation.results.values()].some((result) => !["ok", "empty", "cached", "blocked"].includes(result.status)) ? "partial" : "ok";
 		syncOperations.set(operation.id, operation);
 		paintSyncOperations();
 		const handle = {
@@ -8039,6 +8463,7 @@ ${
 		entry.promise = performSync(task, options).finally(() => {
 			if (runningSync === entry) runningSync = null;
 			if (entry.next) runSync(entry.next.task, entry.next.options).then(entry.resolveNext, entry.rejectNext);
+			if (entry.languageView && appState?.view === entry.languageView) refreshAppLanguageFilter();
 		});
 		return entry.promise;
 	}
@@ -8049,7 +8474,7 @@ ${
 		const readActionId = redditReadActionId;
 		let completedActionId = readActionId;
 		let partial = true;
-		if (isSidebarVisible() && (appState || !isBrowsing(sidebarUI))) showToast("Syncing…", { sync: "busy", kind: "system", loading: true });
+		if (isSidebarVisible() && (appState || !isBrowsing(sidebarUI))) showToast("Syncing\u2026", { sync: "busy", kind: "system", loading: true });
 		const execute = options.allowHelper === false ? (action) => Promise.resolve().then(() => action(() => Promise.resolve(), readActionId)) : (action) => runRedditReadAction(action, options);
 		return execute(async (releaseRead, actionId, redditReady = null) => {
 			completedActionId = actionId;
@@ -8092,7 +8517,7 @@ ${
 				refreshAccountBadges();
 				showSyncComplete(completedActionId, partial);
 			}
-			if (!syncOperations.size && sidebarUI?.shadow?.getElementById("toast")?.textContent === "Syncing…") showToast("");
+			if (!syncOperations.size && sidebarUI?.shadow?.getElementById("toast")?.textContent === "Syncing\u2026") showToast("");
 		});
 	}
 
@@ -8104,7 +8529,14 @@ ${
 		const targets = page ? [...new Set(pageAddresses().map(normalizeURL).filter(Boolean))] : [];
 		return (async () => {
 			const id = redditReadID();
-			const readyForPage = (entry) => entry?.page === page && entry.ok && entry.pageReady && (!entry.emptyOnly || targets.length > 0 && targets.every((target) => entry.emptyTargets?.includes(target)));
+			const nonce = redditReadID();
+			const checked = (entry) => targets.length > 0 && targets.every((target) => entry.emptyTargets?.includes(target) || Array.isArray(entry.found?.[target]));
+			const foundKey = (id) => SHARED_REDDIT_PAGE_PREFIX + "found:" + id;
+			const readyForPage = async (entry) => {
+				if (entry?.page !== page || !entry.ok || !entry.pageReady) return false;
+				entry.found = (await load(foundKey(entry.id), null))?.found;
+				return checked(entry);
+			};
 			const readyForFeed = async (entry) => {
 				if (!options.feedOnly || !entry?.ok || !Array.isArray(entry.feedKeys) || !entry.feedKeys.length) return false;
 				const settings = await loadSettings();
@@ -8121,32 +8553,33 @@ ${
 				if (sharedPage?.token) consumedSharedPage = sharedPage.token;
 				const previous = sharedRefreshSince;
 				const previousEmpty = sharedEmptyReddit;
+				const previousFound = sharedFoundReddit;
 				sharedRefreshSince = entry.started;
 				sharedEmptyReddit = new Set(entry.emptyTargets || []);
+				sharedFoundReddit = new Map(Object.entries(entry.found || {}));
 				try {
 					const result = await task(() => Promise.resolve(), actionId);
 					recordRedditReadSuccess(actionId);
 					return result;
 				}
-				finally { sharedRefreshSince = previous; sharedEmptyReddit = previousEmpty; }
+				finally { sharedRefreshSince = previous; sharedEmptyReddit = previousEmpty; sharedFoundReddit = previousFound; }
 			};
 			for (;;) {
 				const decision = await withSharedStorageLock("reddit-refresh", async (lease) => {
-					const held = await load(REDDIT_SHARED_REFRESH_KEY, null);
+					const [held, sharedPage] = await Promise.all([load(REDDIT_SHARED_REFRESH_KEY, null), options.feedOnly ? null : load(SHARED_REDDIT_PAGE_PREFIX + page, null)]);
 					const abandoned = redditAbandonedTabs(held?.abandoned || [], held?.state === "running" && held.expires <= Date.now() ? { nonce: held.helperNonce } : null);
 					if (!abandoned.some((tab) => tab.urgent) && !options.feedOnly && !(held?.state === "running" && held.expires > Date.now())) {
-						const sharedPage = await load(SHARED_REDDIT_PAGE_PREFIX + page, null);
-						if ((sharedPage?.owner !== redditViewId || options.reuseFresh || options.automatic) && sharedPage?.token && sharedPage.token !== consumedSharedPage && Date.now() - sharedPage.at < THREAD_TTL && Array.isArray(sharedPage.keys) && sharedPage.keys.length) {
+						if ((sharedPage?.owner !== redditViewId || options.reuseFresh || options.automatic) && sharedPage?.token && sharedPage.token !== consumedSharedPage && Date.now() - sharedPage.at < THREAD_TTL && Array.isArray(sharedPage.keys) && sharedPage.keys.length && checked(sharedPage)) {
 							const entries = await Promise.all(sharedPage.keys.map((key) => load(SHARED_THREAD_PREFIX + key, null)));
-							if (entries.every((entry) => entry?.version === 1 && entry.at >= sharedPage.since)) return { reuse: { id: sharedPage.token, started: sharedPage.since } };
+							if (entries.every((entry) => entry?.version === 1 && entry.at >= sharedPage.since)) return { reuse: { id: sharedPage.token, started: sharedPage.since, found: sharedPage.found } };
 						}
 					}
 					if (!abandoned.some((tab) => tab.urgent) && held?.state === "done" && held.owner !== redditViewId && held.id !== consumedSharedRefresh && held.expires > Date.now() && await readyForAction(held)) return { reuse: held };
 					if (held?.state === "running" && held.expires > Date.now()) return { held };
 					const claim = { id, owner: redditViewId, page, state: "running", started: Date.now(), expires: Date.now() + 120000, abandoned };
-					await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, claim));
+					await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...claim, helperNonce: nonce }));
 					return { claim, abandoned };
-				});
+				}, { quick: true });
 				if (decision.reuse) return reuse(decision.reuse);
 				const { held, claim, abandoned } = decision;
 				if (held?.state === "running" && held.expires > Date.now()) {
@@ -8165,36 +8598,39 @@ ${
 					heartbeat = heartbeat.then(() => withSharedStorageLock("reddit-refresh", async (lease) => {
 						const current = await load(REDDIT_SHARED_REFRESH_KEY, null);
 						if (current?.id === id && current.state === "running") await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, expires: Date.now() + 120000 }));
-					})).catch(console.error);
+					}, { quick: true })).catch(console.error);
 				}, 10000);
 				let ok = false;
 				const outcome = {};
-				const onOpened = async (nonce, late = false, indexed = null) => withSharedStorageLock("reddit-refresh", async (lease) => {
-					if (indexed) await indexed;
+				const onOpened = async (nonce) => withSharedStorageLock("reddit-refresh", async (lease) => {
 					const current = await load(REDDIT_SHARED_REFRESH_KEY, null);
 					if (current?.id === id && current.state === "running" && current.expires > Date.now()) {
-						await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, helperNonce: nonce }));
+						if (current.helperNonce !== nonce) await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, helperNonce: nonce }));
 						return true;
 					}
-					if (late && current) await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, abandoned: redditAbandonedTabs(current.abandoned || [], { nonce, revision: redditReadID() }) }));
+					if (current) await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, abandoned: redditAbandonedTabs(current.abandoned || [], { nonce, revision: redditReadID() }) }));
 					return false;
-				});
+				}, { quick: true });
 				const onCleaned = async (cleaned, pending) => withSharedStorageLock("reddit-refresh", async (lease) => {
 					const current = await load(REDDIT_SHARED_REFRESH_KEY, null);
 					if (current?.id !== id || current.state !== "running") return false;
 					const remaining = redditAbandonedTabs(current.abandoned || []).filter((tab) => !cleaned.some((item) => sameRedditAbandonedTab(item, tab))).map((tab) => pending.some((item) => sameRedditAbandonedTab(item, tab)) ? { ...tab, urgent: true } : tab);
 					await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...current, abandoned: remaining }));
 					return remaining.some((tab) => tab.urgent);
-				});
+				}, { quick: true });
 				try {
-					const result = await runRedditReadActionLocal(task, { ...options, outcome, abandoned, onOpened, onCleaned });
+					const result = await runRedditReadActionLocal(task, { ...options, nonce, outcome, abandoned, onOpened, onCleaned });
 					ok = Boolean(outcome.ok);
 					return result;
 				} finally {
 					clearInterval(timer);
 					await heartbeat;
 					const refreshed = freshRedditPage(page) ? redditPageRefreshes.get(page) : null;
-					const snapshots = await Promise.all((refreshed?.keys || []).map((key) => load(SHARED_THREAD_PREFIX + key, null)));
+					const found = redditFoundFor(targets, claim.started);
+					const [snapshots] = await Promise.all([
+						Promise.all((refreshed?.keys || []).map((key) => load(SHARED_THREAD_PREFIX + key, null))),
+						Object.keys(found).length ? save(foundKey(id), { at: Date.now(), found }) : null,
+					]);
 					const emptyTargets = outcome.emptyTargets || [];
 					const feedKeys = outcome.feedKeys || [];
 					const hasSnapshots = snapshots.length > 0 && snapshots.every((snapshot) => snapshot?.version === 1 && snapshot.at >= claim.started);
@@ -8206,18 +8642,17 @@ ${
 							const { helperNonce, ...rest } = current;
 							await lease.commit(() => save(REDDIT_SHARED_REFRESH_KEY, { ...rest, state: "done", ok, pageReady, emptyOnly, emptyTargets, feedKeys, abandoned: redditAbandonedTabs(current.abandoned || [], outcome.abandoned), expires: Date.now() + THREAD_TTL }));
 						}
-					});
+					}, { quick: true });
 				}
 			}
 		})();
 	}
 
-	function runRedditReadActionLocal(task, { readerArticle = false, automatic = false, feedOnly = false, dueFeedKeys = null, reuseFresh = false, overlapReddit = false, outcome = null, abandoned = null, onOpened = null, onCleaned = null, actionId = redditReadActionId } = {}) {
+	function runRedditReadActionLocal(task, { readerArticle = false, automatic = false, feedOnly = false, discussionOnly = false, dueFeedKeys = null, nonce = redditReadID(), reuseFresh = false, overlapReddit = false, outcome = null, abandoned = null, onOpened = null, onCleaned = null, actionId = redditReadActionId } = {}) {
 		if (!usesRedditReadWindow() || !redditReadSourceOn || redditReadWaitUntil > Date.now()) return Promise.resolve().then(() => task(() => Promise.resolve(), actionId));
 		let batch = redditReadBatch;
 
 		if (!batch || batch.closing) {
-			const nonce = redditReadID();
 			const activated = navigator.userActivation?.isActive ?? true;
 			const tab = usesManagerTabs();
 			const popup = tab ? null : window.open("about:blank", REDDIT_READ_SOURCE + "_" + nonce, "width=760,height=680,resizable=yes,scrollbars=yes");
@@ -8226,7 +8661,7 @@ ${
 				return Promise.resolve();
 			}
 
-			batch = { nonce, popup, tab, activated, readerArticle, feedOnly, dueFeedKeys, reuseFresh, abandoned, onOpened, onCleaned, actionId, created: Date.now(), expires: Date.now() + SIGN_IN_TIMEOUT, startedSyncRun: syncRunId, connected: false, closing: false, cancelled: false, users: 0, sequence: 0 };
+			batch = { nonce, popup, tab, activated, readerArticle, feedOnly, discussionOnly, dueFeedKeys, reuseFresh, abandoned, onOpened, onCleaned, actionId, created: Date.now(), expires: Date.now() + SIGN_IN_TIMEOUT, startedSyncRun: syncRunId, connected: false, closing: false, cancelled: false, users: 0, sequence: 0 };
 			redditReadBatch = batch;
 			batch.preparing = prepareRedditReadBatch(batch).catch(() => ({ error: "window-unavailable" }));
 		}
@@ -8287,11 +8722,19 @@ ${
 		};
 	}
 
+	function writeRedditReadQueue(batch) {
+		return batch.queueNext ||= Promise.resolve(batch.queueWriting).then(() => {
+			batch.queueNext = null;
+			return batch.queueWriting = save(redditReadQueueKey(batch.nonce), { requests: batch.queue, ts: Date.now() }).then(() => true, () => false);
+		});
+	}
+
 	async function requestRedditReadWindow(path, batch) {
 		const safePath = redditReadPath(path);
 		const complete = (response) => {
 			if (batch) {
 				if (response.ok) batch.reads = (batch.reads || 0) + 1;
+				else if (redditLookupBlocked(path, response)) batch.lookupBlocked = true;
 				else batch.failed = true;
 			}
 			return response;
@@ -8302,16 +8745,12 @@ ${
 		const pathIds = batch.pathIds ||= new Map();
 		let requestId = pathIds.get(safePath);
 		if (!requestId && batch.sequence >= 50) return complete(redditReadFailure("window-unavailable"));
-		const staged = Boolean(requestId);
-		if (!requestId) { requestId = ++batch.sequence; pathIds.set(safePath, requestId); }
-		const queued = staged ? batch.stageWrites || Promise.resolve(true) : (batch.stageWrites || Promise.resolve()).then(() => withSharedStorageLock("reddit-stage:" + batch.nonce, async (lease) => {
-			const stage = await readBridgePayload(batch.nonce);
-			if (!validRedditReadStage(stage, batch.nonce) || stage.done || !(await loadSettings()).sources?.reddit) return false;
-			await lease.commit(() => stageBridgePayload(batch.nonce, { ...stage, requests: [...(stage.requests || []), { id: requestId, path: safePath }] }));
-			return true;
-		}));
-		batch.stageWrites = queued.catch(() => false);
-		if (!(await queued)) return complete(redditReadFailure("disabled"));
+		if (!requestId) {
+			requestId = ++batch.sequence;
+			pathIds.set(safePath, requestId);
+			(batch.queue ||= []).push({ id: requestId, path: safePath });
+			if (!(await writeRedditReadQueue(batch))) return complete(redditReadFailure("window-unavailable"));
+		}
 		const reply = await waitRedditReadReply(batch, requestId);
 		if (reply.error === "timeout" || reply.error === "window-unavailable") batch.unresponsive = true;
 		if (!(await loadSettings()).sources?.reddit) return complete(redditReadFailure("disabled"));
@@ -8405,10 +8844,10 @@ ${
 		let titlePhase = helper?.kind === "x" ? "Loading search" : helper?.kind === "article" ? "Reading page" : helper?.kind === "cleanup" ? "Finishing sync" : "Connecting";
 		let sourceTitle = document.title;
 		let paintedTitle = null;
-		const titleFrames = ["⠋", "⠏", "⠇", "⠧", "⠦", "⠴", "⠼", "⠸", "⠹", "⠙"];
+		const titleFrames = ["\u280b", "\u280f", "\u2807", "\u2827", "\u2826", "\u2834", "\u283c", "\u2838", "\u2839", "\u2819"];
 		const paintTitle = () => {
 			if (!isCurrent()) return;
-			const title = isPaused() ? "Sign in to " + source + " — Backchannel" : (prefersReducedMotion() ? "" : titleFrames[titleFrame] + " ") + "Backchannel is refreshing " + source + " — " + titlePhase;
+			const title = isPaused() ? "Sign in to " + source + " \u2014 Backchannel" : (prefersReducedMotion() ? "" : titleFrames[titleFrame] + " ") + "Backchannel is refreshing " + source + " \u2014 " + titlePhase;
 			if (document.title !== paintedTitle) sourceTitle = document.title;
 			if (document.title !== title) document.title = title;
 			paintedTitle = title;
@@ -8479,9 +8918,10 @@ ${
 			let authenticated = false;
 			let lastLoginReport = 0;
 			const stopTitle = startReadHelperTitle("Reddit", () => paused, () => redditReadHelperLocation(nonce), { nonce, kind: "reddit", userTab: stage.nativeFeed === true });
-			await stopTitle.helper.ready;
+			const registered = stopTitle.helper.ready;
+			registered.catch(() => {});
 			if (stage.abandoned?.length) stopTitle.setPhase("Closing previous refresh tabs");
-			const cleaned = await Promise.all(redditAbandonedTabs(stage.abandoned || []).filter((tab) => tab.nonce !== nonce).map(async (tab) => {
+			const cleaning = Promise.all(redditAbandonedTabs(stage.abandoned || []).filter((tab) => tab.nonce !== nonce).map(async (tab) => {
 				try {
 					await markRedditReadDone(tab.nonce);
 					const retired = await retireReadHelperSession(tab.nonce);
@@ -8498,8 +8938,7 @@ ${
 					});
 					return done ? { nonce: tab.nonce, revision: tab.revision } : null;
 				} catch { return null; }
-			}));
-			if (cleaned.some(Boolean)) await save(BRIDGE_RESULT_PREFIX + nonce + ":cleanup", { source: REDDIT_READ_SOURCE, nonce, cleaned: cleaned.filter(Boolean), ts: Date.now() }).catch(() => {});
+			})).then((cleaned) => stage.abandoned?.length ? save(BRIDGE_RESULT_PREFIX + nonce + ":cleanup", { source: REDDIT_READ_SOURCE, nonce, cleaned: cleaned.filter(Boolean), ts: Date.now() }) : null).catch(() => {});
 			const fetchJSON = async (path) => {
 				let response;
 				try { response = await fetch(path, { credentials: "same-origin", cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(10000) }); }
@@ -8510,7 +8949,7 @@ ${
 				const text = await response.text();
 				let json = null;
 
-				try { json = JSON.parse(text); } catch {}
+				try { json = redditResponseParser(path)(text); } catch {}
 				const headers = [...response.headers].map(([key, value]) => `${key}: ${value}`).join("\n");
 				const rateLimit = parseRateLimit(headers);
 
@@ -8518,34 +8957,38 @@ ${
 				return { ok: response.ok && json !== null, status: response.status, json, rateLimit, retryAfterSeconds: parseRetryAfter(headers), finalUrl: response.url, contentType: response.headers.get("content-type")?.split(";")[0] || "" };
 			};
 			let drainQueue = Promise.resolve();
+			const lookups = [];
+			const readStage = () => Promise.all([readBridgePayload(nonce), load(redditReadQueueKey(nonce), null), loadSettings()]);
 			const drainStaged = (snapshot = null) => {
 				drainQueue = drainQueue.then(async () => {
 					if (completed || paused || !authenticated || !redditReadHelperLocation(nonce)) return;
-					const current = snapshot || await readBridgePayload(nonce);
-					if (!validRedditReadStage(current, nonce) || current.done || !redditReadHelperLocation(nonce) || !(await loadSettings()).sources?.reddit) return;
-					for (const request of Array.isArray(current.requests) ? current.requests : []) {
+					const [current, queue, settings] = snapshot || await readStage();
+					if (!validRedditReadStage(current, nonce) || current.done || !redditReadHelperLocation(nonce) || !settings.sources?.reddit) return;
+					for (const request of [current.requests, queue?.requests].flatMap((requests) => Array.isArray(requests) ? requests : [])) {
 						if (active.size >= 3) break;
 						if (!Number.isInteger(request?.id) || request.id < 1 || request.id > 50 || seen.has(request.id)) continue;
 						seen.add(request.id);
 						const job = (async () => {
 							const path = redditReadPath(request.path);
-							const cooldown = await load(REDDIT_POLL_KEY, null);
+							const lookup = path && redditLookup(path);
+							if (lookup === "page") {
+								await Promise.allSettled(lookups);
+								if (lookups.length && !(await skipsRedditLookup("/api/info.json"))) return publish({ phase: "error", requestId: request.id, error: "not-needed" });
+							}
+							const [cooldown, enabled] = await Promise.all([load(REDDIT_POLL_KEY, null), loadSettings()]);
 							if (!path) return publish({ phase: "error", requestId: request.id, error: "invalid-request" });
 							if (cooldown?.until > Date.now()) return publish({ phase: "error", requestId: request.id, error: "limited" });
-							if (!redditReadHelperLocation(nonce) || !(await loadSettings()).sources?.reddit) return publish({ phase: "error", requestId: request.id, error: "disabled" });
+							if (!redditReadHelperLocation(nonce) || !enabled.sources?.reddit) return publish({ phase: "error", requestId: request.id, error: "disabled" });
 							let response;
 							try {
 								stopTitle.setPhase(path.includes("/comments/") || path.startsWith("/api/morechildren") ? "Loading comments" : /^\/r\/[^/]+\.json(?:\?|$)/.test(path) ? "Loading articles" : "Finding discussions");
-								response = await fetchJSON(path);
-								const exhausted = response.rateLimit?.remaining < REDDIT_RATE_FLOOR;
-								const transient = redditTransientFailure(response);
-								const failures = Math.min(5, Math.max(0, Number(cooldown?.failures) || 0) + 1);
-								const pause = Math.max(response.retryAfterSeconds || 0, exhausted ? response.rateLimit.resetSeconds || 600 : response.status === 429 ? response.rateLimit?.resetSeconds || 0 : 0, transient ? Math.min(900, 60 * 2 ** (failures - 1)) : 0);
-								if (pause > 0) {
-									const until = Date.now() + pause * 1000;
-									const latest = await load(REDDIT_POLL_KEY, null);
-									if (!(latest?.until > until)) await save(REDDIT_POLL_KEY, { until, status: exhausted || response.status === 429 ? "limited" : "unavailable", failures: transient ? failures : 0, httpStatus: response.status });
-								}
+								const read = async (address) => {
+									const reply = await fetchJSON(address);
+									await recordRedditPause(reply, cooldown);
+									await noteRedditLookup(address, reply);
+									return reply;
+								};
+								response = lookup === "page" ? await readRedditSearch(path, read) : await read(path);
 								if (response.needsSignIn || response.status === 401) authenticated = false;
 								if (!(await loadSettings()).sources?.reddit) response = redditReadFailure("disabled");
 								else if (response.ok) response.json = publicRedditJSON(response.json);
@@ -8554,6 +8997,7 @@ ${
 							await publish({ phase: "response", requestId: request.id, response });
 						})();
 						active.set(request.id, job);
+						if (["info", "search"].includes(redditLookup(String(request.path)))) lookups.push(job);
 						job.catch(console.error).finally(() => { active.delete(request.id); if (!active.size && !completed) stopTitle.setPhase("Waiting for Backchannel"); drainStaged().catch(console.error); });
 					}
 				});
@@ -8562,27 +9006,23 @@ ${
 			try {
 				while (true) {
 					if (!redditReadHelperLocation(nonce)) break;
-					const current = await readBridgePayload(nonce);
+					const staged = await readStage();
+					const [current, , settings] = staged;
 
 					if (!validRedditReadStage(current, nonce)) break;
 					if (current.done) { completed = true; break; }
-					if (!(await loadSettings()).sources?.reddit) { await publish({ phase: "error", requestId: 0, error: "disabled" }); break; }
+					if (!settings.sources?.reddit) { await publish({ phase: "error", requestId: 0, error: "disabled" }); break; }
 					if (paused) {
 						if (Date.now() - lastLoginReport > 1000) { await publish({ phase: "login", requestId: 0, signedOut }); lastLoginReport = Date.now(); }
 					} else if (!authenticated) {
 						stopTitle.setPhase("Checking sign-in");
-						const identity = await fetchJSON("/api/me.json");
-						const exhausted = identity.rateLimit?.remaining < REDDIT_RATE_FLOOR;
-						const transient = redditTransientFailure(identity);
-						const pause = Math.max(identity.retryAfterSeconds || 0, exhausted ? identity.rateLimit.resetSeconds || 600 : identity.status === 429 ? identity.rateLimit?.resetSeconds || 0 : 0, transient ? 60 : 0);
-
-						if (!(await loadSettings()).sources?.reddit) { await publish({ phase: "error", requestId: 0, error: "disabled" }); break; }
-						if (!identity.needsSignIn && pause > 0) {
-							const until = Date.now() + pause * 1000;
-							const latest = await load(REDDIT_POLL_KEY, null);
-
-							if (!(latest?.until > until)) await save(REDDIT_POLL_KEY, { until, status: exhausted || identity.status === 429 ? "limited" : "unavailable", failures: transient ? 1 : 0, httpStatus: identity.status });
-							await publish({ phase: "error", requestId: 0, error: exhausted || identity.status === 429 ? "limited" : "unavailable", httpStatus: identity.status });
+						const [identity] = await Promise.all([fetchJSON("/api/me.json"), registered]);
+						const [enabled, cooldown] = await Promise.all([loadSettings(), load(REDDIT_POLL_KEY, null)]);
+						if (!enabled.sources?.reddit) { await publish({ phase: "error", requestId: 0, error: "disabled" }); break; }
+						const { seconds, status, failures } = redditPause(identity, cooldown);
+						if (!identity.needsSignIn && (seconds || failures)) {
+							await recordRedditPause(identity, cooldown);
+							await publish({ phase: "error", requestId: 0, error: status, httpStatus: identity.status });
 							break;
 						}
 						if (identity.status === 403) {
@@ -8597,8 +9037,7 @@ ${
 							stageBridgeReload(REDDIT_READ_RESUME_KEY, { nonce, login: !parseBridgeHash("backchannel_read") });
 							document.getElementById(SIGN_IN_NOTE_ID)?.remove();
 							stopTitle.setPhase("Waiting for Backchannel");
-							await publish({ phase: "ready", requestId: 0 });
-							await drainStaged(current);
+							await Promise.all([publish({ phase: "ready", requestId: 0 }), drainStaged(staged)]);
 						} else {
 							paused = true;
 							signedOut = identity.needsSignIn || identity.status === 401 || (identity.ok && identity.json?.data != null);
@@ -8615,13 +9054,13 @@ ${
 							note.append(button);
 							await publish({ phase: "login", requestId: 0, signedOut });
 						}
-					} else await drainStaged(current);
+					} else await drainStaged(staged);
 					await new Promise((resolve) => window.setTimeout(resolve, 150));
 				}
 			} catch {
 				await publish({ phase: "error", requestId: 0, error: "window-unavailable" }).catch(() => {});
 			} finally {
-				await Promise.allSettled([...active.values()]);
+				await Promise.allSettled([cleaning, ...active.values()]);
 				paused = false;
 				stopTitle.setPhase("Finishing sync");
 				stopTitle.helper.phase(true);
@@ -8703,7 +9142,7 @@ ${
 
 		if (onStart) turn.started.then(onStart);
 		const consumed = turn.then((result) => {
-			if (result?.denied) { onDenied?.(result.denied); return null; }
+			if (result?.denied) { onDenied?.(result); return null; }
 			if (result) recordRedditReadSuccess(actionId);
 			return result;
 		});
@@ -8749,7 +9188,8 @@ ${
 		}
 
 		if (tier === "loid") {
-			const cooldown = await load(REDDIT_POLL_KEY, null);
+			const [skipped, cooldown] = await Promise.all([skipsRedditLookup(path), load(REDDIT_POLL_KEY, null)]);
+			if (skipped) return { denied: 403, blocked: true, attempted };
 			redditReadWaitUntil = Number(cooldown?.until) || 0;
 			const stagedId = connected && readBatch.pathIds?.get(redditReadPath(path));
 			const stagedReply = stagedId && cooldown?.until > Date.now() ? await load(BRIDGE_RESULT_PREFIX + readBatch.nonce + ":" + stagedId, null) : null;
@@ -8762,35 +9202,30 @@ ${
 			}
 
 			attempted = true;
-			const result = windowTransport ? await requestRedditReadWindow(path, readBatch) : await requestWithMeta("https://www.reddit.com" + path);
+			const read = async (path) => {
+				const response = await requestWithMeta("https://www.reddit.com" + path, undefined, { parse: redditResponseParser(path) });
+				if (redditLookup(path) === "duplicates") {
+					await recordRedditPause(response, cooldown);
+					await noteRedditLookup(path, response);
+				}
+				return response;
+			};
+			const result = windowTransport ? await requestRedditReadWindow(path, readBatch) : redditLookup(path) === "page" ? await readRedditSearch(path, read) : await read(path);
+			if (connected && result.unchecked === "unavailable") readBatch.failed = true;
 
 			if (result.localFailure === "response-too-large" && archivePath) {
 				tier = "archive";
 			} else if (result.localFailure) { attempted = false; return unavailable("window"); }
 			if (tier !== "archive") {
 				const now = Date.now();
-				const exhausted = result.rateLimit?.remaining < REDDIT_RATE_FLOOR;
-				const transient = redditTransientFailure(result);
-				const failures = Math.min(5, Math.max(0, Number(cooldown?.failures) || 0) + 1);
-				const pause = Math.max(
-					result.retryAfterSeconds || 0,
-					exhausted ? result.rateLimit.resetSeconds || 600 : result.status === 429 ? result.rateLimit?.resetSeconds || 0 : 0,
-					transient ? Math.min(900, 60 * 2 ** (failures - 1)) : 0,
-				);
+				const pausedUntil = windowTransport ? Number((await load(REDDIT_POLL_KEY, null))?.until) || 0 : await recordRedditPause(result, cooldown);
 
 				httpStatus = result.status;
 
-				if (pause > 0) {
-					retryAt = now + pause * 1000;
-					const latest = await load(REDDIT_POLL_KEY, null);
-
-					if (Number.isFinite(latest?.until) && latest.until > retryAt) {
-						retryAt = latest.until;
-					} else {
-						await save(REDDIT_POLL_KEY, { until: retryAt, status: exhausted || result.status === 429 ? "limited" : "unavailable", failures: transient ? failures : 0, httpStatus });
-					}
+				if (pausedUntil > now) {
+					retryAt = pausedUntil;
 					redditReadWaitUntil = retryAt;
-				} else if (result.ok && cooldown) {
+				} else if (result.ok && cooldown && (cooldown.until || cooldown.failures || cooldown.status !== "ok")) {
 					const latest = await load(REDDIT_POLL_KEY, null);
 
 					if (!(latest?.until > now)) await save(REDDIT_POLL_KEY, { until: 0, status: "ok", failures: 0, httpStatus });
@@ -8798,13 +9233,14 @@ ${
 
 				if (result.ok) {
 					if (retryAccess) await save(REDDIT_TIER_KEY, { tier, timestamp: Date.now() });
-					return { json: result.json, tier };
+					return { json: result.json, tier, unchecked: result.unchecked };
 				}
 
 				const login = result.status >= 200 && result.status < 300 && !result.json && (result.contentType === "text/html" || /\/login(?:[/?#]|$)/i.test(result.finalUrl || ""));
 				if (!listing && (result.status === 403 || result.status === 401 || login || result.type === "opaqueredirect")) {
-					if (connected) readBatch.failed = true;
-					return { denied: result.type === "opaqueredirect" ? "redirect" : result.status };
+					const blocked = await noteRedditLookup(path, result);
+					if (connected && !blocked) readBatch.failed = true;
+					return { denied: result.type === "opaqueredirect" ? "redirect" : result.status, blocked, attempted };
 				}
 				if (result.status === 403 && ["private", "banned", "quarantined", "gold_only"].includes(String(result.json?.reason || "").toLowerCase())) {
 					return unavailable("access");
@@ -8875,6 +9311,13 @@ ${
 			],
 		];
 	}
+	function redditSearchPagePath(address) {
+		const target = normalizeURL(address);
+		if (!target) return "";
+		const page = new URL(address);
+		if (!/^https?:$/.test(page.protocol)) return "";
+		return "/search/?type=posts&q=" + encodeURIComponent("url:" + target.replace(/^[^/?]+/, page.host));
+	}
 	// #endregion hnewhere-test-export
 
 	registerSource({
@@ -8929,11 +9372,13 @@ ${
 			}
 			const indexed = await indexedArticleDiscussions("reddit", url, signal);
 			if (signal?.aborted) return [];
-			if (indexed.length) {
-				onPartial?.(indexed);
-				return indexed;
+			const shared = indexed.length ? indexed : sharedFoundReddit.get(target);
+			if (shared?.length) {
+				rememberRedditFound(target, shared);
+				onPartial?.(shared);
+				return shared;
 			}
-			if (sharedEmptyReddit.has(target)) return [];
+			if (shared || sharedEmptyReddit.has(target)) return [];
 
 			const matches = new Map();
 			const batch = redditReadBatch?.connected && !redditReadBatch.closing ? redditReadBatch : null;
@@ -8941,26 +9386,20 @@ ${
 			let answered = false;
 			let exactListings = 0;
 			let denied = 0;
+			let blocked = false;
+			let attempted = false;
 
-			for (const [path, archivePath] of redditDiscoveryPaths(url)) {
-				if (signal?.aborted) break;
-				const result = await redditFetch(path, archivePath, {
-					retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess(),
-					onDenied: (status) => { denied = status; },
-				});
-
-				if (!result) {
-					complete = false;
-					if (denied) break;
-					continue;
+			const read = async (path, archivePath, options) => {
+				let refusal = null;
+				const result = await redditFetch(path, archivePath, { ...options, onDenied: (reply) => { refusal = reply; } });
+				if (!refusal || refusal.attempted) attempted = true;
+				if (refusal) {
+					denied = refusal.denied;
+					blocked = Boolean(refusal.blocked);
 				}
-
-				const listing = result.tier === "archive" ? result.json?.data : result.json?.data?.children;
-				if (!Array.isArray(listing)) { complete = false; continue; }
-				if (result.tier === "loid" && path.startsWith("/api/info.json?url=")) exactListings++;
-				answered = true;
-				const posts = result.tier === "archive" ? listing : listing.map((child) => child.data);
-
+				return result;
+			};
+			const keep = (posts) => {
 				for (const post of posts) {
 					if (post?.id) {
 						matches.set(post.id, { ...post, url: redditArticleURL(post.url) });
@@ -8969,6 +9408,44 @@ ${
 				if (onPartial && !signal?.aborted) {
 					onPartial([...matches.values()].filter((post) => redditHitPasses(post) && normalizeURL(post.url) === target).map(redditDiscussion));
 				}
+			};
+
+			const paths = redditDiscoveryPaths(url);
+			const skipped = batch ? await Promise.all(paths.map(([path]) => skipsRedditLookup(path))) : [];
+			for (const [index, [path, archivePath]] of paths.entries()) {
+				if (signal?.aborted) break;
+				if (skipped[index]) {
+					denied = 403;
+					blocked = true;
+					complete = false;
+					continue;
+				}
+				const result = await read(path, archivePath, { retryAccess: force && Boolean(archivePath) && syncRetriesRedditAccess() });
+
+				if (!result) {
+					complete = false;
+					if (denied && !blocked) break;
+					continue;
+				}
+
+				const listing = result.tier === "archive" ? result.json?.data : result.json?.data?.children;
+				if (!Array.isArray(listing)) { complete = false; continue; }
+				if (result.tier === "loid" && path.startsWith("/api/info.json?url=")) exactListings++;
+				answered = true;
+				keep(result.tier === "archive" ? listing : listing.map((child) => child.data));
+			}
+
+			if (blocked && !answered && !signal?.aborted) {
+				denied = 0;
+				blocked = false;
+				const search = await read(redditSearchPagePath(url), null);
+				if (search) keep(search.json.data.children.map((child) => child.data));
+				answered = Boolean(search) && !search.unchecked;
+				complete = Boolean(batch) && answered;
+				if (search?.unchecked === "blocked") {
+					denied = 403;
+					blocked = true;
+				}
 			}
 
 			const found = [...matches.values()]
@@ -8976,12 +9453,14 @@ ${
 				.filter((post) => normalizeURL(post.url) === target)
 				.map(redditDiscussion);
 			if (denied && !(denied === 403 && exactListings === 2) && !found.length && !signal?.aborted) {
+				if (blocked) throw Object.assign(new Error("Reddit could not be searched for this link."), { readStatus: "blocked", feedAttempted: attempted });
 				if (denied === 403) throw new Error("Reddit denied this request (HTTP 403).");
 				if (denied === 401) throw new Error("Reddit requires sign-in.");
 				throw new Error("Reddit returned a web page or redirect instead of the requested data.");
 			}
-			if (!answered && !signal?.aborted) throw new Error("Reddit discovery unavailable");
+			if (!answered && !found.length && !signal?.aborted) throw new Error("Reddit discovery unavailable");
 			if (complete && !found.length && !signal?.aborted) (batch.emptyTargets ||= new Set()).add(target);
+			if (batch && !signal?.aborted && (complete || found.length)) rememberRedditFound(target, found);
 			return found;
 		},
 
@@ -9002,18 +9481,20 @@ ${
 
 		async recover(story, { fallback: allowFallback = true } = {}) {
 			const id = encodeURIComponent(story.id);
-			const result = await redditFetch("/api/info.json?id=t3_" + id, "/api/posts/ids?ids=" + id);
+			const known = redditDiscussionFromFeed(story);
+			let blocked = false;
+			const result = await redditFetch("/api/info.json?id=t3_" + id, "/api/posts/ids?ids=" + id, { onDenied: (refusal) => { blocked = Boolean(refusal.blocked); } });
 			const fallback = () => {
 				if (!allowFallback) throw new Error("Reddit metadata unavailable");
-				const known = redditDiscussionFromFeed(story);
 				return known ? [known] : [];
 			};
+			if (blocked && known) return [known];
 			if (!result) return fallback();
 			const listing = result.tier === "archive" ? result.json?.data : result.json?.data?.children;
 			if (!Array.isArray(listing)) return fallback();
 			const posts = result.tier === "archive" ? listing : listing.map((child) => child?.data);
 			const post = posts.find((item) => String(item?.id || "") === String(story.id));
-			if (!post) return [];
+			if (!post) return result.tier === "archive" && known ? [known] : [];
 			const valid = redditDiscussionFromFeed({ id: post.id, url: post.url, permalink: "https://www.reddit.com" + (post.permalink || "") });
 			if (!valid) return fallback();
 			if (story.url && normalizeURL(redditArticleURL(post.url)) !== normalizeURL(redditArticleURL(story.url))) return [];
@@ -9030,20 +9511,26 @@ ${
 			}
 			const path = redditThreadPaths(discussion.id, discussion.permalink, discussion.label)?.listing || "/comments/" + discussion.id + ".json";
 			const archiveTree = "/api/comments/tree?link_id=" + encodeURIComponent("t3_" + discussion.id) + "&limit=2500&start_breadth=2500&start_depth=64";
+			let denied = false;
 			const result = await redditFetch(
 				path + "?limit=500&sort=confidence",
 				archiveTree,
-				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart, retryAccess: syncRetriesRedditAccess() },
+				{ archiveFallbackPath: "/api/comments/search?limit=100&link_id=" + encodeURIComponent(discussion.id), onStart,
+					onDenied: () => { denied = true; }, retryAccess: syncRetriesRedditAccess() },
 			);
 
-			if (!result) {
-				return emptyThreadReader();
+			if (!result && !denied) {
+				const cooldown = await load(REDDIT_POLL_KEY, null);
+				if (cooldown?.until > Date.now()) {
+					return { ...emptyThreadReader(), readStatus: cooldown.status === "limited" ? "limited" : "unavailable", retryAt: cooldown.until };
+				}
 			}
-
-			const archived = result.tier === "archive" || result.tier === "archive-search";
+			const archived = result?.tier === "archive" || result?.tier === "archive-search";
+			const children = archived ? result.json?.data : result?.json?.[1]?.data?.children;
+			if (!Array.isArray(children)) return { ...emptyThreadReader(), readStatus: "unavailable" };
 			const index = result.tier === "archive-search"
-				? redditThreadIndexFromFlat(result.json?.data || [], discussion)
-				: redditThreadIndex(result.tier === "archive" ? [null, { data: { children: result.json?.data || [] } }] : result.json, discussion);
+				? redditThreadIndexFromFlat(children, discussion)
+				: redditThreadIndex([null, { data: { children } }], discussion);
 			const loaded = index.byKey.size;
 			const unexpandable = (more) => Number(more?.count) > 0 && !more?.ids?.length;
 			const more = [index.rootMore, ...[...index.byKey.values()].map((comment) => comment.more)].filter(Boolean);
@@ -9051,6 +9538,7 @@ ${
 
 			return {
 				empty: !index.rootKeys.length && !index.rootMore && Number(discussion.commentCount) > 0,
+				readStatus: !children.length && !(archived && Number(discussion.commentCount) > 0) ? "empty" : !loaded && !index.rootMore ? "unavailable" : undefined,
 				incomplete: result.tier === "archive-search" || more.some(unexpandable) || loaded > 0 && Number(discussion.commentCount) > loaded + remaining,
 				archiveCount: archived ? loaded : null,
 				rootKeys: index.rootKeys,
@@ -9180,7 +9668,7 @@ ${
 			console.warn(
 				"Backchannel bsky: empty response from",
 				url,
-				"— the manager may not have been granted this host",
+				"\u2014 the manager may not have been granted this host",
 			);
 
 			return null;
@@ -9255,7 +9743,7 @@ ${
 		const params = new URLSearchParams(location.search);
 		const current = location.pathname === "/search" ? (marked || !location.hash && sameDocument) &&
 			params.get("q") === stage.query && (!sameDocument || params.get("f") === xSearchDocumentFilter) :
-			marked && (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/(?:login|account\/access)\/?$/.test(location.pathname));
+			(marked || !location.hash && sameDocument) && (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/(?:login|account\/access)\/?$/.test(location.pathname));
 		if (sameDocument && !current) xSearchDocumentReleased = true;
 		return current;
 	}
@@ -9288,7 +9776,7 @@ ${
 		for (const node of notices) {
 			if (!visible(node) || node.querySelector('article, [data-testid="tweetText"]')) continue;
 			const message = node.innerText.trim().replace(/\s+/g, " ");
-			if (/^(?:your (?:x )?account (?:is|has been) (?:temporarily |permanently )?(?:locked|limited|suspended|restricted)|(?:some of )?your account features (?:are|have been) (?:temporarily )?limited|we(?:’ve|'ve| have) (?:temporarily )?(?:locked|limited|suspended|restricted) your account)\b/i.test(message)) return "restricted";
+			if (/^(?:your (?:x )?account (?:is|has been) (?:temporarily |permanently )?(?:locked|limited|suspended|restricted)|(?:some of )?your account features (?:are|have been) (?:temporarily )?limited|we(?:\u2019ve|'ve| have) (?:temporarily )?(?:locked|limited|suspended|restricted) your account)\b/i.test(message)) return "restricted";
 		}
 		if (/^\/(?:account\/access|i\/flow\/challenge)\/?$/.test(location.pathname)) return "verification";
 		if (location.pathname === "/settings/account" &&
@@ -9398,14 +9886,18 @@ ${
 		if (!(await loadSettings()).sources?.x) { await closeXSearchHelper(stage, nonce); return true; }
 		if (!xSearchHelperLocation(stage, nonce)) { await closeXSearchHelper(stage, nonce); return true; }
 		const stopTitle = startReadHelperTitle("X", () => false, () => xSearchHelperLocation(stage, nonce), { nonce, kind: "x" });
-		await stopTitle.helper.ready;
+		const ready = stopTitle.helper.ready.catch(console.error);
+		const permitted = async () => {
+			const [settings, current] = await Promise.all([loadSettings(), readBridgePayload(nonce)]);
+			return xSearchHelperLocation(stage, nonce) && settings.sources?.x && xValidSearchStage(current, nonce);
+		};
 		try {
 			const resultKey = BRIDGE_RESULT_PREFIX + nonce;
 			let result = { status: "unavailable", posts: [] };
 			let readyAt = 0;
 			let reloadSince = 0;
 			while (Date.now() < stage.expires) {
-				if (!xSearchHelperLocation(stage, nonce) || !(await loadSettings()).sources?.x || !xValidSearchStage(await readBridgePayload(nonce), nonce)) return true;
+				if (!(await permitted())) return true;
 				if (location.pathname !== "/i/flow/challenge" && (/^\/i\/(?:flow|jf)\//.test(location.pathname) || /^\/login\/?$/.test(location.pathname))) { result.status = "signin"; break; }
 				const surface = xSearchSurface(true);
 				if (surface.reason === "reload") {
@@ -9444,7 +9936,8 @@ ${
 				} else readyAt = 0;
 				await new Promise((resolve) => window.setTimeout(resolve, 150));
 			}
-			if (xSearchHelperLocation(stage, nonce) && (await loadSettings()).sources?.x && xValidSearchStage(await readBridgePayload(nonce), nonce)) {
+			await ready;
+			if (await permitted()) {
 				stopTitle.setPhase("Saving results");
 				await save(resultKey, { source: "backchannel-x-search", nonce, target: stage.target, ts: Date.now(), ...result });
 			}
@@ -9465,7 +9958,7 @@ ${
 		return true;
 	}
 
-	async function xSearchWindow(target, signal) {
+	async function xSearchWindow(target, signal, onReply = null) {
 		const query = xArticleQuery(target);
 		if (!query) return { status: "empty", posts: [] };
 		if (signal?.aborted) return { status: "unavailable", posts: [] };
@@ -9474,8 +9967,8 @@ ${
 		const nonce = redditReadID();
 		const created = Date.now();
 		const stage = { kind: "x-search", nonce, target, query, ts: created, expires: created + X_SEARCH_WAIT_MS + 1000 };
-		const readResult = async () => {
-			const reply = await load(BRIDGE_RESULT_PREFIX + nonce, null);
+		const loadReply = () => load(BRIDGE_RESULT_PREFIX + nonce, null);
+		const readResult = async (reply) => {
 			if (reply?.source !== "backchannel-x-search" || reply.nonce !== nonce || reply.target !== target ||
 				!Number.isFinite(reply.ts) || reply.ts < created || reply.ts > Math.min(Date.now(), stage.expires) ||
 				!["ok", "empty", "signin", "limited", "unavailable", "unverified", "restricted", "verification", "reload"].includes(reply.status)) return null;
@@ -9488,15 +9981,16 @@ ${
 		let popup = null;
 		let tab = null;
 		let attempted = false;
+		let indexing = null;
 		if (!xValidSearchStage(stage, nonce)) return { status: "unavailable", posts: [] };
 		if (typeof GM.openInTab !== "function") {
 			try { popup = window.open("about:blank", "backchannel-x-" + nonce, "width=760,height=680,resizable=yes,scrollbars=yes"); } catch {}
 			if (!popup) return { status: "unavailable", posts: [] };
 		}
 		try {
-			await indexXSearch(nonce);
-			await stageBridgePayload(nonce, stage);
-			if (signal?.aborted || !(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
+			const [listed, current] = await Promise.all([listKeys(), loadSettings(), stageBridgePayload(nonce, stage)]);
+			if (!listed || signal?.aborted || !current.sources?.x) return { status: "unavailable", posts: [] };
+			indexing = indexXSearch(nonce).catch(console.error);
 			const params = new URLSearchParams({ q: stage.query, src: "typed_query", f: "live" });
 			const hash = new URLSearchParams({ backchannel_x_search: "1", nonce });
 			const url = "https://x.com/search?" + params + "#" + hash;
@@ -9516,22 +10010,27 @@ ${
 				});
 				if (!tab) {
 					if (!signal?.aborted && (await loadSettings()).sources?.x) {
-						const result = await readResult();
+						const result = await readResult(await loadReply());
 						if (result) return result;
 					}
 					return { status: "unavailable", posts: [] };
 				}
 			}
 			while (Date.now() < stage.expires) {
-				if (signal?.aborted || !(await loadSettings()).sources?.x) return { status: "unavailable", posts: [] };
-				const result = await readResult();
-				if (result) return result;
+				const [settings, reply] = await Promise.all([loadSettings(), loadReply()]);
+				if (signal?.aborted || !settings.sources?.x) return { status: "unavailable", posts: [] };
+				const result = await readResult(reply);
+				if (result) {
+					onReply?.(result);
+					return result;
+				}
 				await new Promise((resolve) => window.setTimeout(resolve, 150));
 			}
 			return { status: "unavailable", posts: [] };
 		} catch { return { status: "unavailable", posts: [] }; }
 		finally {
 			if (attempted) {
+				await indexing;
 				await save(BRIDGE_PAYLOAD_PREFIX + nonce, { kind: stage.kind, nonce, query: stage.query, ts: created, expires: stage.expires, done: true }).catch(() => {});
 				const deadline = Date.now() + (popup || tab ? 500 : 0);
 				let closed = await xHelperClosed(nonce, created);
@@ -9569,7 +10068,7 @@ ${
 			const entries = Array.isArray(index) ? index.filter((entry) => Number.isFinite(entry?.ts) && now - entry.ts <= BRIDGE_PAYLOAD_TTL) : [];
 			entries.push({ nonce, ts: now });
 			await lease.commit(() => save(X_HELPER_INDEX_KEY, entries));
-		}, { required: true });
+		}, { required: true, quick: true });
 	}
 
 	async function clearClosedXHelpers({ retry = false } = {}) {
@@ -9672,6 +10171,7 @@ ${
 		if (!/^\d+$/.test(String(id)) || !/^[a-z0-9_]{1,15}$/i.test(author || "")) return null;
 		const query = new URLSearchParams({ id: String(id), lang: "en", token: "0" });
 		const response = await xRequest("https://cdn.syndication.twimg.com/tweet-result?" + query);
+		if (response?.status === 403) return xEmbeddedPost(id, author);
 		if (response?.status !== 200) return null;
 		if (!response.responseText?.trim()) return xEmbeddedPost(id, author);
 		try {
@@ -9712,7 +10212,7 @@ ${
 		if (xDiscoveryLoads.has(key)) return xDiscoveryLoads.get(key);
 		const work = (async () => {
 			xDiscoveryStates.delete(key);
-			const indexed = await indexedArticleDiscussions("x", target, signal);
+			const [indexed, account] = await Promise.all([indexedArticleDiscussions("x", target, signal), load(sourceAccountKey("x"), null)]);
 			if (signal?.aborted || !(await loadSettings()).sources?.x) return [];
 			if (indexed.length) {
 				xDiscoveryStates.set(key, "ok");
@@ -9733,16 +10233,20 @@ ${
 				cited.push(...checked.filter(Boolean));
 				if (checked.some(Boolean) && !signal?.aborted && (await loadSettings()).sources?.x) onPartial?.([xCollective(target, cited)]);
 			};
-			const account = await load(sourceAccountKey("x"), null);
-			const paused = ["restricted", "verification"].includes(account);
+			const paused = account !== "signed-in";
+			const showReply = ({ status, posts }) => {
+				if (status !== "ok" || signal?.aborted || !xSourceOn) return;
+				const early = xCollective(target, [...posts, ...cited]);
+				if (early) onPartial?.([early]);
+			};
 			const [found] = await Promise.all([
-				paused ? { status: account, posts: [] } : xSearchWindow(target, signal),
+				paused ? { status: ["restricted", "verification"].includes(account) ? account : "signin", posts: [] } : xSearchWindow(target, signal, showReply),
 				checkCitations(),
 			]);
 			if (signal?.aborted || !(await loadSettings()).sources?.x) return [];
 			reportXSearchStatus(found.status);
 			const article = appState?.article;
-			if (article && normalizeURL(article.url) === key && !tried.size && (paused || ["ok", "empty"].includes(found.status))) {
+			if (article && normalizeURL(article.url) === key && !tried.size && (paused || ["ok", "empty", "signin"].includes(found.status))) {
 				if (article.mode === "wait") {
 					const early = xCollective(target, found.posts);
 					if (early) onPartial?.([early]);
@@ -9756,7 +10260,7 @@ ${
 				return [];
 			}
 			const discussion = xCollective(target, [...found.posts, ...cited]);
-			xDiscoveryStates.set(key, discussion ? "ok" : "unverified");
+			xDiscoveryStates.set(key, found.status === "signin" ? "signin" : discussion ? "ok" : "unverified");
 			if (discussion && onPartial) onPartial([discussion]);
 			return discussion ? [discussion] : [];
 		})();
@@ -9770,7 +10274,9 @@ ${
 		label: "X",
 		shortLabel: "X",
 		slow: true,
-		points: ["Public posts linking this page; other replies are not included", "Sends the page address to X in a background tab using your X session", "Sign in to X to search; results may be incomplete"],
+		threadAlwaysPartial: true,
+		accountOptional: true,
+		points: ["Public posts linking this page; other replies are not included", "Sends the page address to X in a background tab using your X session", "Without an account, shows posts the page links to; sign in to X to search for more"],
 		capabilities: { vote: false, reply: false },
 		profileURL: (author) => "https://x.com/" + encodeURIComponent(author),
 		discoveryStatus: (target) => xDiscoveryStates.get(normalizeURL(target)) || "unavailable",
@@ -10404,246 +10910,6 @@ ${
 	}
 	// #endregion hnewhere-test-export
 
-	const NOTE_COMPOSER_CSS = `
-:host { all: initial; }
-.box {
-	width: 320px;
-	max-width: 82vw;
-	padding: 10px;
-	border-radius: 10px;
-	background: var(--surface, #fff);
-	color: var(--surface-text, #111);
-	box-shadow: 0 8px 28px rgba(0,0,0,.28);
-	font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-blockquote {
-	margin: 0 0 8px;
-	padding: 0 0 0 8px;
-	border-left: 2px solid #237140;
-	color: #666;
-	font-style: italic;
-	max-height: 4.5em;
-	overflow: hidden;
-}
-textarea {
-	width: 100%;
-	min-height: 68px;
-	box-sizing: border-box;
-	padding: 6px 7px;
-	border: 1px solid rgba(0,0,0,.2);
-	border-radius: 6px;
-	font: inherit;
-	resize: vertical;
-}
-.row { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; align-items: center; }
-.why { margin-right: auto; color: #a33; font-size: 12px; }
-button {
-	padding: 6px 11px;
-	border: 0;
-	border-radius: 6px;
-	font: inherit;
-	font-weight: 600;
-	cursor: pointer;
-}
-.save { background: #237140; color: #fff; }
-.cancel { background: rgba(0,0,0,.07); color: inherit; }
-@media (prefers-color-scheme: dark) {
-	.box { background: #23262b; color: #e8e8e8; }
-	blockquote { color: #aaa; }
-	textarea { background: #1a1c20; color: #e8e8e8; border-color: rgba(255,255,255,.18); }
-	.cancel { background: rgba(255,255,255,.12); }
-}
-`;
-
-	let noteComposer = null;
-
-	function closeNoteComposer() {
-		noteComposer?.host.remove();
-		noteComposer = null;
-	}
-
-	// #region hnewhere-test-export
-	function rangeTextWelded(range) {
-		const walker = document.createTreeWalker(
-			range.commonAncestorContainer,
-			NodeFilter.SHOW_TEXT,
-		);
-		let text = "";
-		let node = walker.nextNode();
-
-		for (; node; node = walker.nextNode()) {
-			if (!range.intersectsNode(node)) {
-				continue;
-			}
-
-			const value = node.nodeValue || "";
-			const from = node === range.startContainer ? range.startOffset : 0;
-			const to = node === range.endContainer ? range.endOffset : value.length;
-
-			text += value.slice(from, to);
-		}
-
-		return text;
-	}
-
-	function selectedQuoteText(range, selection) {
-		const element = nearestElement(range.commonAncestorContainer);
-
-		return element?.closest(".textLayer")
-			? rangeTextWelded(range).replace(/\s+/g, " ").trim()
-			: String(selection).replace(/\s+/g, " ").trim();
-	}
-
-	function noteSelectionContext(range) {
-		const container =
-			nearestElement(range.commonAncestorContainer)?.closest(
-				".textLayer, .bc-reader, article, main, body",
-			) || document.body;
-		const before = document.createRange();
-		const after = document.createRange();
-
-		before.setStart(container, 0);
-		before.setEnd(range.startContainer, range.startOffset);
-		after.setStart(range.endContainer, range.endOffset);
-		after.setEnd(container, container.childNodes.length);
-
-		return {
-			prefix: before.toString().replace(/\s+/g, " ").slice(-NOTE_CONTEXT_CHARS),
-			suffix: after.toString().replace(/\s+/g, " ").slice(0, NOTE_CONTEXT_CHARS),
-		};
-	}
-
-	function noteSelection() {
-		const selection = window.getSelection();
-
-		if (!selection || selection.isCollapsed || !selection.rangeCount) {
-			return null;
-		}
-
-		const range = selection.getRangeAt(0);
-		const element = nearestElement(range.commonAncestorContainer);
-
-		if (
-			!element ||
-			element.closest("[data-hnewhere-note-composer]") ||
-			(element.closest("[data-hnewhere-sidebar]") && !element.closest(".bc-reader"))
-		) {
-			return null;
-		}
-
-		const exact = selectedQuoteText(range, selection);
-
-		if (!exact) {
-			return null;
-		}
-
-		const rect = [...range.getClientRects()].pop() || range.getBoundingClientRect();
-
-		return {
-			exact,
-			...noteSelectionContext(range),
-			anchorable: normalizeSearchText(exact).text.length >= QUOTE_MIN_CHARS,
-			page: notePageNumber(Number(element.closest(".page")?.dataset.pageNumber)),
-			left: rect.right,
-			top: rect.bottom,
-		};
-	}
-
-	function notePageNumber(value) {
-		return Number.isSafeInteger(value) && value > 0 && value <= 100000 ? value : null;
-	}
-	// #endregion hnewhere-test-export
-
-	async function openNoteComposer(chosen) {
-		if (!appState) return;
-		const context = openPageContext();
-		const target = { ...chosen, page: notePageNumber(chosen.page), ref: noteDocumentRefForPage(context.link), context };
-		closeNoteComposer();
-
-		const host = document.createElement("div");
-
-		host.setAttribute("data-hnewhere-note-composer", "1");
-		host.style.cssText = `
-			position:absolute;
-			left:${Math.max(8, Math.min(chosen.left + window.scrollX, window.scrollX + window.innerWidth - 340))}px;
-			top:${chosen.top + window.scrollY + 8}px;
-			z-index:2147483647;
-		`;
-
-		const shadow = host.attachShadow({ mode: "open" });
-
-		shadow.innerHTML = `
-<style>${NOTE_COMPOSER_CSS}</style>
-<div class="box">
-<blockquote></blockquote>
-<textarea placeholder="Your note" aria-label="Your note"></textarea>
-<div class="row">
-<span class="why"></span>
-<button type="button" class="cancel">Cancel</button>
-<button type="button" class="save">Save note</button>
-</div>
-</div>`;
-
-		adoptStyles(shadow);
-
-		const quote = shadow.querySelector("blockquote");
-
-		quote.textContent = chosen.exact || "";
-		quote.hidden = !chosen.exact;
-
-		if (chosen.exact && !chosen.anchorable) {
-			shadow.querySelector(".why").textContent =
-				"Too short to highlight — it will be kept as a note on the page.";
-		}
-
-		const field = shadow.querySelector("textarea");
-
-		shadow.querySelector(".cancel").onclick = () => closeNoteComposer();
-		shadow.querySelector(".save").onclick = () => {
-			saveNoteFromComposer(target, field.value).catch(console.error);
-		};
-		field.onkeydown = (event) => {
-			if (event.key === "Escape") {
-				closeNoteComposer();
-			}
-
-			if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-				saveNoteFromComposer(target, field.value).catch(console.error);
-			}
-		};
-
-		document.documentElement.appendChild(host);
-		noteComposer = { host, shadow };
-		field.focus();
-	}
-
-	async function saveNoteFromComposer(chosen, text) {
-		const why = noteComposer?.shadow.querySelector(".why");
-
-		if (!String(text || "").trim()) {
-			if (why) {
-				why.textContent = "A note needs something written in it.";
-			}
-
-			return;
-		}
-
-		const { context } = chosen;
-		const ref = await chosen.ref;
-		await addNote(ref, context, {
-			created: Date.now(),
-			text: String(text).trim(),
-			exact: chosen.anchorable ? chosen.exact : "",
-			prefix: chosen.prefix,
-			suffix: chosen.suffix,
-			page: chosen.page,
-			url: context.link,
-		});
-
-		closeNoteComposer();
-		window.getSelection()?.removeAllRanges();
-		if (sameURL(context.link, pageHref())) await reopenForNotes();
-	}
 
 	// #region hnewhere-test-export
 	const MARKDOWN_NOTE_WRAPPER = "<div data-backchannel-markdown>";
@@ -11074,39 +11340,6 @@ button {
 		await refreshArticleAnnotations();
 	}
 
-	async function openSidebarSelectionNote(chosen) {
-		const article = sidebarArticlePayload();
-		if (!article || !chosen.exact) return;
-		if (sidebarUI) await revealSidebar();
-		else await openSidebar([], { browseOnly: true });
-		if (!sidebarUI || !sameURL(article.url, pageHref())) return;
-		setBrowseMode(sidebarUI, false, { animate: false });
-		mountSidebarComposer(sidebarUI, replyTargets(), true);
-		const composer = sidebarUI.sidebarComposer;
-		if (!composer) return;
-		sidebarUI.shadow.getElementById("sidebar-compose-area")?.dispatchEvent(new Event("hnewhere-draft-restored"));
-		showDiscussionNotepad(sidebarUI, true);
-		sidebarUI.shadow.getElementById("discussion-notes")?.setAttribute("aria-pressed", "false");
-		sidebarUI.shadow.getElementById("discussion-comments")?.setAttribute("aria-pressed", "true");
-		composer.notesOpen = false;
-		composer.selectedQuote = {
-			id: sidebarFrameKey(), text: chosen.exact,
-			prefix: chosen.prefix, suffix: chosen.suffix, page: notePageNumber(chosen.page),
-		};
-		composer.update();
-		window.getSelection()?.removeAllRanges();
-	}
-
-	async function writeSidebarSelectionNote(note, anchor, context) {
-		const article = context || openPageContext();
-		const ref = await noteDocumentRefForPage(article.link);
-		await addNote(ref, article, {
-			...note, prefix: anchor.prefix, suffix: anchor.suffix, page: anchor.page,
-			created: Math.floor(Date.now() / 1000), url: article.link,
-		});
-		if (!context) await reopenForNotes();
-	}
-
 	const ARTICLE_NOTEPAD_HTML = `<section class="article-notepad" aria-label="Article notes" hidden>
 <div class="article-notepad-tools">
 <span class="article-note-formats" role="group" aria-label="Formatting">
@@ -11198,7 +11431,7 @@ button {
 				} else source = canonical;
 				previousMarkup = canonical;
 			} else source = markdown.value;
-			status.textContent = "Saving…";
+			status.textContent = "Saving\u2026";
 			send({ action: "edit", previous, text: source });
 		};
 		markdown.oninput = formatted.oninput = input;
@@ -11259,12 +11492,12 @@ button {
 		let send = notify;
 		const loadDocument = () => {
 			if (loading) return loading;
-			send({ loading: true, status: "Loading notes…" });
+			send({ loading: true, status: "Loading notes\u2026" });
 			loading = readArticleNotepad(context).then(loaded => {
 				base = loaded;
 				source = displayed = loaded.text;
 				send({ text: source, status: "" });
-			}, () => send({ error: true, status: "Couldn’t load your notes." })).finally(() => { loading = null; });
+			}, () => send({ error: true, status: "Couldn\u2019t load your notes." })).finally(() => { loading = null; });
 			return loading;
 		};
 		const flush = () => {
@@ -11291,7 +11524,7 @@ button {
 				if (appState && sameURL(openPageContext().link, context.link)) reopenForNotes().catch(console.error);
 			}, () => {
 				failed = true;
-				send({ error: true, status: "Couldn’t save your notes. Your edits are still here." });
+				send({ error: true, status: "Couldn\u2019t save your notes. Your edits are still here." });
 			}).finally(() => {
 				saving = null;
 				if (!failed && source !== base.text) flush();
@@ -11302,7 +11535,7 @@ button {
 			connect(report) {
 				send = report;
 				displayed = source;
-				if (base && (saving || failed || source !== base.text)) send({ text: source, error: failed, status: failed ? "Couldn’t save your notes. Your edits are still here." : "Saving…" });
+				if (base && (saving || failed || source !== base.text)) send({ text: source, error: failed, status: failed ? "Couldn\u2019t save your notes. Your edits are still here." : "Saving\u2026" });
 				else loadDocument();
 			},
 			action(data) {
@@ -11337,7 +11570,7 @@ button {
 				const composer = ui.sidebarComposer;
 				if (discussion && composer.notesOpen && !composer.restoreDraft) {
 					ui.shadow.getElementById("sidebar-compose-area").removeAttribute("data-open");
-					ui.shadow.querySelector("#sidebar-compose-area .compose-toggle").setAttribute("aria-expanded", "false");
+					ui.shadow.getElementById("sidebar-compose-toggle").setAttribute("aria-expanded", "false");
 				}
 				composer.notesOpen = false;
 				composer.update();
@@ -11372,6 +11605,7 @@ button {
 			if (event.isTrusted) switchTab(button.getAttribute("aria-pressed") === "true" ? close : null);
 		};
 		const open = () => {
+			appState?.sheet?.expandPanel();
 			ui.notepadScroll = scroller?.scrollTop;
 			button.setAttribute("aria-pressed", "true");
 			discussion?.setAttribute("aria-pressed", "false");
@@ -11403,111 +11637,6 @@ button {
 			if (!event.isTrusted || button.hidden || (!appState && !ui.sidebarComposer)) return;
 			switchTab(button.getAttribute("aria-pressed") !== "true" ? open : discussion ? null : close);
 		};
-	}
-
-	function removeNoteAffordance() {
-		document.querySelector("[data-hnewhere-note-add]")?.remove();
-	}
-
-	function syncNoteAffordance() {
-		if (noteComposer) {
-			return;
-		}
-
-		removeNoteAffordance();
-
-		const chosen = noteSelection();
-
-		if (!chosen) {
-			return;
-		}
-
-		const wrapper = document.createElement("div");
-
-		wrapper.setAttribute("data-hnewhere-note-add", "1");
-		wrapper.style.cssText = `
-			position:absolute;
-			left:${chosen.left + window.scrollX}px;
-			top:${chosen.top + window.scrollY + 6}px;
-			z-index:2147483647;
-		`;
-		wrapper.appendChild(
-			pdfReaderButton("Add note", (event) => {
-				if (!event.isTrusted) return;
-				removeNoteAffordance();
-
-				if (frameAgentActive) {
-					postToApp({
-						type: "note",
-						exact: chosen.exact,
-						prefix: chosen.prefix,
-						suffix: chosen.suffix,
-						page: chosen.page,
-						left: chosen.left,
-						top: chosen.top,
-					});
-					window.getSelection()?.removeAllRanges();
-					return;
-				}
-
-				if (appState) openNoteComposer(chosen).catch(console.error);
-				else openSidebarSelectionNote(chosen).catch(console.error);
-			}),
-		);
-
-		document.documentElement.appendChild(wrapper);
-	}
-
-	let noteSelectionOffered = false;
-	let noteSelectionWatched = false;
-
-	function watchNoteSelection(settings) {
-		noteSelectionOffered = Boolean(settings.notepad && settings.noteOnSelection);
-
-		if (!noteSelectionOffered) {
-			removeNoteAffordance();
-			return;
-		}
-
-		listenForNoteSelection(() => {
-			if (noteSelectionOffered) {
-				syncNoteAffordance();
-			}
-		});
-	}
-
-	function watchFrameNoteSelection() {
-		listenForNoteSelection(async () => {
-			if (window.getSelection()?.isCollapsed !== false) {
-				removeNoteAffordance();
-				return;
-			}
-
-			const settings = await loadSettings();
-
-			if (settings.notepad && settings.noteOnSelection) {
-				syncNoteAffordance();
-			} else {
-				removeNoteAffordance();
-			}
-		});
-	}
-
-	function listenForNoteSelection(sync) {
-		if (noteSelectionWatched) {
-			return;
-		}
-
-		noteSelectionWatched = true;
-
-		const later = () => window.setTimeout(sync, 0);
-
-		document.addEventListener("pointerup", later);
-		document.addEventListener("keyup", (event) => {
-			if (event.key === "Shift" || String(event.key).startsWith("Arrow")) {
-				later();
-			}
-		});
 	}
 
 	// #region hnewhere-test-export
@@ -12226,9 +12355,10 @@ button {
 					const finishedAt = Date.now();
 					resolve({ status, value, retryAt, attempted: job.attempted, queuedAt: job.queuedAt, startedAt: job.startedAt, finishedAt });
 					job.listeners.clear();
+					const reported = status === "blocked" ? "unavailable" : status;
 					if (job.attempted && ["feed", "discover", "thread"].includes(capability) &&
-						["ok", "empty", "timeout", "limited", "unavailable", "sign-in"].includes(status)) {
-						void reportDiagnostics(capability, source, status, job.startedAt, finishedAt);
+						["ok", "empty", "timeout", "limited", "unavailable", "sign-in"].includes(reported)) {
+						void reportDiagnostics(capability, source, reported, job.startedAt, finishedAt);
 					}
 				};
 				const publish = (value) => {
@@ -12291,7 +12421,22 @@ button {
 		});
 	}
 
-	async function discoverAll(urls, settings, { force = false, recoverCached = true, known = [], saved = [], onPartial = null, operation = null } = {}) {
+	const limitedSearches = new Map();
+
+	function noteLimitedSearch(address, source, limit) {
+		const sources = new Map(limitedSearches.get(address));
+		if (limit) sources.set(source, limit);
+		else sources.delete(source);
+		limitedSearches.delete(address);
+		if (sources.size) limitedSearches.set(address, sources);
+		while (limitedSearches.size > THREAD_CACHE_MAX) limitedSearches.delete(limitedSearches.keys().next().value);
+	}
+
+	function limitedSearchSources(limit) {
+		return [...(limitedSearches.get(openPageKey()) || [])].filter(([id, held]) => held === limit && (!sourceReadEnabled || sourceReadEnabled.has(id))).map(([id]) => id);
+	}
+
+	async function discoverAll(urls, settings, { force = false, recoverCached = true, known = [], saved = [], onPartial = null, operation = null, waitForThread = null } = {}) {
 		const targets = [...new Set([].concat(urls).filter(Boolean))];
 		const addresses = new Set(targets.map(normalizeURL));
 		const lists = new Map();
@@ -12300,31 +12445,36 @@ button {
 			lists.set(key, (rows || []).filter((row) => row && addresses.has(normalizeURL(row.articleURL))));
 			onPartial?.(combined());
 		};
+		const attempts = new Map();
+		const recovered = new Map();
+		const update = rows => {
+			for (const story of rows) recovered.set(story.key, story);
+			publish("known", [...recovered.values()]);
+		};
+		const primary = waitForThread && primaryRedditStory(known);
+		const reading = waitForThread ? saved.filter(story => story.source === "reddit" && waitForThread(story.key)) : [];
+		const priority = primary ? recoverAppRowThreads([primary], [], attempts, update, operation)
+			.then(([thread]) => thread && waitForThread(thread.key)) : reading.length && Promise.all(reading.map(story => waitForThread(story.key)));
 		const tasks = enabledSources(settings).flatMap((source) => targets.map(async (target) => {
+			if (source.id === "reddit" && priority) await priority;
 			const key = JSON.stringify([source.id, target]);
 			const previous = saved.filter((row) => row.source === source.id && normalizeURL(row.articleURL) === normalizeURL(target));
 			const partial = (rows) => publish(key, dedupeDiscussions([...(rows || []), ...previous]));
 			const result = await sourceReadJob(source.id, "discover", normalizeURL(target), async ({ signal, publish: partial }) => {
 				const rows = await source.discover(target, { force, signal, onPartial: partial });
 				const status = source.discoveryStatus?.(target);
-				if (status && status !== "ok" && status !== "empty") throw Object.assign(new Error("Source check could not complete"), { readStatus: status === "login" || status === "signin" ? "sign-in" : status });
+				const reached = ["ok", "empty"].includes(status) || status === "signin" && source.accountOptional;
+				if (status && !reached) throw Object.assign(new Error("Source check could not complete"), { readStatus: status === "login" || status === "signin" ? "sign-in" : status });
 				return rows;
-			}, { onPartial: partial, operation, timeout: source.id === "x" ? X_SEARCH_WAIT_MS + 3000 : DISCOVER_CEILING_MS });
+			}, { onPartial: partial, operation, timeout: source.id === "x" ? RECOVER_CEILING_MS : source.id === "reddit" && usesRedditReadWindow() ? RECOVER_CEILING_MS : DISCOVER_CEILING_MS });
+			if (result.status !== "cancelled") noteLimitedSearch(normalizeURL(target), source.id, result.status === "blocked" ? "blocked"
+				: result.status === "ok" && source.discoveryStatus?.(target) === "signin" ? "signin" : "");
 			if (result.status === "ok") publish(key, result.value);
 			else partial(Array.isArray(result.value) ? result.value : []);
 		}));
-		tasks.push((async () => {
-			const attempts = new Map();
-			const recovered = new Map();
-			const update = rows => {
-				for (const story of rows) recovered.set(story.key, story);
-				publish("known", [...recovered.values()]);
-			};
-			const primary = recoverAppRowThreads(known, [], attempts, update, operation);
-			const cached = recoverCached && cachedFrontPageStories(targets, settings).then(rows =>
-				recoverAppRowThreads(rows, [], attempts, update, operation));
-			await Promise.all([primary, cached]);
-		})());
+		tasks.push(recoverAppRowThreads(known.filter(story => story !== primary), [], attempts, update, operation));
+		if (recoverCached) tasks.push(cachedFrontPageStories(targets, settings).then(rows =>
+			recoverAppRowThreads(rows, reading, attempts, update, operation)));
 		await Promise.all(tasks);
 		return combined();
 	}
@@ -12648,7 +12798,7 @@ button {
 			if (entries.every((entry) => entry?.version === 1 && Date.now() - entry.at < THREAD_TTL)) {
 				await writeSourceSnapshot(SHARED_REDDIT_PAGE_PREFIX + page, {
 					token: redditReadID(), owner: redditViewId, at: refreshed.at, since: Math.min(...entries.map((entry) => entry.at)),
-					keys: refreshed.keys, permalinks: refreshed.permalinks,
+					keys: refreshed.keys, permalinks: refreshed.permalinks, found: redditFoundFor(pageAddresses().map(normalizeURL).filter(Boolean), Date.now() - THREAD_TTL),
 				}, epoch);
 			}
 		} else if (canShareSidebarPage) {
@@ -12752,7 +12902,16 @@ button {
 				}),
 			});
 		const reader = typeof result.value?.getComment === "function" ? result.value : { ...emptyThreadReader(), readStatus: result.status, retryAt: result.retryAt };
-		operation?.record("thread:" + story.key, { ...result, status: reader.empty ? result.status === "ok" ? "unavailable" : result.status : reader.incomplete ? "partial" : result.status });
+		operation?.record("thread:" + story.key, { ...result, status: reader.empty ? result.status === "ok" ? "unavailable" : result.status : threadFellShort(story.source, reader) ? "partial" : result.status });
+
+		if (story.source === "reddit" && !story.local && reader.empty && (reader.retryAt > Date.now() || reader.readStatus === "timeout")) {
+			const saved = cachedThread(threadCache, story.key, Date.now()) || await sharedThread(story);
+			if (saved?.reader.rootKeys?.length && epoch === sourceCacheEpoch && sourceReadEnabled?.has("reddit") && threadLoads.get(story.key) === load) {
+				threadLoads.delete(story.key);
+				rememberThread(threadCache, story.key, saved.reader, saved.at);
+				return { ...saved.reader, refreshFailed: true };
+			}
+		}
 
 		if (!joinedForce && epoch === sourceCacheEpoch && load && threadLoads.get(story.key) === load) {
 			threadLoads.delete(story.key);
@@ -12807,6 +12966,10 @@ button {
 		};
 	}
 
+	function threadFellShort(source, reader) {
+		return Boolean(reader.refreshFailed || reader.incomplete && !getSource(source)?.threadAlwaysPartial);
+	}
+
 	function mergeThreadReaders(previous, current, story) {
 		if (!previous) return current;
 		if (!current || current.empty) return { ...previous, incomplete: true, refreshFailed: true };
@@ -12816,6 +12979,7 @@ button {
 			_hnewhereFresh: current,
 			rootKeys,
 			rootTimes,
+			rootCount: Math.max(previous.rootCount || 0, current.rootCount || 0),
 			rootMore: mergeMoreReplies(previous.rootMore, current.rootMore, new Set(rootKeys), story.source),
 			archiveCount: current.archiveCount,
 			get incomplete() { return Boolean(current.incomplete); },
@@ -12886,6 +13050,7 @@ button {
 			}
 			onPreview({
 				checking: true,
+				rootCount: roots.length,
 				sampleReady: pendingSample.size === 0,
 				rootKeys,
 				rootTimes: new Map(reader.rootTimes),
@@ -13756,10 +13921,24 @@ button {
 			results = results.map((result) => ({ ...result, pending: true }));
 			const initial = frontPageSnapshot(feeds, results);
 			if (initial.rows.length) await options.onUpdate(initial);
-			await Promise.all(feeds.map(async (feed, index) => {
-				results[index] = await readFeed(feed);
-				await options.onUpdate(frontPageSnapshot(feeds, results));
-			}));
+			let timer;
+			let painting = Promise.resolve();
+			const update = () => {
+				if (results.some(result => result.pending)) return options.onUpdate(frontPageSnapshot(feeds, results));
+			};
+			try {
+				await Promise.all(feeds.map(async (feed, index) => {
+					results[index] = await readFeed(feed);
+					if (!appState || !appIsPhone()) return update();
+					timer ??= setTimeout(() => {
+						timer = null;
+						painting = painting.then(update).catch(console.error);
+					}, 150);
+				}));
+			} finally {
+				clearTimeout(timer);
+				await painting;
+			}
 		} else {
 			results = await Promise.all(feeds.map(readFeed));
 		}
@@ -14379,11 +14558,11 @@ button {
 
 	// #region hnewhere-test-export
 	const SIDEBAR_STAGES = {
-		discussion: "checking sources…",
-		comments: "loading discussions…",
-		sync: "syncing…",
-		votes: "loading votes…",
-		annotations: "rendering comments…",
+		discussion: "checking sources\u2026",
+		comments: "loading discussions\u2026",
+		sync: "syncing\u2026",
+		votes: "loading votes\u2026",
+		annotations: "rendering comments\u2026",
 	};
 
 	function sidebarStageLabel(stage) {
@@ -15195,7 +15374,7 @@ html[data-backchannel-installed] .chin {
 			background: "#b8b8b8",
 			darkBackground: "#4a4a4a",
 			boxShadow: "0 1px 3px rgba(0,0,0,.18)",
-			title: "No discussion yet — click to open Backchannel",
+			title: "No discussion yet \u2014 click to open Backchannel",
 		},
 		setup: {
 			background: "#b8b8b8",
@@ -15207,7 +15386,7 @@ html[data-backchannel-installed] .chin {
 			background: "#b8b8b8",
 			darkBackground: "#4a4a4a",
 			boxShadow: "0 1px 3px rgba(0,0,0,.18)",
-			title: "Checking for discussions…",
+			title: "Checking for discussions\u2026",
 		},
 	};
 
@@ -15470,13 +15649,19 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
+	function sidebarToggleColors(color = accentPreference) {
+		const rgb = color && parseHexColor(color);
+		if (rgb && relativeLuminance(rgb) >= .4) return { accent: color, ink: "#000000" };
+		return rgb && color !== accentPreference ? deriveAccentPalette(color).light : activeAccent(false);
+	}
+
 	function setFloatingButtonVariant(button, variant) {
 		const style = BUTTON_VARIANTS[variant] || BUTTON_VARIANTS.active;
 
 		const dark = detectDarkMode();
 		const background =
 			variant === "active"
-				? activeAccent(dark).accent
+				? sidebarToggleColors().accent
 				: dark
 					? style.darkBackground
 					: style.background;
@@ -15747,13 +15932,7 @@ html[data-backchannel-installed] .chin {
 		if (!url || url.username || url.password || isHiddenSite(url.href) || Date.now() - staged.ts > 60000) return;
 		const opened = openAppStory({ url: url.href, title: staged.title });
 		if (!sameURL(pageHref(), url.href)) return;
-		if (staged.note && typeof staged.note.exact === "string") {
-			const exact = staged.note.exact.slice(0, 4000);
-			await openNoteComposer({ ...staged.note, exact,
-				anchorable: normalizeSearchText(exact).text.length >= QUOTE_MIN_CHARS, left: window.innerWidth / 2 - 160, top: 80 });
-		} else {
-			revealAppDiscussion();
-		}
+		revealAppDiscussion();
 		await opened;
 	}
 
@@ -15772,7 +15951,7 @@ html[data-backchannel-installed] .chin {
 				if (now - entry.ts <= BRIDGE_PAYLOAD_TTL) kept.push(entry);
 				else {
 					const result = BRIDGE_RESULT_PREFIX + entry.nonce;
-					stale.push(BRIDGE_PAYLOAD_PREFIX + entry.nonce, result, result + ":closed");
+					stale.push(BRIDGE_PAYLOAD_PREFIX + entry.nonce, redditReadQueueKey(entry.nonce), result, result + ":closed");
 					if (/^[a-f0-9]{32}$/.test(entry.nonce)) {
 						for (let i = 1; i <= 50; i++) stale.push(result + ":" + i);
 					}
@@ -15825,7 +16004,7 @@ html[data-backchannel-installed] .chin {
 			} else if (key.startsWith(SHARED_THREAD_PREFIX) || key.startsWith(SHARED_REDDIT_PAGE_PREFIX)) {
 				if (!Number.isFinite(value?.at) || now - value.at >= THREAD_TTL) stale.push(key);
 			} else if (key.startsWith("HNewhere:reader_tab:") || key.startsWith(FRONT_PAGE_CACHE_KEY) || key.startsWith(FRONT_PAGE_FEED_KEY)) {
-				if (Number.isFinite(value?.timestamp) && now - value.timestamp > SWEEP_CACHE_MAX_AGE) {
+				if (Number.isFinite(value?.timestamp) && now - value.timestamp > (key.startsWith(FRONT_PAGE_FEED_KEY) ? FRONT_PAGE_RETENTION_MS : SWEEP_CACHE_MAX_AGE)) {
 					stale.push(key);
 				}
 			}
@@ -15951,7 +16130,7 @@ html[data-backchannel-installed] .chin {
 			STORAGE.settings, STORAGE.shortcuts, LOOKS_KEY, STORAGE.blocked, STORAGE.width, STORAGE.widths, STORAGE.zoomBySite,
 			STORAGE.position, STORAGE.appListWidth, STORAGE.appSplit, STORAGE.appTopicSplit, STORAGE.appPanes, STORAGE.appSidebarExpanded, STORAGE.appRailOrder,
 			STORAGE.appZoom, STORAGE.readerPage, STORAGE.readerFont, STORAGE.readOut, STORAGE.updateCheck, APP_TOPICS_MODE_KEY, APP_UNREAD_FILTERS_KEY,
-			REDDIT_READ_NOTICE_KEY,
+			REDDIT_READ_NOTICE_KEY, X_ACCOUNT_NOTICE_KEY,
 			STORAGE.queue, STORAGE.saved, STORAGE.collected, COLLECTED_LEGACY_KEY, STORAGE.hiddenStories, STORAGE.votes,
 			NOTES_INDEX_KEY, STORAGE.recentSearches, RECENT_SEARCH_SERIAL,
 			ACCOUNT_SYNC_KEY, ACCOUNT_EDIT_KEY, ACCOUNT_CHECKPOINT_KEY, ACCOUNT_DATA_OWNER_KEY, ACCOUNT_DEVICE_KEY,
@@ -15972,6 +16151,7 @@ html[data-backchannel-installed] .chin {
 		discussionViewCache.clear();
 		threadLoads.clear();
 		threadCache.clear();
+		redditFound.clear();
 		itemLoads.clear();
 		itemCache.clear();
 		for (const job of sourceReadJobs.values()) job.cancel();
@@ -16037,7 +16217,7 @@ html[data-backchannel-installed] .chin {
 			const next = Array.isArray(index) ? [...index] : [];
 			next.push({ nonce, ts: Date.now() });
 			await lease.commit(() => save(BRIDGE_PAYLOAD_PREFIX + "index", next));
-		});
+		}, { quick: true });
 	}
 
 	// #region hnewhere-test-export
@@ -17051,7 +17231,7 @@ html[data-backchannel-installed] .chin {
 				const issue = sync === "partial";
 				toastOwners.set(button, owner);
 				button.toggleAttribute("data-issue", issue);
-				button.dataset.tip = issue ? "Some sources couldn’t refresh. Click to try again." : "Sync";
+				button.dataset.tip = issue ? "Some sources couldn\u2019t refresh. Click to try again." : "Sync";
 				button.setAttribute("aria-description", message);
 			}
 			if (sync || announce) {
@@ -17357,6 +17537,8 @@ html[data-backchannel-installed] .chin {
 
 			const doc = new DOMParser().parseFromString(html, "text/html");
 
+			const account = hnSession(doc);
+			if (account) recordSourceAccount("hn", account, { background: true }).catch(console.error);
 			const trueScore = extractScoreFromRoot(doc, storyID);
 
 			if (Number.isFinite(trueScore)) {
@@ -17423,7 +17605,7 @@ html[data-backchannel-installed] .chin {
 
 			return [
 				{
-					label: up ? "▲" : "▼",
+					label: up ? "\u25b2" : "\u25bc",
 					title: (up ? "Remove upvote on " : "Remove downvote on ") + label,
 					action: "un",
 					url: voteInfo.unUrl || null,
@@ -17437,7 +17619,7 @@ html[data-backchannel-installed] .chin {
 
 		if (voteInfo.upUrl) {
 			descriptors.push({
-				label: "▲",
+				label: "\u25b2",
 				title: "Upvote on " + label,
 				action: "up",
 				url: voteInfo.upUrl,
@@ -17448,7 +17630,7 @@ html[data-backchannel-installed] .chin {
 
 		if (voteInfo.downUrl) {
 			descriptors.push({
-				label: "▼",
+				label: "\u25bc",
 				title: "Downvote on " + label,
 				action: "down",
 				url: voteInfo.downUrl,
@@ -17459,7 +17641,7 @@ html[data-backchannel-installed] .chin {
 
 		if (!descriptors.length && voteInfo.unUrl) {
 			descriptors.push({
-				label: "↺",
+				label: "\u21ba",
 				title: "Remove vote on " + label,
 				action: "un",
 				url: voteInfo.unUrl,
@@ -17477,7 +17659,7 @@ html[data-backchannel-installed] .chin {
 
 		return [
 			{
-				label: "▲",
+				label: "\u25b2",
 				title: (state === "up" ? "Remove upvote on " : "Upvote on ") + label,
 				action: state === "up" ? "un" : "up",
 				url: null,
@@ -17486,7 +17668,7 @@ html[data-backchannel-installed] .chin {
 				variant: "up",
 			},
 			{
-				label: "▼",
+				label: "\u25bc",
 				title:
 					(state === "down" ? "Remove downvote on " : "Downvote on ") + label,
 				action: state === "down" ? "un" : "down",
@@ -17726,7 +17908,7 @@ html[data-backchannel-installed] .chin {
 			itemId,
 			descriptor.action,
 			descriptor.url,
-			() => showToast(`Waiting for sign-in on ${label}…`, { kind: "system", persist: true }),
+			() => showToast(`Waiting for sign-in on ${label}\u2026`, { kind: "system", persist: true }),
 		);
 
 		return (async () => {
@@ -17832,6 +18014,7 @@ html[data-backchannel-installed] .chin {
 			rememberedAuthVerdicts.set(sourceID, verdict);
 
 			await save(AUTH_PREFIX + sourceID, verdict);
+			if (sourceID === "hn") await recordSourceAccount(sourceID, state === "in" ? "signed-in" : "signed-out");
 		}
 	}
 
@@ -18164,11 +18347,6 @@ html[data-backchannel-installed] .chin {
 			if (on) closeSourceMenu(ui.shadow);
 			else closeSidebarSavedList(ui);
 			panel.classList.toggle("browsing", on);
-			const close = ui.shadow.getElementById("minimize");
-			if (close) {
-				if (on) panel.querySelector("header .header-actions").append(close);
-				else ui.shadow.getElementById("sidebar-discussion-tools").prepend(close);
-			}
 			updateSidebarAppLink(ui);
 			if (ui.browseHome) {
 				if (!on) setBrowseSearchOpen(ui, false, { restoreFocus: false, restoreScroll: false });
@@ -18180,6 +18358,7 @@ html[data-backchannel-installed] .chin {
 			toggle.setAttribute("aria-pressed", String(on));
 			toggle.title = on ? "Back to this page" : "Queue and Collection";
 			toggle.setAttribute("aria-label", toggle.title);
+			if (toggle.closest("#sidebar-more-menu")) toggle.lastChild.textContent = toggle.title;
 
 			if (!on) {
 				setWordmarkLocation(ui, sidebarHasDiscussion || currentSidebarTopic() ? "Discussion" : "", { elsewhere: Boolean(currentSidebarTopic() && !sidebarTopicView.alert) });
@@ -18311,7 +18490,7 @@ html[data-backchannel-installed] .chin {
 		for (const passage of passages) {
 			const text = appTopicArticleText(passage, 4000);
 			if (!text || /^(?:https?:\/\/|\d+ links?$|subscribe\b|sign (?:in|up)\b|access denied\b)/i.test(text)) continue;
-			const parts = timelineSegmenter ? Array.from(timelineSegmenter.segment(text), (part) => part.segment) : text.match(/[^.!?。！？]+[.!?。！？]*[”’"']*/gu) || [];
+			const parts = timelineSegmenter ? Array.from(timelineSegmenter.segment(text), (part) => part.segment) : text.match(/[^.!?\u3002\uff01\uff1f]+[.!?\u3002\uff01\uff1f]*[\u201d\u2019"']*/gu) || [];
 			for (const part of parts) {
 				const sentence = part.trim();
 				const normalized = key(sentence);
@@ -18340,7 +18519,7 @@ html[data-backchannel-installed] .chin {
 
 	function videoHeadline(title) {
 		const text = String(title || "").trim();
-		return /^(?:https?:\/\/|[\s\-–—|:•]*(?:(?:www|m|music)\.)?(?:youtube(?:\.com)?|youtu\.be)?[\s\-–—|:•]*$)/i.test(text) ? "" : text;
+		return /^(?:https?:\/\/|[\s\-\u2013\u2014|:\u2022]*(?:(?:www|m|music)\.)?(?:youtube(?:\.com)?|youtu\.be)?[\s\-\u2013\u2014|:\u2022]*$)/i.test(text) ? "" : text;
 	}
 
 	function timelineHeadline(story, related = []) {
@@ -19749,7 +19928,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 
 	function leadershipMention(title) {
 		if (!RETURN_ACTION.test(title)) return null;
-		const text = title.normalize("NFKC").replace(/[’‘]/g, "'")
+		const text = title.normalize("NFKC").replace(/[\u2019\u2018]/g, "'")
 			.replace(/\b(?:a|after|amid|and|as|at|back|before|board|by|chief|decision|for|from|get|has|have|in|is|it|live updates|of|on|says|shares|stock|the|to|with|without)\b/gi, (word) => word.toLowerCase());
 		const action = /\breinstat(?:e[ds]?|ement|ing)\b/i.exec(text) || RETURN_ACTION.exec(text);
 		const verb = action[0].toLowerCase();
@@ -19921,7 +20100,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 	}
 
 	function readerStoryTerms(title, maxWords = 30) {
-		let text = readerStoryText(title).toLowerCase().replace(/[’']s\b/g, "").replace(/\bcentres?\b/g, "center");
+		let text = readerStoryText(title).toLowerCase().replace(/[\u2019']s\b/g, "").replace(/\bcentres?\b/g, "center");
 		for (const [word, forms] of READER_STORY_ACTIONS) text = text.replace(forms, word);
 		return new Set(readerSubjectWords(text, maxWords).filter((word) => readerSubjectWord(word) &&
 			!/^(?:reports?|reportedly|coverage|developments?)$/.test(word)).map(readerSubjectTerm));
@@ -19943,14 +20122,14 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 		const death = /\b(?:dead|died|dies)\s+(?:at (?:the age of |age )?|aged?\s+)(\d{1,3})\b/i.exec(title);
 		if (!death) return "";
 		const before = title.slice(0, death.index).trim();
-		const name = before.endsWith(",") && /^([\p{Lu}][\p{Ll}’'-]+(?:\s+[\p{Lu}][\p{Ll}’'-]+){1,3})\s*,/u.exec(before) ||
-			/([\p{Lu}][\p{Ll}’'-]+(?:\s+[\p{Lu}][\p{Ll}’'-]+){1,3})$/u.exec(before);
+		const name = before.endsWith(",") && /^([\p{Lu}][\p{Ll}\u2019'-]+(?:\s+[\p{Lu}][\p{Ll}\u2019'-]+){1,3})\s*,/u.exec(before) ||
+			/([\p{Lu}][\p{Ll}\u2019'-]+(?:\s+[\p{Lu}][\p{Ll}\u2019'-]+){1,3})$/u.exec(before);
 		return name ? name[1].toLowerCase() + ":" + death[1] : "";
 	}
 
 	function readerUsableTopicTitle(value) {
 		if (typeof value !== "string") return false;
-		const title = value.trim().split(/\s+[|–—]\s+/)[0].replace(/[.!…]+$/, "");
+		const title = value.trim().split(/\s+[|\u2013\u2014]\s+/)[0].replace(/[.!\u2026]+$/, "");
 		return Boolean(videoHeadline(title)) && !/^(?:https?:\/\/|www\.)|^(?:[\p{L}\d-]+\.)+[\p{L}]{2,}(?::\d+)?(?:[/?#]\S*)?$/iu.test(title) &&
 			!/^(?:(?:error\s+)?(?:401|403|404|429|503)[\s:-]*)?(?:access (?:denied|forbidden|to this (?:page|site) has been denied)|forbidden|not found|page not found|service unavailable|just a moment|sign in|log in|subscribe|home(?:page)?|untitled|save what matters)$/i.test(title);
 	}
@@ -19979,7 +20158,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 
 	function readerStatusChange(title) {
 		if (!title || !READER_STATUS_NOUN.test(title)) return null;
-		const text = readerStoryText(title).trim().split(/\s+[|–—]\s+|(?<=[;:.!?])\s+/)
+		const text = readerStoryText(title).trim().split(/\s+[|\u2013\u2014]\s+|(?<=[;:.!?])\s+/)
 			.find((clause) => READER_STATUS_NOUN.test(clause) && (READER_STATUS_VERB.test(clause) || /\bno longer\b/i.test(clause)));
 		if (!text) return null;
 		const passive = /^(.+?)\s+(?:is|are|was|were)\s+no longer\s+(?:(?:considered|deemed|classified as)\s+)?(.+?)\s+(?:in|for)\s+(.+)$/i.exec(text);
@@ -20007,19 +20186,19 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 			}
 			direction = /^(?:los|forfeit)/i.test(action[0]) ? "loss" : /^(?:retain|keep|kept)/i.test(action[0]) ? "retention" : "gain";
 		}
-		const attribute = object.replace(/\b(?:long[ ‐‑–-]?(?:held|standing)|(?:decades?|years?|centur(?:y|ies))[ ‐‑–-]old)\b/gi, "");
+		const attribute = object.replace(/\b(?:long[ \u2010\u2011\u2013-]?(?:held|standing)|(?:decades?|years?|centur(?:y|ies))[ \u2010\u2011\u2013-]old)\b/gi, "");
 		const terms = [...readerStoryTerms(attribute.replace(/\beliminat(?:ed|ion)\b/gi, "free"))]
 			.filter((word) => !READER_STATUS_NOISE.test(word)).sort();
 		if (!terms.some((term) => term !== "free")) return null;
 		const names = new Set();
 		for (const part of holders.split(/\s+(?:and|&)\s+|,\s*/i)) {
-			const named = part.match(/\p{Lu}[\p{L}\p{N}’'-]*(?:\s+(?:(?:of|the)\s+)?\p{Lu}[\p{L}\p{N}’'-]*)*/gu);
+			const named = part.match(/\p{Lu}[\p{L}\p{N}\u2019'-]*(?:\s+(?:(?:of|the)\s+)?\p{Lu}[\p{L}\p{N}\u2019'-]*)*/gu);
 			const name = [...readerStoryTerms(named?.at(-1) || part)].filter((word) => !/^(?:officially|risk|expected|set|poised)$/.test(word)).join(" ");
 			if (name && !/^(?:agency|company|country|government|nation|official|researcher|scientist|state|team)$/.test(name)) names.add(name);
 		}
 		if (!names.size) return null;
 		const projected = /\b(?:could|may|might|would|if|unless|risks?|will|expected to|likely|possibly|set to|poised to|about to|on the (?:brink|verge) of)\b/i.test(text);
-		const negated = !passive && /\b(?:not|never)\b|n['’]t\b/i.test(holders);
+		const negated = !passive && /\b(?:not|never)\b|n['\u2019]t\b/i.test(holders);
 		const claim = text.endsWith("?") ? "question" : projected ? "prospective" : "stated";
 		const year = /\b(?:in|during)\s+((?:19|20)\d{2})\b|[[(]((?:19|20)\d{2})[)\]]\s*[.!?]?$/.exec(text);
 		return { names, key: [direction, claim, negated, ...terms].join(":"), stated: claim === "stated" && !negated, year: year && Number(year[1] || year[2]) };
@@ -20027,7 +20206,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 
 	function readerReferenceSubject(text) {
 		const title = text.trim().split(/:\s+/).at(-1);
-		const guide = /^(?:an? |the )?(?:(?:practical|beginner['’]s) )?(?:guide|introduction|tutorial) (?:on|to) (.+)$/i.exec(title) ||
+		const guide = /^(?:an? |the )?(?:(?:practical|beginner['\u2019]s) )?(?:guide|introduction|tutorial) (?:on|to) (.+)$/i.exec(title) ||
 			/^(.+?)\s+(?:guide|tutorial|for beginners)\b/i.exec(title);
 		const method = /^(?:(?:how to\s+\p{L}+)|(?:\p{L}{3,}ing))\s+(.+)$/iu.exec(title);
 		const history = /^(?:an? |the )?(?:oral |illustrated )?history of /i.test(title);
@@ -20203,7 +20382,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 
 			const time = Number(story.time);
 			if (!Number.isFinite(time) || time <= 0 || !readerUsableTopicTitle(title)) continue;
-			const normalized = title.normalize("NFKC").toLowerCase().replace(/['’]/g, "");
+			const normalized = title.normalize("NFKC").toLowerCase().replace(/['\u2019]/g, "");
 			const words = new Set((normalized.match(/[\p{L}\p{N}]+/gu) || []).filter((word) => word.length > 1 && !READER_HEADLINE_STOP_WORDS.has(word)));
 			if (words.size < 3) continue;
 
@@ -20232,7 +20411,7 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 	}
 
 	function readerEventHeadline(title) {
-		const segments = title.split(/\s+[|｜]\s+/);
+		const segments = title.split(/\s+[|\uff5c]\s+/);
 		const terms = readerEventTerms(title);
 		const first = readerEventTerms(title.split(/\s+(?:after|amid|as|despite|during|following|in|while)\s+/i)[0]);
 		return { segments, terms, first: first.size >= 3 ? first : terms, proposedRestriction: readerProposedRestriction(title) };
@@ -20521,7 +20700,7 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 
 		const label = document.createElement("span");
 		label.className = "next-up-label";
-		label.textContent = "Next in queue ›";
+		label.textContent = "Next in queue \u203a";
 
 		const title = document.createElement("a");
 		title.className = "next-up-title";
@@ -20539,6 +20718,11 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 	}
 
 	let sidebarHasDiscussion = true;
+
+	function noDiscussionText() {
+		const names = limitedSearchSources("blocked").map((id) => getSource(id)?.label || id).join(" and ");
+		return `No discussion found for this ${appState ? "article" : "page"} yet.` + (names ? ` ${names} couldn't be checked.` : "");
+	}
 
 	function renderNoDiscussion(ui, text = "") {
 		const body = ui?.body;
@@ -20562,13 +20746,17 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 
 		const message = document.createElement("div");
 		message.className = appState ? "browse-empty no-discussion app-discussion-empty" : "browse-empty no-discussion";
-		message.textContent =
-			text ||
-			(appState
-				? "No discussion found for this article yet."
-				: "No discussion found for this page yet.");
+		message.textContent = text || noDiscussionText();
 
 		body.appendChild(message);
+		if (!text && limitedSearchSources("signin").includes("x")) {
+			const signIn = document.createElement("button");
+			signIn.type = "button";
+			signIn.className = "settings-button";
+			signIn.textContent = "Sign in to search X";
+			wireXSignIn(signIn, () => refreshOpenDiscussions(ui));
+			message.append(signIn);
+		}
 		loadSettings().then((settings) => {
 			if (!message.isConnected) return;
 			showDiscussionNotepad(ui, Boolean(settings.notepad));
@@ -20777,7 +20965,7 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		toggle.className = "browse-subhead-toggle";
 
 		const paint = (collapsed) => {
-			toggle.textContent = collapsed ? "[+]" : "[–]";
+			toggle.textContent = collapsed ? "[+]" : "[\u2013]";
 			toggle.setAttribute("aria-expanded", String(!collapsed));
 			toggle.setAttribute("aria-label", (collapsed ? "Expand " : "Collapse ") + text);
 		};
@@ -21041,6 +21229,7 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		const base = GM.info?.scriptHandler === "Backchannel Safari" ? "backchannel://front-pages" : START_PAGE_ORIGIN + "/?view=front-pages";
 		link.href = base + (site ? "#site=" + encodeURIComponent(site) : "");
 		link.title = site ? "More from " + site : "Open Front Pages";
+		if (link.closest("#sidebar-more-menu")) link.lastChild.textContent = link.title;
 		link.setAttribute("aria-label", link.title);
 	}
 
@@ -21405,7 +21594,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 
 		const status = document.createElement("div");
 		status.className = "browse-empty";
-		status.textContent = `Loading ${label}…`;
+		status.textContent = `Loading ${label}\u2026`;
 		status.setAttribute("role", "status");
 		let port;
 		const themeObserver = new MutationObserver(() => port?.postMessage({ theme: frameTheme() }));
@@ -21496,6 +21685,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		scheduleFrontPageRefresh();
 		showUpdateTips();
 		scheduleRedditReadNotice();
+		warnXAccount().catch(console.error);
 		await saveSidebarState("open");
 
 		const restoreButton = document.getElementById("hn-restore-button");
@@ -21652,7 +21842,8 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		const chosen = {};
 
 		const syncSave = () => {
-			save.disabled = Boolean(list.querySelector("input[data-source]:disabled")) || !list.querySelector("input[data-source]:checked");
+			const boxes = [...list.querySelectorAll("input[data-source]")];
+			save.disabled = boxes.some((box) => box.disabled) || !boxes.some((box) => box.checked);
 		};
 
 		list.addEventListener("change", async (event) => {
@@ -21671,7 +21862,7 @@ ${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", 
 		save.onclick = async () => {
 			save.disabled = true;
 
-			const settings = await saveSettings({ sources: { ...chosen } }, Object.keys(chosen));
+			const settings = await saveInitialSources(chosen, list.querySelectorAll("input[data-source]"));
 
 			if (settings.frontPageMode !== undefined) {
 				await refreshForSourceChange();
@@ -22744,30 +22935,28 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 .top-level-comments > .discussion-loading { position:absolute; inset:0; z-index:1; background:var(--bg); overflow-anchor:none; pointer-events:none; clip-path:inset(0 0 0 0); transition:clip-path .45s ease; }
 .top-level-comments > .discussion-loading.is-wiping { clip-path:inset(100% 0 0 0); }
 
-.discussion-progress-strip {
-	box-sizing:border-box;
-	flex:0 0 auto;
-	display:flex;
-	align-items:center;
-	gap:10px;
-	max-height:0;
-	padding:0 20px;
-	border-bottom:1px solid transparent;
-	overflow:hidden;
-	opacity:0;
-	color:var(--meta);
-	font-size:11px;
-	transition:max-height .2s ease, opacity .2s ease, border-color .2s ease;
+.page-header-disclosure[aria-busy="true"] { position:relative; }
+:is(#app-list-sync, .page-header-disclosure)[aria-busy="true"]::after {
+	content:"";
+	position:absolute;
+	inset:-2px;
+	border:2px solid transparent;
+	border-top-color:var(--accent);
+	border-right-color:var(--accent);
+	border-radius:50%;
+	pointer-events:none;
+	animation:sync-ring 1s linear infinite;
 }
-
-.discussion-progress-strip.is-visible {
-	max-height:36px;
-	height:36px;
-	border-color:var(--border-soft);
-	opacity:1;
-}
+#app-rail #app-list-sync[aria-busy="true"]::after { border-top-color:currentColor; border-right-color:currentColor; }
+@keyframes sync-ring { to { transform:rotate(-1turn); } }
 
 .discussion-progress-label {
+	position:absolute;
+	top:calc(var(--bird-stage-top, 50%) + 44px);
+	left:50%;
+	transform:translateX(-50%);
+	font-size:11px;
+	line-height:16px;
 	white-space:nowrap;
 	background:linear-gradient(90deg, var(--meta) 0%, var(--meta) 35%, transparent 50%, var(--meta) 65%, var(--meta) 100%);
 	background-size:250% 100%;
@@ -22786,7 +22975,7 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 	.discussion-bird-bubble { animation:none; }
 	.discussion-bird-bubble,
 	.discussion-bird:not(:first-child) { display:none; }
-	.discussion-progress-strip { transition:none; }
+	:is(#app-list-sync, .page-header-disclosure)[aria-busy="true"]::after { animation:none; }
 	.discussion-progress-label { background:none; color:var(--meta); animation:none; }
 	.top-level-comments > .discussion-loading { transition:none; }
 }
@@ -22959,7 +23148,7 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 }
 
 .browse-quote::before {
-	content:"❛";
+	content:"\u275b";
 	position:absolute;
 	left:0;
 	top:0;
@@ -23561,7 +23750,8 @@ header button svg {
 	transition:background .14s ease, border-color .14s ease;
 }
 
-.settings-option input[type="checkbox"]:checked {
+.settings-option input[type="checkbox"]:checked,
+.settings-option input[data-source]:indeterminate {
 	border-color:transparent;
 	background:var(--accent);
 }
@@ -23697,6 +23887,8 @@ header button svg {
 	box-sizing:border-box;
 	max-height:260px;
 	overflow-y:auto;
+	overscroll-behavior:contain;
+	overflow-anchor:none;
 	padding:8px;
 	border:1px solid var(--surface-border);
 	border-radius:8px;
@@ -24053,6 +24245,11 @@ ${DISCUSSION_CHOICE_CSS}
 a.settings-button {
 	display:inline-block;
 	text-decoration:none;
+}
+
+.no-discussion .settings-button {
+	display:block;
+	margin-top:8px;
 }
 
 .settings-button:not(.settings-button--primary) {
@@ -24637,7 +24834,7 @@ a.settings-button {
 
 .settings-select-menu :is([aria-selected="true"], [aria-checked="true"])::before,
 .app-row-item[aria-checked="true"]::before {
-	content:"✓";
+	content:"\u2713";
 }
 
 .shortcut-controls {
@@ -25014,11 +25211,6 @@ input[data-source][hidden], .source-enable-progress[hidden] {
 	text-align:left;
 }
 
-.source-cell:nth-child(even) .source-help .op-pill-tip {
-	right:0;
-	left:auto;
-}
-
 .settings-section-hint {
 	margin:0 0 14px;
 	line-height:1.4;
@@ -25047,11 +25239,13 @@ input[data-source][hidden], .source-enable-progress[hidden] {
 	margin:2px 0 10px;
 }
 
+#settings-topic-hint {
+	margin-bottom:14px;
+}
+
 .sources-subhead + .settings-option {
 	margin-top:10px;
 }
-
-.source-table-head { display:none; }
 
 .sources-grid {
 	display:grid;
@@ -25700,7 +25894,7 @@ input[data-source][hidden], .source-enable-progress[hidden] {
 	padding:0;
 	cursor:pointer;
 }
-.manage-row .restore-topic::before { content:"⊗"; margin-right:6px; }
+.manage-row .restore-topic::before { content:"\u2297"; margin-right:6px; }
 #settings-hidden-section { margin-top:8px; }
 #settings-topic-field .settings-button { flex:none; }
 #web-watch-permission { margin-top:8px; }
@@ -25923,6 +26117,7 @@ ${topic ? "" : '<span id="app-discussion-meta" class="app-discussion-meta"></spa
 <span ${topic ? "" : 'id="app-discussion-sort"'} class="app-discussion-sort"></span>
 ${actions}
 </div>
+<button class="app-head-icon app-discussion-close" type="button" aria-label="Close discussion">${APP_CLOSE_ICON}</button>
 <div class="reader-discussion-tools"></div>
 </header>`;
 	}
@@ -25935,7 +26130,7 @@ ${actions}
 		const items = extraItem ? `<div role="group">${choices}</div><div class="dropdown-rule" role="separator"></div>${extraItem}` : choices;
 		return `<div class="settings-select" data-settings-select>
 <input type="hidden"${setting ? ` data-setting="${escapeHTML(setting)}"` : ""}>
-<button id="${escapeHTML(id)}" class="settings-select-toggle" type="button" aria-haspopup="${popupRole}" aria-expanded="false" aria-controls="${escapeHTML(id)}-options" aria-labelledby="${escapeHTML(label)} ${escapeHTML(id)}-value"${hint ? ` aria-describedby="${escapeHTML(hint)}"` : ""}><span id="${escapeHTML(id)}-value"></span><span aria-hidden="true">▾</span></button>
+<button id="${escapeHTML(id)}" class="settings-select-toggle" type="button" aria-haspopup="${popupRole}" aria-expanded="false" aria-controls="${escapeHTML(id)}-options" aria-labelledby="${escapeHTML(label)} ${escapeHTML(id)}-value"${hint ? ` aria-describedby="${escapeHTML(hint)}"` : ""}><span id="${escapeHTML(id)}-value"></span><span aria-hidden="true">\u25be</span></button>
 <div id="${escapeHTML(id)}-options" class="dropdown settings-select-menu" role="${popupRole}" aria-labelledby="${escapeHTML(label)}" hidden>${items}</div>
 </div>`;
 	}
@@ -26058,7 +26253,7 @@ ${actions}
 				try {
 					await save(key, enabled ? Date.now() : 0);
 				} catch {
-					showToast("Couldn’t save your diagnostics preference.", { kind: "system" });
+					showToast("Couldn\u2019t save your diagnostics preference.", { kind: "system" });
 				}
 			}
 			const checked = Boolean(key && diagnosticConsentEnabled(await load(key, 0)));
@@ -26077,7 +26272,7 @@ ${actions}
 	function settingsPrivacyHTML() {
 		return `<div id="settings-privacy" class="settings-group settings-privacy" data-app-section="disclosures">
 <div class="sources-subhead">Privacy</div>
-<div class="settings-privacy-body"><p class="privacy-meta">Triglavis\u00a0LLC &middot; backchnnl.app &middot; Last updated 21 December 2026</p>
+<div class="settings-privacy-body"><p class="privacy-meta">Triglavis\u00a0LLC &middot; backchnnl.app &middot; Last updated 23 December 2026</p>
 
         <h3>What this site collects</h3>
         <p>The promotional page uses no cookies, analytics, tracking pixels or third-party scripts. <strong>Cloudflare</strong> hosts Backchannel, handles network requests, and records operational logs.</p>
@@ -26086,17 +26281,16 @@ ${actions}
         <p>Account\u00a0sync and diagnostic sharing are optional.</p>
         <ul>
           <li>Your settings, queue, Collection, votes, notes, hidden sites and the comments you have seen are saved in your userscript manager on this device.</li>
-          <li>If you set up Account\u00a0sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key stays on your devices.</li>
-          <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. A link you open in the reader from Mastodon's front page is looked up on mastodon.social by its address. A source you have turned off is asked nothing.</li>
-          <li>When looking for Reddit or X discussions, Backchannel also asks <strong>discussions.backchnnl.app</strong> about eligible public links. It sends the source and article address, including the path. It removes fragments and known tracking parameters and skips links with any remaining query. Loading replies sends the source, thread ID and page cursor. These requests ask the userscript manager to omit cookies.</li>
-          <li>For X, a temporary tab searches for the address using your signed-in session. Backchannel checks public posts and shortened links with X. On a Mac, iPhone or iPad, the web Reader can also send the platform name to backchnnl.app to check for an app download.</li>
-          <li>Backchannel checks saved Collection links for new discussion through Hacker\u00a0News, Bluesky's link index and the Reddit archive, when those sources are on. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it.</li>
-          <li>Reader downloads a public topic index and matches links on your device. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics\u00a0Worker uses public publisher material for the brief. Reader may request previews directly from linked publishers for public Timeline rows and empty briefs. For YouTube links, Reader may request a thumbnail and a missing title from YouTube using the video ID. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia and image credits on Wikimedia\u00a0Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
+          <li>If you set up Account\u00a0sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare, which holds that copy and the one before it. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key leaves your devices only as a copy encrypted with your passkey.</li>
+          <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. When Reddit cannot be asked directly, an independent archive of Reddit is told the address instead. A page that Mastodon's front page listed is looked up on mastodon.social by its address when you open it. A source you have turned off is not asked about any page.</li>
+          <li>Without an account, Backchannel asks X only about posts the page itself links to. If you sign in to X from Backchannel, a temporary tab searches for the page's address using that session. Backchannel checks public posts and shortened links with X. On a Mac, iPhone or iPad, the web Reader can also send the platform name to backchnnl.app to check for an app download.</li>
+          <li>Backchannel checks saved Collection links for new discussion through Hacker\u00a0News, Bluesky's link index and the Reddit archive, when those sources are on. When a check finds something new, every source you have turned on is asked about that page. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it, or turn off notifications for watched items to stop all checks.</li>
+          <li>Reader downloads a public topic index and matches links on your device. Reader and the Sidebar also download a public placement file to place links and the page you are on in their topics and events, and Best downloads a public file of comment grades. Both files are the same for everyone, and nothing about the page or discussion you open is sent to Backchannel. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics\u00a0Worker uses public publisher material for the brief. Reader may request previews directly from linked publishers for public Timeline rows, empty briefs and pages in your Collection that have no preview yet. For YouTube links, Reader may request a thumbnail and a missing title from YouTube using the video ID. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia, even with Wikipedia turned off, and image credits on Wikimedia\u00a0Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
           <li>When you submit a topic report, Reader gets a five-minute reporting credential from Backchannel\u00a0Accounts. Older Reader and Account versions use your session for this request. Backchannel stores the link without its query or fragment, the displayed topic, your suggestion, and a hashed account identifier for internal review. Reports expire after 90 days and are queued for removal when you delete your account.</li>
-          <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker\u00a0News</strong> can tell who you are. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
+          <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker\u00a0News</strong> can tell who you are, and so can <strong>X</strong> once you sign in to it from Backchannel. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
           <li>Voting and replying happen in a window on that source's own site, using the session you already have there.</li>
-          <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, the script fetches it once, without cookies, to see whether it can be shown there and, if not, to show its text.</li>
-          <li>Enhanced\u00a0PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you.</li>
+          <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, or you choose Reader View, the script fetches it once, without cookies, to see whether it can be shown there or to show its text. If that copy has too little text, Reader View reads the text from the page you have open, on your device.</li>
+          <li>Enhanced\u00a0PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
         </ul>
         <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/Triglavis/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 
@@ -26104,9 +26298,9 @@ ${actions}
         <p>If you choose to share diagnostics, Reader sends reliability reports to help us find slow or failed refreshes, discussion loads, and Account syncs. Each report contains the Backchannel version, operation, outcome, approximate duration, and the source name when relevant. Reports exclude account and device identifiers, email addresses, article URLs, searches, notes, and comment content. Cloudflare handles these requests and records operational logs. It retains the diagnostic reports for three months.</p>
 
         <h3>Your choices</h3>
-        <p>Diagnostic sharing starts off. Your choice is included in encrypted Account\u00a0sync and takes effect on each device when it syncs. You can change your choice in Settings → Account → Manage account → Privacy. Reports are sent only while signed in with sharing enabled.</p>
+        <p>Diagnostic sharing starts off. Your choice is included in encrypted Account\u00a0sync and takes effect on each device when it syncs. You can change your choice in Settings \u2192 Account \u2192 Manage account \u2192 Privacy. Reports are sent only while signed in with sharing enabled.</p>
         <p>Signing out or deleting an account leaves your reading data in this browser profile. If you sign in to a different account in the same profile, Backchannel asks before syncing that data. Use separate browser profiles to keep reading data separate.</p>
-        <p>Turn any source off in Settings, or hide Backchannel on any site. Removing the script or clearing your userscript manager's data removes the local copy. Delete account in Settings → Account removes the active account and synced data. Cloudflare database backups may retain earlier copies for up to 30 days.</p>
+        <p>Turn any source off in Settings, or hide Backchannel on any site. Removing the script or clearing your userscript manager's data removes the local copy. Delete account in Settings \u2192 Account removes the active account and synced data. Cloudflare database backups may retain earlier copies for up to 30 days.</p>
 
         <h3>Changes</h3>
         <p>This policy changes in the open, alongside the code, and the date above moves with it. Questions go to <a href="https://github.com/Triglavis/Backchannel/issues">GitHub issues</a>.</p></div>
@@ -26128,8 +26322,8 @@ ${actions}
 	function filterSettingsHTML() {
 		return `<div data-app-section="content" id="settings-topic-filters">
 <div role="group" aria-labelledby="settings-filters-heading">
-<h3 id="settings-filters-heading" class="settings-subheading" aria-label="Filters">Filters</h3>
-<div id="settings-topic-hint" class="settings-section-hint">Choose which topics and links to hide from Front\u00a0Pages.</div>
+<h3 id="settings-filters-heading" class="sources-subhead" aria-label="Filters">Filters</h3>
+<div id="settings-topic-hint" class="sources-subhint">Choose which topics and links to hide from Front\u00a0Pages.</div>
 <div class="appearance-row" id="settings-article-language">
 <div class="appearance-row-text"><label for="setting-article-language" class="appearance-row-label">Article language</label>
 <div class="appearance-row-hint" id="article-language-hint">Show articles in this language in Front&#160;Pages. Articles with an unknown language stay visible.</div></div>
@@ -26292,7 +26486,7 @@ ${settingsPrivacyHTML()}
 <span>Send notifications for watched items</span>
 </label>
 <div id="collection-watch-hint" class="settings-section-hint">Check saved stories for new discussions. Updates appear in Collection. Turning this off pauses checks and keeps your saved links.</div>
-<div id="web-watch-permission" hidden><button type="button" class="settings-button">Allow browser notifications…</button></div>
+<div id="web-watch-permission" hidden><button type="button" class="settings-button">Allow browser notifications\u2026</button></div>
 <div id="web-watch-status" class="settings-section-hint" role="status" hidden></div>
 </section>
 ${onStartPage() && typeof navigator.setAppBadge === "function" ? `<section data-form-label="App icon" class="settings-group" data-app-section="notifications">
@@ -26486,7 +26680,7 @@ ${privateContent ? filterSettingsHTML() : sidebarPrivateSettingsHTML("filters")}
 			results.replaceChildren(...chips);
 			results.hidden = !chips.length;
 			status.hidden = !query || Boolean(chips.length);
-			status.textContent = status.hidden ? "" : loading ? "Loading topics…" : "No matching topics.";
+			status.textContent = status.hidden ? "" : loading ? "Loading topics\u2026" : "No matching topics.";
 			if (focused) (chips.find((chip) => chip.dataset.topic === focused) || search).focus({ preventScroll: true });
 		};
 
@@ -27046,7 +27240,7 @@ ${components.map((component) => component.toString()).join("\n")}
 				const status = document.createElement("div");
 				status.className = "settings-section-hint";
 				status.setAttribute("role", "status");
-				status.textContent = `Loading ${title.toLowerCase()}…`;
+				status.textContent = `Loading ${title.toLowerCase()}\u2026`;
 				let active = true;
 				let stopFrame;
 				const actions = section === "collection"
@@ -27055,7 +27249,7 @@ ${components.map((component) => component.toString()).join("\n")}
 
 				const unavailable = () => {
 					if (!active) return;
-					status.textContent = `${title} couldn’t load on this page.`;
+					status.textContent = `${title} couldn\u2019t load on this page.`;
 					const empty = document.createElement("div");
 					if (section !== "account") empty.innerHTML = sidebarSettingsMarkup(section, false);
 					empty.querySelector("#settings-blocked-section")?.removeAttribute("id");
@@ -27242,7 +27436,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			const radius =
 				designerDraft?.radius ??
 				normalizeButtonRadius(settings.buttonRadius, settings.buttonShape);
-			const accent = activeAccent(detectDarkMode());
+			const accent = sidebarToggleColors(designerDraft?.color ?? accentPreference);
 			const width = previewPage.clientWidth;
 			const height = previewPage.clientHeight;
 			const pad = 4;
@@ -27259,10 +27453,8 @@ ${components.map((component) => component.toString()).join("\n")}
 			preview.style.height = `${size}px`;
 			preview.style.fontSize = `${buttonFontSizeFor(size)}px`;
 			preview.style.borderRadius = `${radius}%`;
-			preview.style.background = designerDraft?.color ?? accent.accent;
-			preview.style.color = designerDraft?.color
-				? readableInk(parseHexColor(designerDraft.color))
-				: accent.ink;
+			preview.style.background = accent.accent;
+			preview.style.color = accent.ink;
 			preview.style.boxShadow = BUTTON_VARIANTS.active.boxShadow;
 
 			if (shadow.activeElement !== previewMark) {
@@ -27347,17 +27539,18 @@ ${components.map((component) => component.toString()).join("\n")}
 			if (check !== button._accountCheck || input.disabled) return;
 			if (source === "x" && status === "signed-in") xLoginRestricted = false;
 			const state = source === "x" && xLoginRestricted ? "restricted" : !input.checked ? "disabled"
+				: source === "hn" && status !== "signed-in" ? "unknown"
 				: ["signed-in", "restricted", "verification"].includes(status) ? status : "signed-out";
 			input.indeterminate = state === "signed-out";
 			const reload = source === "x" && state === "signed-in" && xSearchReloadFailed;
 			const name = getSource(source).label;
-			const label = reload ? "X couldn’t load search results." : state === "signed-in" ? name + " account, signed in"
+			const label = reload ? "X couldn\u2019t load search results." : state === "signed-in" ? name + " account, signed in"
 				: state === "restricted" ? "X reported an account restriction."
 				: state === "verification" ? "Verify your account on X."
 				: state === "disabled" ? "Enable and sign in to " + name : "Sign in to " + name;
 			button.dataset.accountState = reload ? "reload" : state;
-			const warning = Boolean(settingsPanel.querySelector('[data-source-account]:not([data-account-state="signed-in"], [data-account-state="disabled"])'));
-			for (const target of shadow.querySelectorAll('#settings-toggle, [data-settings-section="content"]')) {
+			const warning = Boolean(settingsPanel.querySelector('[data-source-account]:not([data-account-state="signed-in"], [data-account-state="unknown"], [data-account-state="disabled"], [data-source-account="x"][data-account-state="signed-out"])'));
+			for (const target of shadow.querySelectorAll('#sidebar-more, #settings-toggle, [data-settings-section="content"]')) {
 				target.toggleAttribute("data-source-warning", warning);
 				if (warning) target.setAttribute("aria-description", "A source account needs attention");
 				else target.removeAttribute("aria-description");
@@ -27385,6 +27578,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			const settings = await GM.getValue(STORAGE.settings, {}) || {};
 			if (events !== contentEvents || pendingWrite !== settingsWrite || !settingsPanel.isConnected) return;
 			applySourceChoices(settings);
+			if (sidebarUI?.sidebarComposer && sidebarUI.shadow === shadow) updateSidebarReplies(sidebarUI);
 			syncSettingsFrontPage?.(settings, { sourcesOnly: true });
 		};
 
@@ -27406,7 +27600,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			const denied = enabled && Notification.permission === "denied";
 			permission.hidden = !enabled || denied || (settings.webWatchAlerts && Notification.permission === "granted");
 			watchStatus.hidden = !denied;
-			watchStatus.textContent = denied ? "Allow notifications for Backchannel in your browser’s site settings." : "";
+			watchStatus.textContent = denied ? "Allow notifications for Backchannel in your browser\u2019s site settings." : "";
 		};
 		permission.querySelector("button").onclick = async () => {
 			if (!canNotify) return;
@@ -27568,7 +27762,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			};
 		}
 
-		const changeSource = async (sourceInput, enabled, reconnect = false) => {
+		const changeSource = async (sourceInput, enabled, reconnect = false, accountAction = false) => {
 			if (sourceInput.disabled) return;
 			const source = sourceInput.dataset.source;
 			const previous = !enabled || reconnect;
@@ -27584,26 +27778,37 @@ ${components.map((component) => component.toString()).join("\n")}
 				if (focused) progress.focus({ preventScroll: true });
 			}
 			try {
-				const requiresSignIn = enabled && Object.hasOwn(providerLogin, source);
-				if (requiresSignIn) {
-					const result = await requestProviderSignIn(source);
+				const checkOnly = source === "hn" && !accountAction;
+				let connected = false;
+				let guest = false;
+				if (enabled && Object.hasOwn(providerLogin, source)) {
+					const result = await requestProviderSignIn(source, { checkOnly });
+					connected = result === "signed-in";
 					if (source === "x") xLoginRestricted = result === "restricted";
-					if (result !== "signed-in") {
+					guest = !connected && !previous && result !== "restricted" && Boolean(getSource(source)?.accountOptional);
+					if (!connected && !checkOnly && !guest) {
 						sourceInput.checked = previous;
 						return;
 					}
 				}
-				const saved = await saveSettings({ sources: { [source]: enabled } }, requiresSignIn ? [source] : []);
+				const saved = await saveSettings({ sources: { [source]: enabled } }, connected ? [source] : [], guest ? [source] : []);
 				if (source === "x") {
 					xLoginRestricted = false;
 					xSearchReloadFailed = false;
 				}
 				sourceInput.checked = Boolean(saved.sources[source]);
+				if (source === "hn") {
+					voteLinkCache.clear();
+					rememberedAuthVerdicts.delete(source);
+					if (connected) await rememberAuthFromResult(source, { ok: true });
+					else if (enabled) checkHNAccount().catch(console.error);
+				}
+				refreshAccountBadges();
 				syncSettingsFrontPage?.(saved, { sourcesOnly: true });
 			} catch {
 				const saved = await load(STORAGE.settings, { sources: { [source]: previous } });
 				sourceInput.checked = Boolean(saved?.sources?.[source]);
-				showToast("Couldn’t save the source preference.", { kind: "system" });
+				showToast("Couldn\u2019t save the source preference.", { kind: "system" });
 				return;
 			} finally {
 				const restoreFocus = shadow.activeElement === progress;
@@ -27623,11 +27828,12 @@ ${components.map((component) => component.toString()).join("\n")}
 			const input = button.closest(".source-line")?.querySelector("input[data-source]");
 			if (!input || input.disabled) return;
 			const state = button.dataset.accountState;
-			if (!input.checked || state === "signed-out") {
-				changeSource(input, true, input.checked).catch(console.error);
+			if (!input.checked || state === "signed-out" || state === "unknown") {
+				changeSource(input, true, input.checked, true).catch(console.error);
 				return;
 			}
-			const destination = button.dataset.sourceAccount === "reddit" ? "https://www.reddit.com/settings/account"
+			const destination = button.dataset.sourceAccount === "hn" ? HN_ORIGIN + "/news"
+				: button.dataset.sourceAccount === "reddit" ? "https://www.reddit.com/settings/account"
 				: state === "verification" ? "https://x.com/account/access"
 				: state === "signed-in" ? "https://x.com/logout" : "https://x.com/settings/account";
 			window.open(destination, "_blank", "noopener,noreferrer");
@@ -28051,11 +28257,15 @@ ${components.map((component) => component.toString()).join("\n")}
 				if (section === "content") {
 					contentEvents = new AbortController();
 					const refresh = () => refreshSourceChoices().catch(console.error);
-					window.addEventListener("focus", refresh, { signal: contentEvents.signal });
+					const verify = () => {
+						refresh();
+						if (!document.hidden) checkHNAccount().catch(console.error);
+					};
+					window.addEventListener("focus", verify, { signal: contentEvents.signal });
 					document.addEventListener("visibilitychange", refresh, { signal: contentEvents.signal });
 					const timer = window.setInterval(refresh, 2000);
 					contentEvents.signal.addEventListener("abort", () => window.clearInterval(timer), { once: true });
-					refresh();
+					verify();
 					Promise.resolve(syncArticleLanguage()).catch(console.error);
 					topicFilters.refresh().catch(console.error);
 				}
@@ -28534,7 +28744,8 @@ ${components.map((component) => component.toString()).join("\n")}
 :is(#panel,#app) .comment-more:is(:hover,:focus-visible,[aria-expanded=true]) {color:var(--accent);background:rgba(var(--accent-rgb),.1);}
 .sidebar-comment-menu .app-row-item, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item {display:flex;align-items:center;gap:8px;}
 .sidebar-comment-menu .app-row-item svg, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item svg {flex:none;color:inherit;}
-.sidebar-comment-menu {position:fixed;inset:auto;margin:0;overflow:auto;max-height:calc(100dvh - 16px);}
+.dropdown.sidebar-comment-menu {position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:0;overflow:auto;max-height:calc(100dvh - 16px);border-radius:14px;}
+.sidebar-comment-menu .app-row-item {white-space:normal;overflow-wrap:anywhere;}
 .sidebar-comment-menu .dropdown-item:is(:hover,:focus-visible) {background:var(--accent);color:var(--accent-ink);outline:none;}
 :is(#app,#panel.floating-panel) [data-branch] .comment-vote-slot {
 	flex:0 0 20px;
@@ -28594,9 +28805,147 @@ ${components.map((component) => component.toString()).join("\n")}
 :is(#panel,#app) .comment[data-branch]:has(> .comment-layout > .comment-main > .comment-content.hidden) > .children {display:none;}
 `;
 
+	const DISCUSSION_PANEL_CSS = `
+#panel.floating-panel #sidebar-more-menu:has(#hide-menu:not([hidden])) > :not(#hide-menu),
+#panel.floating-panel #sidebar-more-menu #hide-menu[hidden],
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources) .source-level[hidden],
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources[data-nested] :is(.choice-sub > .source-next,.source-failures > .choice-head,.source-menu-actions) {display:none;}
+#panel.floating-panel #sidebar-more-menu #hide-menu {
+	position:static;
+	width:100%;
+	min-width:0;
+	max-width:100%;
+	box-shadow:none;
+	border:none;
+	background:none;
+	padding:0;
+}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources {width:208px;padding:4px;}
+:is(#panel.floating-panel, #app .reader-discussion-head) .page-sort .dropdown-item {line-height:16px;}
+#panel.floating-panel #sidebar-more-menu .dropdown-item:not([hidden]),
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.source-next,.menu-back,.source-menu-option,.discussion-thread-link,.source-menu-actions button:not([hidden])) {
+	display:flex;
+	align-items:center;
+	justify-content:flex-start;
+	gap:6px;
+	box-sizing:border-box;
+	width:100%;
+	min-width:0;
+	min-height:0;
+	padding:5px 8px;
+	margin:0;
+	background:none;
+	border:0;
+	border-radius:4px;
+	cursor:pointer;
+	font:12px/16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+	white-space:normal;
+	overflow-wrap:anywhere;
+	text-decoration:none;
+	color:var(--surface-text);
+}
+#panel.floating-panel #sidebar-more-menu .dropdown-item svg,
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(svg,.app-sync-glyph),
+#panel.floating-panel .sidebar-comment-menu .app-row-item svg {width:14px;height:14px;flex:none;}
+#panel.floating-panel #sidebar-more-menu .dropdown-item:is(:hover,:focus-visible):not([disabled]),
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.source-next,.menu-back,.discussion-thread-link,.source-menu-actions button:enabled):is(:hover,:focus-visible),
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.source-menu-row,.source-group-head):is(:hover,:has(:focus-visible)) {
+	background:var(--control-active,var(--accent));
+	color:var(--control-ink,var(--accent-ink));
+}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.source-menu-row,.source-group-head) {padding:0;min-height:0;border-radius:4px;color:var(--surface-text);}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.source-menu-option,.source-menu-count) {color:inherit;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .source-menu-row .source-menu-count {margin-right:9px;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .source-menu-entry:hover {background:none;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .source-failures:has(.source-level:not([hidden])) {border:0;margin:0;padding:0;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources[data-nested] .source-failures:not(:has(.source-level:not([hidden]))) {display:none;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .choice-label {text-align:left;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources :is(.menu-back,.source-next) .choice-label {white-space:normal;}
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .choice-head {margin:6px 8px 2px;}
+#panel.floating-panel #sidebar-more-menu #settings-toggle[data-source-warning]::after {position:static;margin-left:auto;box-shadow:none;}
+:is(#panel.floating-panel, #app) :is(#sidebar-more-menu,#source-menu,#app-topic-discussion-sources) .menu-back {font-weight:650;}
+#panel.floating-panel #hide-site::after,
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources) .source-next::after,
+:is(#panel.floating-panel, #app .sidebar-sources) .menu-back::before {
+	content:"";
+	width:6px;
+	height:6px;
+	flex:none;
+	border:solid;
+	border-width:0 1.5px 1.5px 0;
+	transform:rotate(-45deg);
+	margin-inline-start:auto;
+}
+:is(#panel.floating-panel, #app .sidebar-sources) .menu-back::before {transform:rotate(135deg);margin-inline:3px;}
+#panel.floating-panel #sidebar-more-menu .menu-back,
+:is(#panel.floating-panel, #app) :is(#source-menu, #app-topic-discussion-sources).sidebar-sources .menu-back {border-bottom:1px solid var(--border-soft);border-radius:0;margin-bottom:4px;}
+@media (prefers-reduced-motion:no-preference) {
+	:is(#panel.floating-panel, #app .sidebar-sources) :is(.source-level,#hide-menu):not([hidden]) {animation:sidebar-level-in .16s ease-out;}
+	@keyframes sidebar-level-in {from {opacity:.4;transform:translateX(8px);}}
+}
+#panel.floating-panel.is-sheet #sheet-grabber,
+#app .discussion-grabber {
+	display:grid;
+	place-items:center;
+	flex:none;
+	width:100%;
+	height:44px;
+	margin-bottom:-6px;
+	padding:0 0 6px;
+	background:none;
+	color:var(--meta);
+	border:0;
+	cursor:grab;
+	overscroll-behavior:none;
+	-webkit-touch-callout:none;
+	touch-action:none;
+	user-select:none;
+	-webkit-user-select:none;
+}
+#sheet-grabber::before, #app .discussion-grabber::before {content:"";width:42px;height:5px;background:currentColor;opacity:.45;border-radius:4px;}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) :is(.sidebar-extended-link,#filter-banner.article-quote-banner) {
+	box-sizing:border-box;
+	min-width:0;
+	margin:10px 0;
+	padding:8px 12px 10px;
+	border:0;
+	background:rgba(var(--accent-rgb),.09);
+	border-radius:12px;
+	font:13px/1.4 var(--app-ui-font);
+	overflow-wrap:anywhere;
+	color:var(--text);
+}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) :is(.article-quote-banner #clear-filter,.sidebar-topic-dismiss) {
+	order:1;
+	flex:none;
+	display:grid;
+	place-items:center;
+	box-sizing:border-box;
+	width:20px;
+	height:20px;
+	padding:0;
+	border:0;
+	border-radius:50%;
+	background:color-mix(in srgb,var(--text) 9%,transparent);
+	box-shadow:none;
+	color:var(--text);
+	cursor:pointer;
+	position:relative;
+}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) :is(.article-quote-banner #clear-filter,.sidebar-topic-dismiss) svg {display:block;width:16px;height:16px;}
+:is(#panel.floating-panel.is-touch, #app #panel.is-touch) :is(.article-quote-banner #clear-filter,.sidebar-topic-dismiss)::after {content:"";position:absolute;inset:-7px;}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) :is(.sidebar-topic-back,.article-quote-banner #clear-filter,.sidebar-topic-dismiss):is(:hover,:focus-visible,:active) {
+	background:var(--control-active,var(--accent));
+	color:var(--control-ink,var(--accent-ink));
+}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) #filter-banner.article-quote-banner {background:color-mix(in srgb,var(--text) 6%,transparent);}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) .article-quote-banner .filter-banner-quote {margin:5px 0 1px;padding-left:10px;color:var(--text);border-left:3px solid var(--accent);font:italic 14px/1.45 Georgia,serif;}
+:is(#panel.floating-panel, #app #panel.app-docked.is-sheet) .article-quote-banner .app-discussion-byline {color:var(--meta);}
+`;
+
 	const SIDEBAR_PANEL_CSS = `
 #panel.floating-panel {
-	--control:30px;
+	--control:28px;
 	--panel-gap:10px;
 	--glass:color-mix(in srgb,var(--surface) 88%,transparent);
 	--inset:inset 0 1px 0 #ffffff35,0 1px 3px #0001,0 3px 10px #00000008;
@@ -28617,81 +28966,168 @@ ${components.map((component) => component.toString()).join("\n")}
 		backdrop-filter:blur(28px) saturate(140%);
 	}
 }
+:host(.${DARK_CLASS}) #panel.floating-panel {
+	--control-active:color-mix(in srgb,var(--accent) 55%,black);
+	--control-ink:white;
+}
 #panel.floating-panel > header {
 	--header-text:var(--text);
 	--header-bg:var(--bg);
 	--subtitle-stage:var(--meta);
 	flex:none;
-	gap:4px;
+	gap:5px;
+	padding:10px;
 	background:transparent;
-	padding:9px 10px 4px 15px;
-	color:var(--text);
-}
-#panel.floating-panel .header-title {padding:0;}
-#panel.floating-panel > header .header-wordmark .wordmark-root {font-size:14px;letter-spacing:-.35px;color:var(--accent);}
-#panel.floating-panel:not(.browsing,.trail-elsewhere) .wordmark-tail {display:none;}
-#panel.floating-panel .header-subtitle {white-space:nowrap;text-overflow:ellipsis;color:var(--meta);}
-#panel.floating-panel > header .header-actions > :is(button,.hide-control button),
-#panel.floating-panel #sidebar-article-actions button {
-	width:var(--control);
-	height:var(--control);
-	color:var(--text);
-}
-#panel.floating-panel > header .header-actions button[aria-pressed="true"]:enabled {background:rgba(var(--accent-rgb),.13);color:var(--accent);}
-#panel.floating-panel #hide-site .hide-caret {right:2px;bottom:4px;}
-#panel.floating-panel:not(.browsing) #sidebar-discussion-tools {
-	display:grid;
-	grid-template-columns:var(--control) 1fr var(--control);
-	align-items:center;
-	gap:0 8px;
-	height:auto;
-	padding:6px 12px 9px;
 	border-bottom:1px solid var(--border-soft);
-}
-#panel.floating-panel #minimize,
-#panel.floating-panel .app-discussion-meta .page-header-disclosure,
-#panel.floating-panel #comment-sort {
-	border:1px solid color-mix(in srgb,var(--text) 10%,transparent);
-	background:var(--glass);
 	color:var(--text);
-	box-shadow:var(--inset);
-	border-radius:999px;
-	box-sizing:border-box;
-	height:var(--control);
-	width:var(--control);
 }
-#panel.floating-panel #minimize {grid-area:1 / 1;}
-#panel.floating-panel #sidebar-discussion-meta {grid-area:1 / 3;}
-#panel.floating-panel .page-header-disclosure:is(.is-filtered,[aria-expanded="true"]) {color:var(--accent);background:rgba(var(--accent-rgb),.15);}
-#panel.floating-panel .discussion-switch {
-	grid-area:1 / 2;
+#panel.floating-panel .header-title, #panel.floating-panel :is(.page-sort-label,#comment-sort > span) {
+	position:absolute;
+	clip-path:inset(50%);
+	width:1px;
+	height:1px;
+	overflow:hidden;
+}
+#panel.floating-panel > header > .header-actions {gap:5px;margin-left:auto;}
+#panel.floating-panel:not(.browsing) #sidebar-discussion-tools {
 	display:flex;
-	justify-self:center;
-	border-radius:99px;
-	background:color-mix(in srgb,var(--text) 8%,transparent);
-	padding:3px;
-	width:min(100%,202px);
+	position:static;
+	gap:5px;
+	align-items:center;
+	justify-content:flex-end;
+	flex:1;
+	min-width:0;
+	height:auto;
+	padding:0;
+	border:0;
+}
+#panel.floating-panel .discussion-switch {
+	display:flex;
+	flex:0 1 156px;
+	min-width:0;
+	margin-right:auto;
+	padding:2px;
 	box-sizing:border-box;
+	border-radius:9px;
+	background:color-mix(in srgb,var(--text) 8%,transparent);
 }
 #panel.floating-panel .discussion-switch button {
 	flex:1;
-	width:auto;
-	height:calc(var(--control) - 6px);
+	height:calc(var(--control) - 4px);
 	min-width:0;
-	padding:0;
-	font:550 12px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;
+	padding:0 3px;
+	border:0;
+	border-radius:7px;
+	background:none;
+	font:600 12px/1.2 var(--app-ui-font);
 	color:var(--text);
 }
-#panel.floating-panel .discussion-switch button[aria-pressed="true"] {background:var(--accent);color:var(--accent-ink);box-shadow:var(--inset);}
+#panel.floating-panel .discussion-switch button[aria-pressed="true"] {background:var(--control-active,var(--accent));color:var(--control-ink,var(--accent-ink));box-shadow:var(--inset);}
 #panel.floating-panel .discussion-switch:has(#discussion-notes[hidden]) {background:none;}
-#panel.floating-panel .discussion-switch:has(#discussion-notes[hidden]) button {color:var(--text);box-shadow:none;background:none;font-weight:650;cursor:default;}
-#panel.floating-panel #sidebar-discussion-sort {grid-area:2 / 1 / 3 / 4;justify-self:start;}
-#panel.floating-panel .sidebar-extended-link {grid-area:2 / 2 / 3 / 4;justify-self:end;margin:8px 0 0;}
-#panel.floating-panel .page-sort {margin-top:8px;font-size:12px;}
-#panel.floating-panel .page-sort-label {position:absolute;clip-path:inset(50%);}
-#panel.floating-panel #comment-sort {width:auto;height:26px;padding:0 10px;font-weight:550;}
-#panel.floating-panel #comment-sort-value::before {content:"Sort: ";}
-#panel.floating-panel .page-sort .settings-select-menu {max-height:calc(var(--panel-height,100dvh) - 165px);overflow:auto;}
+#panel.floating-panel .discussion-switch:has(#discussion-notes[hidden]) button {text-align:left;color:var(--text);box-shadow:none;background:none;font-weight:650;cursor:default;}
+#panel.floating-panel #sidebar-discussion-tools > span:empty,
+#panel.floating-panel #comment-sort::after,
+#panel.floating-panel:is(.topic-view,:has(#discussion-notes[aria-pressed="true"])) #sidebar-compose-toggle,
+#panel.floating-panel .reader-comment-vote {display:none;}
+#panel.floating-panel .page-sort {margin:0;}
+#panel.floating-panel #comment-sort {gap:0;}
+#panel.floating-panel .page-sort .settings-select {min-width:0;}
+#panel.floating-panel .page-sort .settings-select-menu {left:auto;right:0;max-height:calc(var(--panel-height,100dvh) - 85px);overflow:auto;}
+#panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle):not([hidden]) {
+	display:inline-flex;
+	align-items:center;
+	justify-content:center;
+	flex:none;
+	width:var(--control);
+	height:var(--control);
+	min-width:0;
+	padding:0;
+	border:1px solid color-mix(in srgb,var(--text) 10%,transparent);
+	background:linear-gradient(to bottom,#ffffff16,transparent 60%),var(--glass);
+	-webkit-backdrop-filter:var(--button-blur,blur(18px) saturate(140%));
+	backdrop-filter:var(--button-blur,blur(18px) saturate(140%));
+	color:var(--text);
+	box-shadow:var(--inset);
+	border-radius:50%;
+	box-sizing:border-box;
+	cursor:pointer;
+}
+#panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle) svg {width:16px;height:16px;flex:none;}
+#panel.floating-panel > header #minimize svg {width:13px;height:13px;}
+#panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle):is(:hover,:focus-visible,[aria-expanded="true"],.is-filtered):enabled {
+	background:var(--control-active,var(--accent));
+	color:var(--control-ink,var(--accent-ink));
+}
+#panel.floating-panel #sidebar-more-menu {
+	position:absolute;
+	top:calc(100% - 4px);
+	right:8px;
+	width:min(224px,95%);
+	min-width:0;
+	box-sizing:border-box;
+	overflow-wrap:anywhere;
+	max-height:calc(var(--panel-height,100dvh) - 90px);
+	overflow:auto;
+	z-index:10;
+	border-radius:14px;
+	box-shadow:0 5px 22px #0002;
+}
+#panel.floating-panel.browsing .sidebar-extended-link {display:none;}
+#panel.floating-panel .sidebar-extended-link > div {
+	display:flex;
+	align-items:center;
+	justify-content:space-between;
+	gap:6px;
+	font:550 11px/1.45 var(--app-ui-font);
+	color:var(--meta);
+}
+#panel.floating-panel .sidebar-topic-link {
+	display:block;
+	margin:3px 0 0;
+	padding:0;
+	background:none;
+	border:none;
+	font:650 15px/1.3 var(--app-ui-font);
+	text-align:left;
+	overflow-wrap:anywhere;
+	cursor:pointer;
+	color:var(--accent);
+}
+#panel.floating-panel .sidebar-topic-link:is(:hover,:focus-visible) {text-decoration:underline;}
+#panel.floating-panel .sidebar-topic:not(:has(.sidebar-topic-alert)) {padding:10px 0 6px;gap:10px;min-width:0;}
+#panel.floating-panel .sidebar-topic-back {
+	display:flex;
+	align-items:center;
+	gap:6px;
+	width:100%;
+	padding:7px 10px;
+	border:0;
+	border-radius:9px;
+	background:rgba(var(--accent-rgb),.09);
+	color:var(--accent);
+	font:550 12px/1.35 var(--app-ui-font);
+	text-align:left;
+	cursor:pointer;
+}
+#panel.floating-panel .sidebar-topic-back::before {
+	content:"";
+	width:6px;
+	height:6px;
+	flex:none;
+	margin-inline:2px;
+	border:solid currentColor;
+	border-width:0 0 1.5px 1.5px;
+	transform:rotate(45deg);
+}
+@container (max-width:355px) {
+	#panel.floating-panel > header :is(.header-actions,#sidebar-discussion-tools) {--control:27px;gap:3px;}
+	#panel.floating-panel .discussion-switch button {font-size:11px;flex:1 0 auto;}
+}
+@container (max-width:300px) {
+	#panel.floating-panel > header {padding-inline:6px;gap:3px;}
+	#panel.floating-panel > header :is(.header-actions,#sidebar-discussion-tools) {--control:24px;gap:2px;}
+	#panel.floating-panel .discussion-switch button {font-size:10px;padding-inline:1px;}
+}
 #panel.floating-panel :is(#source-menu,.settings-select-menu,.hide-menu) {border-radius:14px;box-shadow:0 5px 22px #0002;}
 #panel.floating-panel :is(button,a):focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
 #panel.floating-panel .header-actions button:enabled:active {opacity:.65;}
@@ -28725,7 +29161,6 @@ ${components.map((component) => component.toString()).join("\n")}
 #panel.floating-panel.is-sheet {
 	inset:auto auto var(--sheet-offset,0px) 0;
 	width:var(--sheet-width,100vw) !important;
-	height:var(--panel-height);
 	min-width:0;
 	max-width:none;
 	border-radius:26px 26px 0 0;
@@ -28734,43 +29169,162 @@ ${components.map((component) => component.toString()).join("\n")}
 	padding-inline:env(safe-area-inset-left) env(safe-area-inset-right);
 }
 #panel.floating-panel.is-sheet #resize-handle {display:none;}
-#panel.floating-panel.is-sheet #sidebar-discussion-tools {padding-top:4px;}
-#panel.floating-panel.is-sheet .header-actions #browse-home-sync svg {width:20px;height:20px;}
-#panel.floating-panel.is-sheet #sheet-grabber {
-	display:grid;
-	place-items:center;
-	flex:none;
-	height:22px;
-	padding:0;
-	background:none;
-	color:var(--meta);
-	border:0;
-	cursor:grab;
-	touch-action:none;
-	user-select:none;
-	-webkit-user-select:none;
-}
-#sheet-grabber::before {content:"";width:36px;height:5px;background:currentColor;opacity:.45;border-radius:4px;}
 #panel.is-sheet > header {padding-top:0;}
 #panel.floating-panel.is-sheet #sheet-grabber:active {cursor:grabbing;}
-#panel.floating-panel.is-touch {--control:36px;font-size:15px;}
-#panel.floating-panel.is-touch .discussion-switch button {font-size:13px;}
-#panel.floating-panel.is-touch #comment-sort {font-size:13px;height:30px;}
+#panel.floating-panel.is-touch {--control:32px;font-size:15px;}
 #panel.floating-panel.is-touch :is(.comment-attribution,.app-discussion-byline) {font-size:12px;}
 #panel.floating-panel.is-touch .comment-attribution .toggle {width:26px;height:26px;}
 #panel.floating-panel.is-touch .comment-attribution-actions {font-size:11px;}
 @media (prefers-reduced-transparency:reduce), (prefers-contrast:more) {
-	#panel.floating-panel:not(.app-docked) {background:var(--bg);--glass:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;}
-}
-@media (prefers-reduced-motion:no-preference) {
-	#panel.is-sheet.is-snapping {transition:height .26s cubic-bezier(.2,.85,.32,1);}
+	#panel.floating-panel:not(.app-docked) {background:var(--bg);--glass:var(--surface);--button-blur:none;-webkit-backdrop-filter:none;backdrop-filter:none;}
 }
 `;
+
+	function wireSidebarTitlebar(panel, ui) {
+		const get = id => ui.shadow.getElementById(id);
+		const header = panel.querySelector("header");
+		const actions = header.querySelector(".header-actions");
+		const tools = get("sidebar-discussion-tools");
+		tools.classList.remove("header-actions");
+		tools.prepend(tools.querySelector(".discussion-switch"));
+		const compose = get("sidebar-compose-toggle");
+		compose.hidden = true;
+		compose.innerHTML = DISCUSSION_COMPOSE_ICON;
+		compose.title = "Write a comment";
+		compose.setAttribute("aria-label", compose.title);
+		tools.insertBefore(compose, get("sidebar-discussion-sort"));
+		header.insertBefore(tools, actions);
+		get("minimize").title = "Close Sidebar";
+		get("minimize").setAttribute("aria-label", "Close Sidebar");
+		get("settings-toggle").insertAdjacentHTML("beforebegin", `<button id="sidebar-more" type="button" aria-label="More" title="More" aria-haspopup="menu" aria-controls="sidebar-more-menu" aria-expanded="false">${MORE_ICON}</button>`);
+		const more = get("sidebar-more");
+		const menu = document.createElement("div");
+		menu.id = "sidebar-more-menu";
+		menu.className = "dropdown";
+		menu.setAttribute("role", "menu");
+		menu.setAttribute("aria-label", "More");
+		menu.hidden = true;
+		header.append(menu);
+		const item = (id, label, icon = "") => {
+			const node = get(id);
+			node.className = "dropdown-item";
+			node.setAttribute("role", "menuitem");
+			if (icon) node.innerHTML = commentActionIcon(icon);
+			node.append(label);
+			menu.append(node);
+		};
+		menu.append(get("sidebar-article-actions"));
+		const refresh = get("browse-home-sync");
+		refresh.replaceChildren(refresh.querySelector("svg"));
+		refresh.removeAttribute("title");
+		refresh.setAttribute("aria-label", "Refresh");
+		item("browse-home-sync", "Refresh");
+		item("hide-site", "Hide Sidebar", "hide");
+		actions.querySelector(".hide-control").remove();
+		const hide = get("hide-menu");
+		hide.setAttribute("aria-label", "Hide Sidebar");
+		hide.insertAdjacentHTML("afterbegin", '<button type="button" role="menuitem" class="dropdown-item menu-back" id="hide-back">Hide Sidebar</button>');
+		menu.append(hide);
+		const back = get("hide-back");
+		back.onclick = event => {
+			event.stopPropagation();
+			get("hide-site").click();
+			get("hide-site").focus({ preventScroll: true });
+		};
+		get("hide-site").addEventListener("click", () => queueMicrotask(() => {
+			if (!hide.hidden) back.focus({ preventScroll: true });
+		}));
+		menu.insertAdjacentHTML("beforeend", '<div class="dropdown-rule"></div>');
+		item("sidebar-library", "Queue and Collection");
+		item("browse-toggle", "Open Front Pages", "open");
+		menu.insertAdjacentHTML("beforeend", '<div class="dropdown-rule" role="separator"></div>');
+		item("settings-toggle", "Settings");
+		get("settings-toggle").setAttribute("aria-label", "Settings");
+		const close = () => {
+			menu.hidden = true;
+			more.setAttribute("aria-expanded", "false");
+			get("hide-menu").hidden = true;
+			get("hide-site").classList.remove("is-open");
+			get("hide-site").setAttribute("aria-expanded", "false");
+			document.removeEventListener("pointerdown", outside, true);
+			document.removeEventListener("keydown", onKey, true);
+		};
+		const outside = event => {
+			if (!event.composedPath().includes(ui.shadow.host)) close();
+		};
+		more.onclick = event => {
+			if (!menu.hidden) return close();
+			menu.hidden = false;
+			more.setAttribute("aria-expanded", "true");
+			document.addEventListener("pointerdown", outside, true);
+			document.addEventListener("keydown", onKey, true);
+			if (!event.detail) menu.querySelector(".dropdown-item:not([hidden]):enabled")?.focus();
+		};
+		ui.shadow.addEventListener("click", event => {
+			if (menu.hidden || more.contains(event.target) || back.contains(event.target) || get("hide-site").contains(event.target)) return;
+			if (!menu.contains(event.target) || event.target.closest(".dropdown-item")) close();
+		}, true);
+		const onKey = event => {
+			if (menu.hidden) return;
+			if (event.key === "Escape" || (event.key === "ArrowLeft" && !hide.hidden)) {
+				event.preventDefault();
+				event.stopPropagation();
+				if (!hide.hidden) return back.click();
+				close();
+				more.focus();
+			} else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+				event.preventDefault();
+				const items = [...menu.querySelectorAll(".dropdown-item:not(:disabled)")].filter(node => node.getClientRects().length);
+				const i = items.indexOf(ui.shadow.activeElement);
+				items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+			}
+		};
+		header.addEventListener("focusout", event => {
+			if (!menu.hidden && event.relatedTarget && !header.contains(event.relatedTarget)) close();
+		});
+		return close;
+	}
 
 	function wireSidebarPanel(panel, ui) {
 		const grabber = ui.shadow.getElementById("sheet-grabber");
 		const close = ui.shadow.getElementById("minimize");
-		ui.shadow.getElementById("sidebar-discussion-tools").prepend(close);
+		const closeMore = wireSidebarTitlebar(panel, ui);
+		const stop = wireDiscussionSheet(panel, grabber, close, ui);
+		return () => {
+			stop();
+			closeMore();
+		};
+	}
+
+	function createSheetPaper() {
+		const paper = document.createElement("div");
+		paper.className = "sheet-paper";
+		paper.setAttribute("aria-hidden", "true");
+		let place = null;
+		return (sheet, restore = true) => {
+			if (!sheet) {
+				paper.remove();
+				if (place !== null && restore) window.scrollTo({ top: place, behavior: "instant" });
+				place = null;
+				return;
+			}
+			const view = window.visualViewport;
+			const { zIndex, backgroundColor } = getComputedStyle(sheet);
+			place ??= window.scrollY;
+			if (paper.nextSibling !== sheet) sheet.before(paper);
+			Object.assign(paper.style, { top: "0", left: "0", zIndex, backgroundColor });
+			const origin = paper.getBoundingClientRect();
+			const lap = Math.min(240, sheet.getBoundingClientRect().height / 2);
+			Object.assign(paper.style, {
+				top: `${view.pageTop + view.height - lap - window.scrollY - origin.top}px`,
+				left: `${-origin.left}px`,
+				width: `${window.innerWidth}px`,
+				height: `${lap + window.screen.height / Math.min(1, view.scale)}px`,
+			});
+		};
+	}
+
+	function wireDiscussionSheet(panel, grabber, close, ui, reader = false) {
 		const viewport = window.visualViewport;
 		const touch = navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
 		panel.classList.toggle("is-touch", touch);
@@ -28778,21 +29332,51 @@ ${components.map((component) => component.toString()).join("\n")}
 		let drag = null;
 		let medium, large;
 		let moved = false;
-		const setHeight = height => panel.style.setProperty("--panel-height", height + "px");
+		let motion = null;
+		const header = panel.querySelector("header");
+		const paper = reader ? null : createSheetPaper();
+		const translate = height => `translate3d(0,${large - height}px,0)`;
+		const visibleHeight = () => ((viewport?.height || innerHeight) + (viewport?.offsetTop || 0)
+			- panel.getBoundingClientRect().top) / (Number(panel.style.zoom) || 1);
+		const stopMotion = () => {
+			motion?.cancel();
+			motion = null;
+			panel.style.removeProperty("transform");
+		};
 		const snap = (full, animate = true) => {
+			const height = full ? large : medium;
+			const from = animate && !prefersReducedMotion() ? visibleHeight() : height;
+			stopMotion();
 			expanded = full;
 			grabber.setAttribute("aria-expanded", String(full));
 			grabber.setAttribute("aria-label", full ? "Collapse panel" : "Expand panel");
-			panel.classList.toggle("is-snapping", animate);
-			setHeight(full ? large : medium);
+			header.style.setProperty("--panel-height", height + "px");
+			if (Math.abs(from - height) < 1 || !panel.animate) {
+				panel.style.height = height + "px";
+				return;
+			}
+			panel.style.height = large + "px";
+			const animation = motion = panel.animate([{ transform: translate(from) }, { transform: translate(height) }],
+				{ duration: 210, easing: "cubic-bezier(.2,.85,.32,1)" });
+			animation.finished.then(() => {
+				if (motion !== animation) return;
+				panel.style.height = height + "px";
+				motion = null;
+			}, () => {});
 		};
 		const layout = () => {
 			const scale = Math.min(1, viewport?.scale || 1);
-			const sheet = innerWidth * scale <= 700 || (touch && innerHeight * scale <= 500 && innerWidth * scale < 1000);
+			const sheet = reader ? appIsPhone() : innerWidth * scale <= 700 || (touch && innerHeight * scale <= 500 && innerWidth * scale < 1000);
 			panel.classList.toggle("is-sheet", sheet);
+			if (paper) {
+				const typing = sheet && viewport && viewport.scale <= 1 && viewport.height < innerHeight * .8 && ui.shadow.activeElement;
+				paper(typing ? panel : null);
+			}
 			if (!sheet) {
 				drag = null;
-				panel.style.removeProperty("--panel-height");
+				stopMotion();
+				panel.style.removeProperty("height");
+				header.style.removeProperty("--panel-height");
 				return;
 			}
 			const zoom = Number(panel.style.zoom) || 1;
@@ -28821,23 +29405,32 @@ ${components.map((component) => component.toString()).join("\n")}
 			if (event.key === "Escape") close.click();
 			else snap(event.key === "ArrowUp");
 		};
+		grabber.addEventListener("touchmove", event => {
+			if (event.cancelable && event.touches.length === 1) event.preventDefault();
+		}, { passive: false });
 		grabber.onpointerdown = event => {
 			if (!event.isPrimary || event.button !== 0) return;
 			moved = false;
 			grabber.setPointerCapture(event.pointerId);
-			drag = { id:event.pointerId, start:event.clientY, height:panel.offsetHeight, time:event.timeStamp };
-			panel.classList.remove("is-snapping");
+			drag = { id:event.pointerId, start:event.clientY, height:visibleHeight(), time:event.timeStamp, zoom: Number(panel.style.zoom) || 1 };
+			if (motion) {
+				stopMotion();
+				panel.style.transform = translate(drag.height);
+			}
 		};
 		grabber.onpointermove = event => {
 			if (drag?.id !== event.pointerId) return;
-			const distance = (event.clientY - drag.start) / sidebarZoom;
+			const distance = (event.clientY - drag.start) / drag.zoom;
 			if (!moved && Math.abs(distance) < 4) return;
-			moved = true;
-			setHeight(Math.max(60, Math.min(large, drag.height - distance)));
+			if (!moved) {
+				moved = true;
+				panel.style.height = large + "px";
+			}
+			panel.style.transform = translate(Math.max(60, Math.min(large, drag.height - distance)));
 		};
 		grabber.onpointerup = event => {
 			if (drag?.id !== event.pointerId) return;
-			const distance = (event.clientY - drag.start) / sidebarZoom;
+			const distance = (event.clientY - drag.start) / drag.zoom;
 			const speed = distance / Math.max(1, event.timeStamp - drag.time);
 			const projected = drag.height - distance - Math.max(-180, Math.min(180, speed * 120));
 			drag = null;
@@ -28845,7 +29438,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			if (projected < medium * .7) close.click();
 			else snap(projected >= (medium + large) / 2);
 		};
-		grabber.onlostpointercapture = () => {
+		grabber.onpointercancel = grabber.onlostpointercapture = () => {
 			if (!drag) return;
 			drag = null;
 			snap(expanded);
@@ -28854,6 +29447,10 @@ ${components.map((component) => component.toString()).join("\n")}
 		viewport?.addEventListener("resize", layout);
 		viewport?.addEventListener("scroll", layout);
 		return () => {
+			paper?.(null);
+			stopMotion();
+			panel.style.removeProperty("height");
+			header.style.removeProperty("--panel-height");
 			window.removeEventListener("resize", layout);
 			viewport?.removeEventListener("resize", layout);
 			viewport?.removeEventListener("scroll", layout);
@@ -28930,6 +29527,9 @@ ${components.map((component) => component.toString()).join("\n")}
 	--measure:1215px;
 	--column-max:640px;
 }
+
+.sheet-paper { position:absolute; }
+.sheet-paper + * { clip-path:inset(-100vh 0 0) !important; }
 
 #panel.page-mode {
 	position:static;
@@ -29101,9 +29701,10 @@ ${CHROME_CSS}
 	cursor:pointer;
 	white-space:nowrap;
 }
-#panel.floating-panel #sidebar-discussion-tools .focus-mode-badge {margin-top:8px;}
 .focus-mode-badge svg {width:15px;height:15px;}
 .focus-mode-badge svg:last-child {width:12px;height:12px;}
+#panel.floating-panel #sidebar-discussion-tools .focus-mode-badge {margin-right:auto;}
+#panel.floating-panel #sidebar-discussion-tools .focus-mode-badge ~ :is(.discussion-switch,#sidebar-compose-toggle),
 #panel #sidebar-discussion-tools .focus-mode-badge ~ #sidebar-discussion-sort,
 #panel:has(#discussion-notes[aria-pressed="true"]) #sidebar-discussion-tools .focus-mode-badge,
 #app .reader-discussion-tools > .focus-mode-badge ~ * {display:none!important;}
@@ -29155,7 +29756,7 @@ ${CHROME_CSS}
 }
 
 .filter-banner-author::after {
-	content:" — ";
+	content:" \u2014 ";
 	color:var(--meta);
 }
 
@@ -29872,7 +30473,7 @@ ${CHROME_CSS}
 .text p.comment-quote-promoted::before,
 .app-topic-comment-body blockquote::before,
 .app-topic-comment-body p.comment-quote-promoted::before {
-	content:"❛";
+	content:"\u275b";
 	position:absolute;
 	left:0;
 	top:0;
@@ -30165,6 +30766,7 @@ ${ARTICLE_NOTEPAD_CSS}
 #panel:has(> .article-notepad:not([hidden])) > :is(#comments, .compose-area) {display:none;}
 ${appMode ? APP_CSS + READER_DISCUSSION_CSS : SIDEBAR_SETTINGS_MODAL_CSS + SIDEBAR_HOME_CSS}
 ${docked ? "" : SIDEBAR_PANEL_CSS}
+${DISCUSSION_PANEL_CSS}
 ${DISCUSSION_BRANCH_CSS}
 </style>
 
@@ -30175,7 +30777,7 @@ ${docked ? "" : '<button type="button" id="sheet-grabber" aria-label="Expand pan
 
 ${appMode ? appDiscussionHeaderHTML(`
 <button id="app-discussion-sync-empty" class="app-head-icon" type="button" aria-label="Sync" title="Sync" hidden><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
-<button id="app-bar-compose" class="app-head-icon" type="button" aria-label="Comment and note composer" aria-expanded="false" title="Comment and note composer" hidden>${APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>')}</button>
+<button id="app-bar-compose" class="app-head-icon" type="button" aria-label="Comment and note composer" aria-expanded="false" title="Comment and note composer" hidden>${DISCUSSION_COMPOSE_ICON}</button>
 `) : headerHTML({ subtitle: true, minimize: !docked, browse: true })}
 ${appMode ? "" : `<div id="sidebar-discussion-tools" class="app-discussion-header app-discussion-actions header-actions">
 <span id="sidebar-discussion-sort" class="app-discussion-sort"></span>
@@ -30379,6 +30981,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		host._cleanup = () => {
 			destroyed = true;
 			stopPanel?.();
+			if (appMode) appState?.sheet?.dispose();
 			closeSettings();
 			flushDrafts();
 			window.removeEventListener("pagehide", flushDrafts);
@@ -30486,7 +31089,10 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		const button = slot.firstElementChild;
 		if (!button) return;
 		button.id = "sidebar-save-page";
-		button.classList.add("app-head-icon");
+		if (slot.closest("#sidebar-more-menu")) {
+			button.classList.add("dropdown-item");
+			button.setAttribute("role", "menuitem");
+		} else button.classList.add("app-head-icon");
 		setActionLabel(button, "save");
 		registerSidebarSaveControls(slot);
 		refreshSaveControls(shadow).catch(console.error);
@@ -30588,7 +31194,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 	}
 	${
 		showComposer
-			? composerHTML({ label: "add comment", placeholder: "Add a comment…" })
+			? composerHTML({ label: "add comment", placeholder: "Add a comment\u2026" })
 			: ""
 	}
 	</td>
@@ -30757,12 +31363,13 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			}
 			const above = anchor.top - top - gap - 8;
 			const below = bottom - anchor.bottom - gap - 8;
-			menu.style.maxWidth = Math.max(0, Math.floor(right - left)) + "px";
+			const zoom = menu.closest(".floating-panel") ? Number(room.style.zoom) || 1 : 1;
+			menu.style.maxWidth = Math.max(0, Math.floor((right - left) / zoom)) + "px";
 			menu.style.transform = "";
 			const box = menu.getBoundingClientRect();
-			const up = menu.scrollHeight + 2 > below && above > below;
+			const up = (menu.scrollHeight + 2) * zoom > below && above > below;
 			menu.classList.toggle("opens-up", up);
-			menu.style.maxHeight = Math.max(0, Math.floor(up ? above : below)) + "px";
+			menu.style.maxHeight = Math.max(0, Math.floor((up ? above : below) / zoom)) + "px";
 			const floating = menu.hasAttribute("popover");
 			const preferred = floating ? anchor.right - box.width : box.left;
 			const x = Math.max(left, Math.min(preferred, right - box.width));
@@ -30770,7 +31377,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 				menu.style.left = x + "px";
 				menu.style.top = (up ? anchor.top - gap - menu.offsetHeight : anchor.bottom + gap) + "px";
 			} else {
-				menu.style.transform = `translateX(${x - box.left}px)`;
+				menu.style.transform = `translateX(${(x - box.left) / zoom}px)`;
 			}
 		});
 	}
@@ -30975,8 +31582,7 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		if (!appState) {
 			const composer = sidebarUI?.sidebarComposer;
 			if (composer) {
-				composer.targets = replyTargets();
-				composer.update();
+				updateSidebarReplies(sidebarUI, replyTargets());
 			}
 			return;
 		}
@@ -31032,11 +31638,9 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 		const field = box.querySelector(".composer-text");
 		const status = box.querySelector(".composer-status");
 		const comment = box.querySelector(".compose-send-comment");
-		const note = box.querySelector(".compose-send-note");
 		let targets = [];
 		let choices = "";
 		let popup = null;
-		let confirmQuote = false;
 		const pad = root.querySelector(".article-notepad");
 		const receivePad = wireArticleNotepad(pad, notepad => send({ notepad }));
 		const say = (message, error = false) => {
@@ -31044,29 +31648,23 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			status.classList.toggle("hidden", !message);
 			status.classList.toggle("error", error);
 		};
-		const choose = wireComposeControls(box, () => {
-			confirmQuote = false;
-			say("");
-		});
+		const choose = wireComposeControls(box, () => say(""));
 		const closePopup = () => {
 			popup?.close();
 			popup = null;
 		};
 		const submit = (target) => {
 			if (!field.isContentEditable || !composeFieldText(field).trim()) return;
-			if (target) {
-				popup = window.open("about:blank", "_blank", "width=760,height=680,resizable=yes,scrollbars=yes");
-				if (!popup) {
-					say("Allow pop-ups to post to the discussion.", true);
-					return;
-				}
+			popup = window.open("about:blank", "_blank", "width=760,height=680,resizable=yes,scrollbars=yes");
+			if (!popup) {
+				say("Allow pop-ups to post to the discussion.", true);
+				return;
 			}
-			const draft = target ? { text: composePostText(field, target.source) } : composeDraft(field);
+			const text = composePostText(field, target.source);
 			setComposeFieldState(field, "disabled", true);
 			syncComposeSendable(box);
-			say(target ? "Posting comment…" : "Saving note…");
-			send({ mode: target ? "comment" : "note", key: target?.key,
-				...(typeof draft === "string" ? { text: draft } : draft), confirmQuote });
+			say("Posting comment\u2026");
+			send({ mode: "comment", key: target.key, text });
 		};
 		field.addEventListener("click", (event) => {
 			if (!event.isTrusted || !field.isContentEditable || root.activeElement === field) return;
@@ -31079,7 +31677,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			root.getSelection().removeAllRanges();
 			root.getSelection().addRange(range);
 		});
-		note.onclick = (event) => { if (event.isTrusted) submit(null); };
 		comment.onclick = (event) => {
 			if (!event.isTrusted || !field.isContentEditable) return;
 			choose(event, () => targets, (target, trigger) => {
@@ -31109,20 +31706,11 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 					box.hidden = open;
 					send({ notepad: { action: open ? "open" : "flush" } });
 				}
-				const { canNote, theme, darkClass, phone, viewportScale, selectedQuote } = data.options;
-				if (selectedQuote && field.dataset.selection !== selectedQuote.id) {
-					field.dataset.selection = selectedQuote.id;
-					const quote = selectedQuote.text.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n";
-					if (field.localName === "textarea") field.value = quote + field.value;
-					else field.prepend(document.createTextNode(quote));
-					field.focus();
-					if (field.isContentEditable) root.getSelection()?.collapse(field, field.childNodes.length);
-				}
+				const { theme, darkClass, phone, viewportScale } = data.options;
 				if (choices !== data.options.choices) closeComposeTargets(box);
 				choices = data.options.choices;
 				targets = data.options.targets;
-				note.hidden = !canNote;
-				setComposeOptions(box, targets, canNote, !canNote && !targets.length);
+				setComposeOptions(box, targets, false, !targets.length);
 				paintSidebarFrameTheme(theme, darkClass);
 				root.body.style.setProperty("--composer-viewport-scale", String(viewportScale));
 				root.body.classList.toggle("is-phone", phone);
@@ -31134,7 +31722,6 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 			if (data.message) say(data.message, data.error);
 			if (!data.done) return;
 			setComposeFieldState(field, "disabled", false);
-			confirmQuote = Boolean(data.confirmQuote);
 			if (data.saved) setComposeFieldDraft(field, "");
 			syncComposeSendable(box);
 		};
@@ -31264,12 +31851,12 @@ ${composeAreaHTML(appMode ? "app" : "sidebar", appMode ? '<div id="app-discussio
 
 	function sidebarComposerDocument(connectKey, readyKey) {
 		const controls = [escapeHTML, markdownAnchor, markdownImage, markdownInline, markdownToHTML, notepadHTML, notepadMarkdown, wireArticleNotepad, closeComposeTargets, composeFieldText, setComposeFieldState, setComposeFieldDraft,
-			composeMarkup, cleanComposeMarkup, composeDraft, commentSupportsComposeFormat, composePostText, syncComposeSendable, setComposeOptions,
+			composeMarkup, cleanComposeMarkup, commentSupportsComposeFormat, composePostText, syncComposeSendable, setComposeOptions,
 			composePlaceholder, wireComposerFormatting, wireComposeControls, wireSidebarComposerClient, paintSidebarFrameTheme, sidebarComposerFrame];
 		return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>${SIDEBAR_COMPOSER_CSS}</style><body class="sidebar-composer app-compose-bar">
-${composeBoxHTML({ canComment: true, canNote: true, placeholder: "" })}${ARTICLE_NOTEPAD_HTML}
+${composeBoxHTML({ canComment: true, canNote: false, placeholder: "" })}${ARTICLE_NOTEPAD_HTML}
 <script>
 let composeTargetsMenu = null;
 const COMPOSE_RICH_TAGS = ${JSON.stringify(COMPOSE_RICH_TAGS)};
@@ -31278,13 +31865,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 </script></body></html>`;
 	}
 
-	function sidebarComposerOptions({ targets, canNote, selectedQuote, notesOpen }, theme, phone, viewportScale) {
+	function sidebarComposerOptions({ targets, canNote, notesOpen }, theme, phone, viewportScale) {
 		return {
 			notesOpen: Boolean(notesOpen && canNote),
-			selectedQuote: selectedQuote && { id: selectedQuote.id, text: selectedQuote.text },
 			targets: targets.map(({ key, source }) => ({ key, source })),
 			choices: targets.length > 1 ? composeCommentChoices(targets) : "",
-			canNote,
 			theme,
 			darkClass: DARK_CLASS,
 			phone,
@@ -31292,30 +31877,13 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 	}
 
-	async function submitSidebarComposition(data, { targets, canNote, ui, context = null, selectedQuote }, reply) {
-		const finish = (message, saved = false, confirmQuote = false) =>
-			reply({ message, saved, error: !saved, confirmQuote, done: true, closePopup: true });
+	async function submitSidebarComposition(data, { targets, ui }, reply) {
+		const finish = (message, saved = false) => reply({ message, saved, error: !saved, done: true, closePopup: true });
 		if (typeof data?.text !== "string" || data.text.length > 20000 || !data.text.trim()) {
 			finish("Write something first.");
 			return;
 		}
 		try {
-			if (data.mode === "note" && canNote) {
-				const note = noteFromComposeDraft(data);
-				if (!note.text && !note.exact) {
-					finish("Write something first.");
-					return;
-				}
-				const anchor = note.exact && selectedQuote?.text.replace(/\s+/g, " ").trim() === note.exact ? selectedQuote : null;
-				if (note.exact && !anchor && !data.confirmQuote && (context || !anchorNoteQuote(note.exact))) {
-					finish("Press note again to keep the quotation without a highlight.", false, true);
-					return;
-				}
-				if (anchor) await writeSidebarSelectionNote(note, anchor, context);
-				else await writeNote(note, context);
-				finish("Note saved.", true);
-				return;
-			}
 			const target = data.mode === "comment" && targets.find((story) => story.key === data.key);
 			if (!target) {
 				finish("Choose an available discussion to comment.");
@@ -31328,7 +31896,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			};
 			const label = getSource(target.source)?.label || "the source";
 			const result = await submitCommentThroughBridge(target.source, target.id, data.text, null,
-				() => reply({ message: `Waiting for sign-in on ${label}…` }), popup);
+				() => reply({ message: `Waiting for sign-in on ${label}\u2026` }), popup);
 			await rememberAuthFromResult(target.source, result).catch(console.error);
 			if (result?.ok) {
 				finish("Comment posted.", true);
@@ -31337,7 +31905,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				finish(commentFailureMessage(result, label));
 			}
 		} catch (error) {
-			finish(data.mode === "note" ? "Couldn’t save your note. Try again." : "Couldn’t post your comment. Try again.");
+			finish("Couldn\u2019t post your comment. Try again.");
 			console.error(error);
 		}
 	}
@@ -31346,7 +31914,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		document.documentElement.lang = "en";
 		document.body.className = "sidebar-composer app-compose-bar";
 		document.body.classList.toggle("is-window", standalone);
-		document.body.innerHTML = composeBoxHTML({ canComment: true, canNote: true, placeholder: "" }) + ARTICLE_NOTEPAD_HTML;
+		document.body.innerHTML = composeBoxHTML({ canComment: true, canNote: false, placeholder: "" }) + ARTICLE_NOTEPAD_HTML;
 		if (!adoptStyle(document, SIDEBAR_COMPOSER_CSS)) {
 			const style = document.createElement("style");
 			style.textContent = SIDEBAR_COMPOSER_CSS;
@@ -31400,17 +31968,44 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		window.visualViewport?.addEventListener("resize", update);
 	}
 
+	async function signedInReplySources(candidates) {
+		const sources = [...new Set(candidates.map(story => story.source))];
+		const signedIn = await Promise.all(sources.map(id => load(sourceAccountKey(id), null)));
+		return new Set(sources.filter((_, i) => signedIn[i] === "signed-in"));
+	}
+
+	function updateSidebarReplies(ui, candidates = ui.sidebarComposer.candidates) {
+		const composer = ui.sidebarComposer;
+		composer.candidates = candidates;
+		const check = composer.check = {};
+		signedInReplySources(candidates).then(sources => {
+			if (ui.sidebarComposer !== composer || composer.check !== check) return;
+			composer.targets = candidates.filter(story => sources.has(story.source));
+			const toggle = ui.shadow.getElementById("sidebar-compose-toggle");
+			toggle.hidden = !composer.targets.length;
+			if (toggle.hidden && !composer.notesOpen) {
+				ui.shadow.getElementById("sidebar-compose-area").removeAttribute("data-open");
+				toggle.setAttribute("aria-expanded", "false");
+			}
+			composer.update();
+		}).catch(console.error);
+	}
+
 	function mountSidebarComposer(ui, targets, canNote) {
 		const bar = ui.shadow.getElementById("sidebar-discussion-compose");
 		if (!bar) return;
 		const article = sidebarArticlePayload();
 		bar.hidden = !article || !(targets.length || canNote);
-		if (bar.hidden) return;
 		const previous = ui.sidebarComposer;
+		if (bar.hidden) {
+			ui.shadow.getElementById("sidebar-compose-toggle").hidden = true;
+			previous?.dispose();
+			ui.sidebarComposer = null;
+			return;
+		}
 		if (previous && sameURL(previous.article.url, article.url)) {
-			previous.targets = targets;
 			previous.canNote = canNote;
-			previous.update();
+			updateSidebarReplies(ui, targets);
 			return;
 		}
 		previous?.dispose();
@@ -31425,7 +32020,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const root = host.attachShadow({ mode: "closed" });
 		const status = document.createElement("div");
 		status.className = "settings-option-hint";
-		status.textContent = "Loading composer…";
+		status.textContent = "Loading composer\u2026";
 		status.setAttribute("role", "status");
 		const connectKey = sidebarFrameKey();
 		const readyKey = sidebarFrameKey();
@@ -31441,7 +32036,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		let disposed = false;
 		const active = () => !disposed && ui.sidebarComposer === composer && bar.isConnected && sameURL(pageHref(), composer.article.url);
 		const composer = ui.sidebarComposer = {
-			article, targets, canNote,
+			article, targets: [], canNote,
 			focusNotes() {
 				root.querySelector("iframe")?.focus({ preventScroll: true });
 			},
@@ -31477,7 +32072,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		phone.addEventListener("change", composer.update);
 		visual?.addEventListener("resize", updateScale);
 		const unavailable = () => {
-			status.textContent = "The inline composer couldn’t load on this page.";
+			status.textContent = "The inline composer couldn\u2019t load on this page.";
 			const open = document.createElement("button");
 			open.type = "button";
 			open.className = "settings-button";
@@ -31497,7 +32092,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				try {
 					await stageBridgePayload(key, {
 						kind: "sidebar-composer-window", context: { link, title, site },
-						targets, canNote: composer.canNote, selectedQuote: composer.selectedQuote, notesOpen: composer.notesOpen, theme: sidebarFrameTheme(ui.shadow),
+						targets, canNote: composer.canNote, notesOpen: composer.notesOpen, theme: sidebarFrameTheme(ui.shadow),
 					});
 					if (popup.closed) {
 						await clearBridgePayload(key);
@@ -31511,7 +32106,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				} catch (error) {
 					popup.close();
 					await clearBridgePayload(key).catch(console.error);
-					status.textContent = "Couldn’t open the Backchannel composer. Try again.";
+					status.textContent = "Couldn\u2019t open the Backchannel composer. Try again.";
 					console.error(error);
 				}
 			};
@@ -31607,7 +32202,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				}
 				sending = true;
 				try {
-					await submitSidebarComposition(data, { ...composer, ui }, (result) => port.postMessage(result));
+					await submitSidebarComposition(data, { ...composer, ui }, result => port.postMessage(result));
 				} finally {
 					sending = false;
 				}
@@ -31615,6 +32210,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			root.replaceChildren(frame);
 		};
 		bar.replaceChildren(status, host);
+		updateSidebarReplies(ui, targets);
 		mountFrame();
 	}
 
@@ -31804,7 +32400,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 
 		if (commentButton) {
-			commentButton.onclick = (event) => choose(event, commentTargets, (story) => {
+			box.replyTargets = commentTargets;
+			const destinations = () => {
+				const sources = appState?.sheet?.replies?.sources;
+				return sources ? commentTargets().filter(story => sources.has(story.source)) : commentTargets();
+			};
+			commentButton.onclick = (event) => choose(event, destinations, (story) => {
 				const sending = held.send({ source: story.source, storyID: story.id, refresh: story.refresh });
 				syncComposeSendable(box);
 				sending.finally(() => syncComposeSendable(box));
@@ -31831,7 +32432,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				const keep = (target) => {
 					say("");
 					setComposeFieldState(field, "disabled", true);
-					startComposeSend(noteButton, "saving…", "saved");
+					startComposeSend(noteButton, "saving\u2026", "saved");
 					syncComposeSendable(box);
 					writeNote(parsed, target?.context)
 						.then(async () => {
@@ -31842,7 +32443,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 						})
 						.catch((error) => {
 							restComposeSend(noteButton);
-							say("Couldn’t save your note. Try again.", true);
+							say("Couldn\u2019t save your note. Try again.", true);
 							console.error(error);
 						})
 						.finally(() => { setComposeFieldState(field, "disabled", false); syncComposeSendable(box); });
@@ -31857,8 +32458,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			};
 		}
 
-		if (!compact && noteButton) holdComposeSendWidth(noteButton, ["saving…", "saved"]);
-		if (!compact && commentButton) holdComposeSendWidth(commentButton, ["posting…", "posted"]);
+		if (!compact && noteButton) holdComposeSendWidth(noteButton, ["saving\u2026", "saved"]);
+		if (!compact && commentButton) holdComposeSendWidth(commentButton, ["posting\u2026", "posted"]);
 		syncComposeSendable(box);
 	}
 
@@ -32115,7 +32716,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			setComposeFieldState(textarea, "disabled", busy);
 
 			if (busy) {
-				startComposeSend(submitButton, "posting…", "posted");
+				startComposeSend(submitButton, "posting\u2026", "posted");
 			} else if (submitButton.dataset.sending) {
 				restComposeSend(submitButton);
 			}
@@ -32138,7 +32739,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			setBusy(true);
 
 			const posting = submitCommentThroughBridge(toSource, toStory, text, parentId, () =>
-				setStatus(`Waiting for sign-in on ${label}…`),
+				setStatus(`Waiting for sign-in on ${label}\u2026`),
 			);
 
 			return (async () => {
@@ -32232,7 +32833,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			case "popup-blocked":
 				return "Your browser blocked the popup. Allow popups for this site and try again.";
 			case "timeout":
-				return `${sourceLabel} did not respond in time. Check the popup window — your draft is saved.`;
+				return `${sourceLabel} did not respond in time. Check the popup window \u2014 your draft is saved.`;
 			case "not-logged-in":
 				return `Log in to ${sourceLabel} in the popup, then submit again.`;
 			case "rate-limited":
@@ -32242,7 +32843,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			case "unconfirmed":
 				return `Submitted, but ${sourceLabel} did not show the comment back. Check the thread before reposting.`;
 			default:
-				return result?.message || "Comment did not go through — your draft is saved.";
+				return result?.message || "Comment did not go through \u2014 your draft is saved.";
 		}
 	}
 	// #endregion hnewhere-test-export
@@ -32332,6 +32933,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 	}
 
 	function stopObservingNewComments() {
+		commentControlObserver?.disconnect();
 		for (const element of [...newCommentDwells.keys()]) {
 			cancelNewCommentDwell(element);
 		}
@@ -32396,7 +32998,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			: null;
 	}
 
-	const QUOTATION_PAIRS = { '"': '"', "“": "”", "«": "»" };
+	const QUOTATION_PAIRS = { '"': '"', "\u201c": "\u201d", "«": "»" };
 
 	function readQuotationWrapper(text) {
 		const trimmed = (text || "").trim();
@@ -32691,7 +33293,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			"Open": "read", "Open in new tab": "open", "View links": "list", "Select links": "select",
 			"Hide": "hide", "Queue": "queue", "Queued": "unqueue", "Unqueue": "unqueue",
 			"Save": "save", "Unsave": "unsave", "Remove": "delete", "Mark as seen": "seen",
-			"Report incorrect topic…": "flag", "Copy link": "copy", "Select link": "select",
+			"Report incorrect topic\u2026": "flag", "Copy link": "copy", "Select link": "select",
 		})[label];
 	}
 
@@ -32721,11 +33323,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}
 	}
 
-	function commentBylineActionsHTML(comment, discussion, { topic = false, permalink = "" } = {}) {
-		if (comment.local) {
-			return '<span class="comment-attribution-actions"><a class="edit-note-link" href="#">edit</a> | <a class="delete-note-link" href="#">delete</a>' +
-				(appState ? "" : ' <span class="toggle">[–]</span>') + '</span>';
-		}
+	function commentVoteHTML(comment, discussion) {
+		return getSource(comment.source)?.capabilities.vote && !comment.deleted
+				? `<span class="comment-vote-controls vote-controls reader-comment-vote hidden" data-hn-vote-source="${escapeHTML(comment.source)}" data-hn-vote-story-id="${escapeHTML(String(discussion.id))}" data-hn-vote-item-id="${escapeHTML(String(comment.id))}"></span>` : "";
+	}
+
+	function commentActionLinksHTML(comment, topic) {
 		const control = name => {
 			const title = name === "reply" ? "Reply" : "Focus on comment";
 			const label = (appState ? commentActionIcon(name) : "") + name;
@@ -32733,17 +33336,25 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				? `<button class="item-action-link ${name}-link" type="button" title="${title}">${label}</button>`
 				: `<a class="${name}-link" href="#" title="${title}">${label}</a>`;
 		};
+		const reply = appState && getSource(comment.source)?.capabilities.reply ? control("reply") : "";
+		return reply + control("focus");
+	}
+
+	function commentBylineActionsHTML(comment, discussion, { topic = false, permalink = "", deferred = false } = {}) {
+		if (comment.local) {
+			return '<span class="comment-attribution-actions"><a class="edit-note-link" href="#">edit</a> | <a class="delete-note-link" href="#">delete</a>' +
+				(appState ? "" : ' <span class="toggle">[\u2013]</span>') + '</span>';
+		}
 		if (appState) {
-			const reply = getSource(comment.source)?.capabilities.reply ? control("reply") : "";
+			const controls = deferred ? "" : commentActionLinksHTML(comment, topic);
 			const save = saveButtonHTML({ ...commentSaveInfo(comment, discussion), id:String(comment.id), source:comment.source });
-			const vote = getSource(comment.source)?.capabilities.vote && !comment.deleted
-				? `<span class="comment-vote-controls vote-controls reader-comment-vote hidden" data-hn-vote-source="${escapeHTML(comment.source)}" data-hn-vote-story-id="${escapeHTML(String(discussion.id))}" data-hn-vote-item-id="${escapeHTML(String(comment.id))}"></span>` : "";
-			return `<span class="comment-attribution-actions compact-actions">${reply}${control("focus")}${vote}${save}</span>`;
+			const vote = commentVoteHTML(comment, discussion);
+			return `<span class="comment-attribution-actions compact-actions">${controls}${vote}${save}</span>`;
 		}
 		const reply = permalink && getSource(comment.source)?.capabilities.reply
 			? `| <a href="${escapeHTML(permalink)}" target="_blank" rel="noopener noreferrer">reply at source</a>` : "";
 		const save = itemActionLinksHTML(String(comment.id), comment.source || "hn", commentSaveInfo(comment, discussion));
-		return `<span class="comment-attribution-actions">${reply} | ${control("focus")} ${save} <span class="toggle">[–]</span></span>`;
+		return `<span class="comment-attribution-actions">${reply} | ${commentActionLinksHTML(comment, topic)} ${save} <span class="toggle">[\u2013]</span></span>`;
 	}
 
 	function sidebarThreadMark(comment, discussion) {
@@ -32761,7 +33372,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const reply = permalink && getSource(comment.source)?.capabilities.reply
 			? `<a class="reply-at-source" href="${escapeHTML(permalink)}" target="_blank" rel="noopener noreferrer" title="Reply at source" aria-label="reply at source">${commentActionIcon("reply")}</a>` : "";
 		const save = saveButtonHTML({ ...commentSaveInfo(comment, discussion), id:String(comment.id), source:comment.source });
-		return `<span class="comment-attribution-actions compact-actions">${reply}<a class="focus-link" href="#" title="Focus on comment" aria-label="Focus on comment">${commentActionIcon("focus")}</a><button type="button" class="toggle" aria-expanded="true" aria-label="Collapse comment">[–]</button>${save}</span>`;
+		return `<span class="comment-attribution-actions compact-actions">${reply}${commentVoteHTML(comment, discussion)}<a class="focus-link" href="#" title="Focus on comment" aria-label="Focus on comment">${commentActionIcon("focus")}</a><button type="button" class="toggle" aria-expanded="true" aria-label="Collapse comment">[\u2013]</button>${save}</span>`;
 	}
 
 	function fitCommentBranch(node, limit) {
@@ -32867,6 +33478,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				const options = { capture:true, signal:dismiss.signal };
 				root.addEventListener("pointerdown", outside, options);
 				document.addEventListener("pointerdown", pageClick, options);
+				window.visualViewport?.addEventListener("resize", close, options);
+				window.visualViewport?.addEventListener("scroll", close, options);
 				const anchor = button.getBoundingClientRect();
 				root.addEventListener("scroll", event => {
 					const current = button.getBoundingClientRect();
@@ -32909,7 +33522,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 	const COMMENT_GUTTER = '<button class="comment-gutter" type="button" aria-label="Collapse comment" aria-expanded="true"></button>';
 
 	function paintCommentToggle(toggle, collapsed) {
-		if (!toggle.classList.contains("comment-gutter")) toggle.textContent = collapsed ? "[+]" : "[–]";
+		if (!toggle.classList.contains("comment-gutter")) toggle.textContent = collapsed ? "[+]" : "[\u2013]";
 		if (toggle.localName === "button") {
 			toggle.setAttribute("aria-expanded", String(!collapsed));
 			toggle.setAttribute("aria-label", collapsed ? "Expand comment" : "Collapse comment");
@@ -32989,7 +33602,6 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 
 		const replies = comment.replyKeys;
 		const commentID = String(comment.id);
-		const capabilities = getSource(comment.source)?.capabilities || {};
 		const isLocalSource = Boolean(comment.local);
 		const threadCanVote = renderedSourcesCanVote();
 		const voteSourceID = String(comment.source || "hn");
@@ -32998,14 +33610,14 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const permalink = commentPermalink(comment, discussion);
 		const age = timeAgo(comment.createdAt);
 		const compact = !isLocalSource && !appState && !pageModeActive;
+		const deferred = appState && !isLocalSource && renderedComments.length >= 16 && appIsPhone() && typeof IntersectionObserver === "function";
 
 		div.innerHTML = commentLayoutHTML(`
       <span class="comment-vote-slot${threadCanVote && !isLocalSource ? "" : " comment-vote-slot-empty"}">
-      ${appState ? (isLocalSource ? "" : sidebarThreadMark(comment, discussion)) : `<span class="comment-vote-controls vote-controls hidden${commentCanVote ? " vote-controls-expected" : ""}"
+      ${appState || compact ? (isLocalSource || deferred ? "" : sidebarThreadMark(comment, discussion)) : `<span class="comment-vote-controls vote-controls hidden${commentCanVote ? " vote-controls-expected" : ""}"
       data-hn-vote-source="${escapeHTML(voteSourceID)}"
       data-hn-vote-story-id="${escapeHTML(String(storyID))}"
       data-hn-vote-item-id="${escapeHTML(commentID)}"></span>`}
-      ${compact ? sidebarThreadMark(comment, discussion) : ""}
       ${appState ? COMMENT_GUTTER : ""}
       </span>`, `
       <div class="meta comment-attribution">
@@ -33032,20 +33644,13 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				: `<span class="item-age" title="${escapeHTML(age)}" data-age-id="${escapeHTML(commentID)}">${escapeHTML(commentAgeLabel(age))}</span>`
 		}${isSaved ? ' <span class="saved-mark">saved</span>' : ""}<span class="comment-vote-status" data-vote-status-id="${escapeHTML(commentID)}"></span>
 
-		${compact ? sidebarCommentActions(comment, discussion, permalink) : commentBylineActionsHTML(comment, discussion, { permalink })}
+		${compact ? sidebarCommentActions(comment, discussion, permalink) : commentBylineActionsHTML(comment, discussion, { permalink, deferred })}
 
       </div>${parentKey === null && discussion.related ? `<div class="meta comment-related">Related: ${escapeHTML(discussion.relatedTitle || discussion.title || "")}</div>` : ""}`, `
       <div class="comment-content">
         <div class="text">
           ${sanitizeHTML(comment.bodyHTML, { images: commentImagesPreference }) || ""}
         </div>
-        ${
-					appState && capabilities.reply
-						? `<div class="reply-composer collapsed">
-        ${composerHTML({ label: "reply", placeholder: "Reply…" })}
-        </div>`
-						: ""
-				}
         <div class="children"></div>
       </div>
     `);
@@ -33071,7 +33676,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		foldQuoteBlocks(textElement);
 		wrapLooseCommentText(textElement);
 
-		renderedComments.push({
+		const rendered = {
 			id: comment.key,
 			comment: { ...comment, replyKeys: [...(comment.replyKeys || [])] },
 			source: comment.source,
@@ -33087,7 +33692,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			toggleElement: toggle,
 			sectionElement: div.closest(".submission"),
 			matchedGroupKeys: new Set(),
-		});
+		};
+		renderedComments.push(rendered);
 
 		if (collapsedKeys.has(comment.key)) {
 			content.classList.add("hidden");
@@ -33122,13 +33728,63 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			await toggleCollapsed(comment.key, hidden);
 		};
 
+		if (deferred) observeCommentControls(rendered, discussion);
+		else wireRenderedComment(rendered, compact);
+
+		if (replies.length) {
+			await renderChildren(
+				replies,
+				thread,
+				children,
+				discussion,
+				seenTime,
+				collapsedKeys,
+				generation,
+				comment.key,
+			);
+		}
+
+		mountMoreReplies(comment.more, thread, children, discussion, {
+			seenTime,
+			collapsedKeys,
+			generation,
+			parentKey: comment.key,
+		});
+	}
+
+	let commentControlObserver = null;
+	const deferredCommentControls = new WeakMap();
+
+	function observeCommentControls(rendered, discussion) {
+		const layout = rendered.element.firstElementChild;
+		layout.querySelector('[data-item-action="save"]').hidden = true;
+		deferredCommentControls.set(layout, { rendered, discussion });
+		commentControlObserver ??= new IntersectionObserver((entries, observer) => {
+			for (const { target, isIntersecting } of entries) {
+				if (!isIntersecting || !target.isConnected) continue;
+				observer.unobserve(target);
+				const pending = deferredCommentControls.get(target);
+				if (!pending) continue;
+				deferredCommentControls.delete(target);
+				const { rendered, discussion } = pending;
+				const { comment } = rendered;
+				target.querySelector(".comment-vote-slot").insertAdjacentHTML("afterbegin", sidebarThreadMark(comment, discussion));
+				target.querySelector(".compact-actions").insertAdjacentHTML("afterbegin", commentActionLinksHTML(comment, false));
+				wireRenderedComment(rendered, false);
+			}
+		}, { rootMargin: "480px 0px" });
+		commentControlObserver.observe(layout);
+	}
+
+	function wireRenderedComment(rendered, compact) {
+		const { element: div, comment, storyID, contentElement: content, toggleElement: toggle } = rendered;
 		const column = div.querySelector(":scope > .comment-layout > .comment-vote-slot");
 		const meta = div.querySelector(":scope > .comment-layout > .comment-main > .meta");
 		wireCommentCollapse(meta, column, toggle);
-		if ((appState || compact) && !isLocalSource) wireCommentMenu(meta, toggle, meta.querySelector("a.item-age")?.href);
+		if ((appState || compact) && !comment.local) wireCommentMenu(meta, toggle, meta.querySelector("a.item-age")?.href);
 
-		const replyButton = div.querySelector(".reply-link");
-		const editNoteButton = div.querySelector(".edit-note-link");
+		const replyButton = meta.querySelector(".reply-link");
+		const editNoteButton = meta.querySelector(".edit-note-link");
 
 		if (editNoteButton) {
 			editNoteButton.onclick = (event) => {
@@ -33137,7 +33793,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			};
 		}
 
-		const deleteNoteButton = div.querySelector(".delete-note-link");
+		const deleteNoteButton = meta.querySelector(".delete-note-link");
 
 		if (deleteNoteButton) {
 			deleteNoteButton.onclick = (event) => {
@@ -33146,8 +33802,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			};
 		}
 
-		const focusButton = div.querySelector(".focus-link");
-		const replyComposer = div.querySelector(".reply-composer");
+		const focusButton = meta.querySelector(".focus-link");
+		let replyComposer;
 
 		let composerAPI = null;
 
@@ -33155,6 +33811,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			replyButton.onclick = function (event) {
 				event.preventDefault();
 
+				if (!replyComposer) {
+					replyComposer = document.createElement("div");
+					replyComposer.className = "reply-composer collapsed";
+					replyComposer.innerHTML = composerHTML({ label: "reply", placeholder: "Reply\u2026" });
+					content.append(replyComposer);
+				}
 				const opening = replyComposer.classList.contains("collapsed");
 
 				replyComposer.classList.toggle("collapsed", !opening);
@@ -33189,26 +33851,6 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				applyCommentFocus(comment.key);
 			};
 		}
-
-		if (replies.length) {
-			await renderChildren(
-				replies,
-				thread,
-				children,
-				discussion,
-				seenTime,
-				collapsedKeys,
-				generation,
-				comment.key,
-			);
-		}
-
-		mountMoreReplies(comment.more, thread, children, discussion, {
-			seenTime,
-			collapsedKeys,
-			generation,
-			parentKey: comment.key,
-		});
 	}
 
 	function renderedSourcesCanVote() {
@@ -33270,7 +33912,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		};
 		const settle = (retry = false) => {
 			button.removeAttribute("aria-disabled");
-			button.textContent = label() + (retry ? " — try again" : "");
+			button.textContent = label() + (retry ? " \u2014 try again" : "");
 			applyPendingRefresh();
 		};
 
@@ -33286,7 +33928,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			const attached = () => button.isConnected && openPageKey() === page && discussionStreamRun === stream &&
 				(!sourceReadEnabled || sourceReadEnabled.has(discussion.source));
 			button.setAttribute("aria-disabled", "true");
-			button.textContent = "loading…";
+			button.textContent = "loading\u2026";
 
 			const operation = beginSyncOperation("expansion");
 			const result = await sourceReadJob(discussion.source, "expand", [discussion.key, context.parentKey, pending], () => thread.expandMore(pending, context.parentKey), { timeout: RECOVER_CEILING_MS, operation }).finally(() => operation.finish());
@@ -33329,6 +33971,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			if (holder.childElementCount) {
 				const restoreScroll = preserveDiscussionScroll(container);
 				insertExpandedReplies(holder, button, context.sorting);
+				updateDiscussionStatus(container.closest(".top-level-comments"));
 				restoreScroll?.();
 				refreshSaveControls().catch(console.error);
 				applyPendingFocus().catch(console.error);
@@ -33361,6 +34004,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				adjacent?.focus({ preventScroll: true });
 			}
 			button.remove();
+			updateDiscussionStatus(container.closest(".top-level-comments"));
 			applyPendingRefresh();
 		};
 		return button;
@@ -33383,31 +34027,10 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		);
 	}
 
-	function startDiscussionProgress(ui) {
-		const panel = ui.shadow?.querySelector("#panel.app-docked");
-		if (!panel) return null;
-		const existing = panel.querySelector(":scope > .discussion-progress-strip");
-		if (existing?.dataset.phase === "discovery") {
-			delete existing.dataset.phase;
-			return existing;
-		}
-		existing?.remove();
-		const strip = document.createElement("div");
-		strip.className = "discussion-progress-strip";
-		strip.setAttribute("role", "status");
-		strip.setAttribute("aria-live", "polite");
-		strip.innerHTML = '<span class="discussion-progress-label"></span>';
-		panel.querySelector(":scope > header")?.after(strip);
-		requestAnimationFrame(() => { if (strip.isConnected && strip.getAttribute("aria-hidden") !== "true") strip.classList.add("is-visible"); });
-		return strip;
-	}
-
-	function finishDiscussionProgress(strip) {
-		if (!strip) return;
-		strip.classList.remove("is-visible");
-		strip.setAttribute("aria-hidden", "true");
-		if (prefersReducedMotion()) strip.remove();
-		else window.setTimeout(() => strip.remove(), 220);
+	function setDiscussionProgress(ui, text) {
+		const label = ui.body.querySelector(".discussion-loading .discussion-progress-label");
+		if (label && label.textContent !== text) label.textContent = text;
+		if (ui.headerSubtitle) setSidebarLoadingLabel(ui, text.toLowerCase());
 	}
 
 	const ACCOUNT_BIRB_MASKS = [
@@ -33439,7 +34062,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 				</span>
 			</span>`
 		).join("");
-		waiting.innerHTML = `<div class="discussion-birds" aria-hidden="true">${birds}</div>`;
+		waiting.innerHTML = `<div class="discussion-birds" aria-hidden="true">${birds}</div><span class="discussion-progress-label" role="status">Loading discussions\u2026</span>`;
 		return waiting;
 	}
 
@@ -33467,51 +34090,37 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		return (b.score ?? 0) - (a.score ?? 0) || commentReplyCount(b) - commentReplyCount(a);
 	}
 
-	async function blendDiscussionRoots(stories, threads, seenTimes, settings, rankedRoots = new Map()) {
+	async function blendDiscussionRoots(stories, threads, seenTimes, settings) {
 		const options = { sort: settings.commentSort, arrivedFrom: arrivalSource(), unreadFirst: Boolean(settings.newCommentsFirst) };
-		const best = (options.sort || "best") === "best";
-		const groups = await Promise.all(stories.map(async (story, index) => {
-			const thread = threads[index];
-			let rootKeys = thread?.rootKeys || [];
-			if (best && story.source === "bsky") {
-				if (!rankedRoots.has(story.key)) {
-					const roots = await Promise.all(rootKeys.map(async (key) => ({ key, comment: await thread.getComment(key) })));
-					rankedRoots.set(story.key, roots.filter(({ comment }) => comment && !comment.deleted)
-						.sort((a, b) => compareCommentEngagement(a.comment, b.comment)).map(({ key }) => key));
-				}
-				rootKeys = rankedRoots.get(story.key);
-			}
-			if (best) rootKeys = await substantiveRootsFirst(thread, rootKeys, story);
-			return { discussionKey: story.key, rootKeys, story, thread, seenTime: seenTimes.get(story.key) || 0 };
+		const groups = stories.map((story, index) => ({
+			discussionKey: story.key, rootKeys: threads[index]?.rootKeys || [], story, thread: threads[index], seenTime: seenTimes.get(story.key) || 0,
 		}));
-		const entries = blendRoots(groups, options);
-		if (!best) return entries.filter((entry) => !groups.find((group) => group.discussionKey === entry.discussionKey)?.story.related);
+		if ((options.sort || "best") !== "best") return blendRoots(groups.filter(({ story }) => !story.related), options);
 
-		const sources = new Map(stories.map((story) => [story.key, story.source]));
-		const related = new Set(stories.filter((story) => story.related).map((story) => story.key));
-		const ranks = new Map();
-		return placeRelatedRoots(entries.map((entry) => {
-			const bucket = JSON.stringify([sources.get(entry.discussionKey), entry.live, options.unreadFirst && entry.unread, related.has(entry.discussionKey)]);
-			const rank = ranks.get(bucket) || 0;
-			ranks.set(bucket, rank + 1);
-			return { ...entry, sourceRank: rank };
-		}).sort((a, b) => Number(b.live) - Number(a.live) || (options.unreadFirst ? Number(b.unread) - Number(a.unread) : 0) || a.sourceRank - b.sourceRank), stories, threads);
+		const grades = stories.some(({ source }) => source === "hn") ? await loadCommentGrades().catch(() => null) : null;
+		const headline = new Set([pageTitle(), ...stories.filter((story) => !story.collective).map((story) => story.title)].flatMap(commentWords));
+		const host = hostLabel(pageAddress());
+		await Promise.all(groups.map((group) => readDiscussionRoots(group, { grades, headline, host })));
+		return placeRelatedRoots(blendRoots(groups, options), stories, threads);
 	}
 
-	async function substantiveRootsFirst(thread, keys, story) {
-		if (!thread?.getComment || keys.length < 2) return keys;
-		const head = keys.slice(0, 10);
-		const graded = story?.source === "hn" ? (await loadCommentGrades().catch(() => null))?.threads.get(Number(parseSourceKey(story.key)?.id)) : null;
-		const low = await Promise.all(head.map(async (key) => {
-			const comment = await Promise.resolve(thread.getComment(key)).catch(() => null);
-			if (!comment || comment.deleted) return false;
-			const html = String(comment.bodyHTML || "");
-			const length = html.replace(/<[^>]*>/g, "").trim().length;
-			if (length < 200 && graded?.react.has(Number(parseSourceKey(key)?.id))) return true;
-			return length < 80 && commentReplyCount(comment) <= 1 && !(Number(comment.score) > 1) && !/<a\s|https?:\/\//i.test(html);
+	async function readDiscussionRoots(group, { grades, headline, host }) {
+		if (!group.thread?.getComment) return;
+		const { story, thread } = group;
+		const graded = story.source === "hn" ? grades?.threads.get(Number(parseSourceKey(story.key)?.id)) : null;
+		const read = await Promise.all(group.rootKeys.map(async (key) => ({ key, comment: await Promise.resolve(thread.getComment(key)).catch(() => null) })));
+		group.signals = new Map(read.filter(({ comment }) => comment).map(({ key, comment }) => {
+			const id = Number(parseSourceKey(key)?.id);
+			return [key, { ...commentSubstance(comment.bodyHTML, headline, host), notice: Boolean(comment.notice || comment.deleted), grade: graded?.react.has(id) ? -1 : graded?.adds.has(id) ? 1 : 0 }];
 		}));
-		if (!low.some(Boolean)) return keys;
-		return [...head.filter((_key, index) => !low[index]), ...head.filter((_key, index) => low[index]), ...keys.slice(10)];
+		if (!story.collective) return;
+		const comments = read.filter(({ comment }) => comment && !comment.deleted).sort((a, b) => compareCommentEngagement(a.comment, b.comment));
+		group.rootKeys = comments.map(({ key }) => key);
+		group.places = new Map();
+		for (let start = 0, end; start < comments.length; start = end) {
+			for (end = start + 1; end < comments.length && !compareCommentEngagement(comments[start].comment, comments[end].comment);) end++;
+			for (let index = start; index < end; index++) group.places.set(comments[index].key, (start + end - 1) / 2);
+		}
 	}
 
 	async function placeRelatedRoots(entries, stories, threads) {
@@ -33564,7 +34173,6 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		let painted = false;
 		let previousPaint = null;
 		let discovering = true;
-		let progress = null;
 		const best = (settings?.commentSort || "best") === "best";
 		let releaseBatch;
 		const candidatesReady = () => !discovering && [...jobs.keys()].every((key) => {
@@ -33575,13 +34183,9 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			if (!current()) return;
 			const completed = [...jobs.keys()].filter((key) => readers.has(key) && !readers.get(key).checking).length;
 			const pending = jobs.size - completed;
-			const text = pending ? `Loading discussions (${completed} of ${jobs.size})…` : discovering ? "Checking sources…" : "";
-			if (!text) { finishDiscussionProgress(progress); clearSidebarStage(ui); return; }
-			if (ui.headerSubtitle) setSidebarLoadingLabel(ui, text.toLowerCase());
-			else {
-				if (!progress?.isConnected || progress.getAttribute("aria-hidden") === "true") progress = startDiscussionProgress(ui);
-				if (progress) progress.querySelector(".discussion-progress-label").textContent = text;
-			}
+			const text = pending ? `Loading discussions (${completed} of ${jobs.size})\u2026` : discovering ? "Checking sources\u2026" : "";
+			if (text) setDiscussionProgress(ui, text);
+			else clearSidebarStage(ui);
 		};
 		const interruptPaint = () => {
 			if (paintingActive && !paintInterrupted && revision !== paintedRevision) {
@@ -33648,7 +34252,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 						}
 					} else previousPaint = await renderDiscussionSnapshot(ready, ui, { arrival, readers: readyReaders });
 				} finally { paintingActive = false; }
-				for (const [key, reader] of readers) if (reader.incomplete || reader.refreshFailed) operation?.record("thread:" + key, { status: "partial" });
+				for (const [key, reader] of readers) if (threadFellShort(key.slice(0, key.indexOf(":")), reader)) operation?.record("thread:" + key, { status: "partial" });
 				updateProgress();
 			});
 			painting.catch(() => {});
@@ -33700,6 +34304,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		return {
 			offer,
 			current,
+			waitForThread: key => jobs.get(key),
 			async finish(rows) {
 				discovering = false;
 				offer(rows);
@@ -33721,7 +34326,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 					if (removed) { revision++; await paint(); }
 				}
 				await painting;
-				if (current()) { finishDiscussionProgress(progress); clearSidebarStage(ui); }
+				if (current()) clearSidebarStage(ui);
 				return current();
 			},
 		};
@@ -33747,6 +34352,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 	}
 
 	function keepDiscussionLoading(ui) {
+		stopObservingNewComments();
 		const waiting = ui.body.querySelector(":scope > .discussion-loading") || discussionLoading();
 		for (const child of [...ui.body.childNodes]) if (child !== waiting) child.remove();
 		if (!waiting.isConnected) ui.body.append(waiting);
@@ -33778,7 +34384,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 	}
 
 	async function renderDiscussions(stories, ui, options = {}) {
-		return createDiscussionStream(ui, { settings: await loadSettings(), replace: true, ...options }).finish(stories);
+		const operation = beginSyncOperation("discussion");
+		try {
+			const stream = createDiscussionStream(ui, { settings: await loadSettings(), replace: true, ...options, operation });
+			return await stream.finish(stories);
+		} finally { operation.finish(); }
 	}
 
 	async function renderDiscussionSnapshot(stories, ui, { arrival = true, onThreadsLoaded = null, readers = null } = {}) {
@@ -33807,7 +34417,6 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		clearCommentFilter({ animate: false });
 		activeCommentFilter = selection;
 		setWordmarkLocation(ui, "Discussion", { elsewhere: Boolean(!appState && currentSidebarTopic() && !sidebarTopicView.alert) });
-		stopObservingNewComments();
 		renderedComments = [];
 		const sidebarMenu = appState ? null : captureDiscussionMenu(ui);
 		const waiting = keepDiscussionLoading(ui);
@@ -33838,17 +34447,12 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const composer = mountComposeBox(ui, stories, settings, waiting, kept);
 		setComposeLoading(composer, true);
 		setDiscussionSortDisabled(ui, true);
-		const progress = readers ? null : startDiscussionProgress(ui);
 
 		const pending = new Set(stories.map((story) => story.key));
 		const updateLoadingLabel = () => {
 			if (!waiting.isConnected || generation !== sidebarGeneration || run !== discussionRenderRun) return;
 			const completed = stories.length - pending.size;
-			if (ui.headerSubtitle) {
-				setSidebarLoadingLabel(ui, "loading discussions (" + completed + " of " + stories.length + ")…");
-			} else if (progress) {
-				progress.querySelector(".discussion-progress-label").textContent = "Loading discussions (" + completed + " of " + stories.length + ")…";
-			}
+			if (!readers) setDiscussionProgress(ui, `Loading discussions (${completed} of ${stories.length})\u2026`);
 		};
 
 		updateLoadingLabel();
@@ -33864,13 +34468,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		);
 		if (generation === sidebarGeneration && run === discussionRenderRun) rememberRedditPage(stories, threads, redditReadBatch);
 		onThreadsLoaded?.()?.catch(console.error);
-		finishDiscussionProgress(progress);
-
 		if (generation !== sidebarGeneration || run !== discussionRenderRun) {
 			return;
 		}
 
-		setSidebarLoadingLabel(ui, "rendering comments…");
+		setSidebarLoadingLabel(ui, "rendering comments\u2026");
 
 		setSidebarSyncStatus(ui, {
 			checkedAt: threadsCheckedAt(
@@ -33914,6 +34516,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		const revealComments = () => {
 			if (revealed) return;
 			revealed = true;
+			updateDiscussionStatus(comments);
+			paintAppDiscussionSync();
 			setComposeLoading(composer, false);
 			if (prefersReducedMotion()) {
 				waiting.remove();
@@ -33957,17 +34561,14 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			]),
 		);
 
-		const rankedRoots = new Map();
-		const paint = readers && discussionPaintState(stories, threads, readers, rankedRoots, generation, run);
-		const entries = await blendDiscussionRoots(stories, threads, seenTimes, settings, rankedRoots);
+		const paint = readers && discussionPaintState(stories, threads, readers, generation, run);
+		const entries = await blendDiscussionRoots(stories, threads, seenTimes, settings);
 		if (generation !== sidebarGeneration || run !== discussionRenderRun) return;
 
-		const liveRunEnd =
-			(settings.commentSort || "best") === "best"
-				? entries.reduce((last, entry, index) => (entry.live ? index : last), -1)
-				: -1;
+		const liveRoots = (settings.commentSort || "best") === "best" ? entries.filter((entry) => entry.live).length : 0;
+		const liveLeads = liveRoots > 0 && entries.slice(0, liveRoots).every((entry) => entry.live);
 
-		if (liveRunEnd >= 0) {
+		if (liveRoots) {
 			comments.appendChild(liveBookend("open"));
 		}
 
@@ -34016,8 +34617,8 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			await new Promise(requestAnimationFrame);
 		}
 
-		if (liveRunEnd >= 0) {
-			const firstAfter = entries[liveRunEnd + 1]?.key;
+		if (liveLeads) {
+			const firstAfter = entries[liveRoots]?.key;
 			const anchor = firstAfter
 				? [...comments.children].find(
 						(node) => node.dataset?.commentId === firstAfter,
@@ -34041,6 +34642,7 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 		}
 
 		let changedStatus = false;
+		updateDiscussionStatus(comments, stories, threads);
 		for (const [index, story] of stories.entries()) if (threads[index].incomplete && !loadStatus.has(story.key)) { loadStatus.set(story.key, discussionStatus("incomplete", threads[index])); changedStatus = true; }
 		if (changedStatus) syncDiscussionHeader(ui, stories, settings, loadStatus);
 		const checkedStories = stories.filter((story, index) => !threads[index].checking);
@@ -34344,14 +34946,14 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		const unread = sortRow.querySelector('[role="menuitemcheckbox"]');
 		const select = wireSettingsSelect(sortRow.querySelector(".settings-select"));
 		const toggle = sortRow.querySelector(".settings-select-toggle");
-		if (appState) {
+		if (appState || !pageModeActive) {
 			toggle.classList.add("app-head-icon");
 			toggle.insertAdjacentHTML("beforeend", LIST_FILTER_ICON);
 		}
 		const paint = (sort, unreadFirst) => {
 			select(sort);
 			unread.setAttribute("aria-checked", String(Boolean(unreadFirst)));
-			if (appState) {
+			if (appState || !pageModeActive) {
 				toggle.title = "Sort comments by " + toggle.querySelector("span").textContent + (unreadFirst ? ", unread first" : "");
 				toggle.classList.toggle("is-filtered", Boolean(unreadFirst) || sort !== "best");
 			}
@@ -34367,6 +34969,8 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 	}
 
 	function clearSidebarDiscussionControls(ui) {
+		ui.sidebarTopicRequest = null;
+		ui.shadow.querySelector(".sidebar-extended-link")?.remove();
 		for (const slot of ui.shadow.querySelectorAll("#sidebar-discussion-tools > span")) slot.replaceChildren();
 	}
 
@@ -34403,7 +35007,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 
 		const generatedAnchor = document.createElement("span");
 		generatedAnchor.className = "source-menu-anchor";
-		generatedAnchor.innerHTML = `<button type="button" class="page-header-disclosure app-head-icon" aria-label="Sources" aria-expanded="false" aria-controls="source-menu">${appState || ui.shadow.getElementById("sheet-grabber") ? SIDEBAR_SOURCES_ICON : APP_DISCUSSIONS_ICON}</button>${sourceMenuHTML(stories, sourceState, { missing })}`;
+		generatedAnchor.innerHTML = `<button type="button" class="page-header-disclosure app-head-icon" aria-label="Sources" aria-expanded="false" aria-controls="source-menu">${appState || ui.shadow.getElementById("sheet-grabber") ? SIDEBAR_SOURCES_ICON : APP_DISCUSSIONS_ICON}</button>${sourceMenuHTML(stories, sourceState, { missing, sidebar: appState ? appIsPhone() : !!ui.shadow.getElementById("sheet-grabber") })}`;
 		const menu = generatedAnchor.querySelector(".source-menu");
 		const menuAnchor = sourceState.anchor?.isConnected ? sourceState.anchor : generatedAnchor;
 		if (menuAnchor !== generatedAnchor) {
@@ -34418,6 +35022,18 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 				return;
 			}
 
+			if (appState && menu.classList.contains("sidebar-sources") !== appIsPhone()) {
+				const actions = menu.querySelector(".source-menu-actions");
+				const next = document.createElement("div");
+				next.innerHTML = sourceMenuHTML(stories, sourceState, { missing, sidebar: appIsPhone() });
+				menu.classList.toggle("sidebar-sources", appIsPhone());
+				menu.replaceChildren(...next.firstElementChild.children);
+				if (actions) menu.append(actions);
+				delete menu.dataset.current;
+				menu.removeAttribute("data-nested");
+			}
+			paintUncheckedSources(menu, stories);
+			if (menu.classList.contains("sidebar-sources")) showSourceLevel(menu, "", false);
 			syncSourceMenuState(menu);
 			rememberSourceGroups(menu, sourceState);
 			menu.classList.remove("hidden");
@@ -34440,7 +35056,11 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		});
 
 		menu.addEventListener("keydown", (event) => {
-			if (event.key === "Escape") {
+			if (event.key === "ArrowLeft" && menu.dataset.current) {
+				event.preventDefault();
+				event.stopPropagation();
+				menu.querySelector(".source-level:not([hidden]) .menu-back")?.click();
+			} else if (event.key === "Escape") {
 				event.preventDefault();
 				event.stopPropagation();
 				setMenuOpen(false);
@@ -34463,12 +35083,51 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		return stories.length > 1 ? `${comments} across ${pluralize(stories.length, "discussion")}` : comments;
 	}
 
+	function paintUncheckedSources(menu, stories) {
+		menu.querySelector(":scope > .source-unchecked")?.remove();
+		const signIn = menu.querySelector(".source-sign-in");
+		if (signIn) signIn.hidden = !limitedSearchSources("signin").includes("x");
+		const listed = new Set(stories.map((story) => story.source));
+		const missing = limitedSearchSources("blocked").filter((id) => !listed.has(id));
+		if (!missing.length) return;
+		const block = document.createElement("div");
+		block.className = "source-failures source-unchecked";
+		block.innerHTML = `<div class="choice-head">Couldn\u2019t Check</div>${missing.map((id) =>
+			`<div class="choice-sub"><div class="source-menu-entry"><div class="source-menu-row"><span class="settings-option source-menu-option">${APP_SOURCE_ICONS[id] || APP_DISCUSSIONS_ICON}<span class="choice-label">${escapeHTML(getSource(id)?.label || id)}</span></span></div></div></div>`).join("")}`;
+		menu.insertBefore(block, menu.querySelector(":scope > .source-menu-actions"));
+	}
+
+	function refreshOpenDiscussions(ui) {
+		const refresh = ui.sourceRefresh = { target:openPageKey() };
+		paintAppDiscussionSync();
+		return runSync((releaseRead, redditReady) => syncDiscussions(ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit:true, discussionOnly:true })
+			.catch(console.error).finally(() => {
+				if (ui.sourceRefresh !== refresh) return;
+				ui.sourceRefresh = null;
+				paintAppDiscussionSync();
+			});
+	}
+
+	function wireXSignIn(button, refresh) {
+		button.onclick = async () => {
+			button.disabled = true;
+			try {
+				const result = await requestProviderSignIn("x");
+				if (!["signed-in", "restricted"].includes(result)) return;
+				await recordSourceAccount("x", result);
+				if (result === "signed-in") refresh();
+			} finally { button.disabled = false; }
+		};
+	}
+
 	function appendSourceActions(menu, refresh) {
 		const actions = document.createElement("div");
 		actions.className = "source-menu-actions";
 		actions.innerHTML = `<button type="button" class="show-all-discussions" hidden>${APP_SELECT_LINKS_ICON}Show all discussions</button>
+<button type="button" class="source-sign-in" hidden>${APP_DISCUSSIONS_ICON}Sign in to search X</button>
 <button type="button" id="${menu.id}-sync" class="app-sources-sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span>Refresh discussions</button>`;
 		actions.querySelector(".app-sources-sync").onclick = refresh;
+		wireXSignIn(actions.querySelector(".source-sign-in"), refresh);
 		menu.append(actions);
 	}
 
@@ -34502,7 +35161,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 			menu.classList.add("hidden");
 			disclosure.setAttribute("aria-expanded", "false");
 			disclosure.focus({ preventScroll:true });
-			runSync((releaseRead, redditReady) => syncDiscussions(ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit:true }).catch(console.error);
+			refreshOpenDiscussions(ui);
 		});
 
 		if (!menu.nextElementSibling?.classList.contains("app-drop-arrow")) {
@@ -34517,15 +35176,25 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		paintAppDiscussionSync();
 	}
 
+	function showSourceActivity(button, loading) {
+		if (Boolean(loading) === (button.getAttribute("aria-busy") === "true")) return;
+		if (loading) button.setAttribute("aria-busy", "true");
+		else button.removeAttribute("aria-busy");
+	}
+
 	function paintAppDiscussionSync() {
-		const shadow = (appState?.ui || sidebarUI)?.shadow;
+		const ui = appState?.ui || sidebarUI;
+		const shadow = ui?.shadow;
 		if (!shadow) return;
-		const busy = [...syncOperations.values()].some((operation) => operation.kind === "sync" || operation.target === openPageKey());
+		const target = openPageKey();
+		const refreshing = ui.sourceRefresh?.target === target;
+		const busy = refreshing || [...syncOperations.values()].some(operation => !operation.feedOnly && operation.target === target);
+		const source = shadow.querySelector(":is(#app-discussion-meta, #sidebar-discussion-meta) .page-header-disclosure");
+		if (source) showSourceActivity(source, refreshing || busy && shadow.querySelector("#comments-content .comment[data-comment-id]"));
 		for (const button of shadow.querySelectorAll("#source-menu .app-sources-sync, #app-discussion-sync-empty")) {
 			button.classList.toggle("is-syncing", busy);
 			button.disabled = busy;
-			if (busy) button.setAttribute("aria-busy", "true");
-			else button.removeAttribute("aria-busy");
+			showSourceActivity(button, busy);
 		}
 	}
 
@@ -34571,6 +35240,49 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		}
 	}
 
+	function updateDiscussionStatus(list, stories, threads) {
+		if (!list) return;
+		if (stories) {
+			list._hnewhereResults = stories.map((story, index) => {
+				const thread = threads[index];
+				return {
+					key: story.key, source: story.source, reported: Number(story.commentCount) > 0,
+					checking: thread.checking, limited: thread.readStatus === "limited",
+					failed: thread.readStatus !== "empty" && Boolean(thread.readStatus || thread.empty || threadFellShort(story.source, thread)),
+				};
+			});
+		}
+		const visible = Boolean(list.querySelector(".comment[data-comment-id]:not(.comment-filter-hidden)"));
+		list.classList.toggle("has-comments", visible);
+		const body = list.parentElement;
+		if (!body) return;
+		const selected = activeCommentFilter?.type === "discussion" ? activeCommentFilter.keys : null;
+		let message = "";
+		if (selected?.size === 0) message = "No discussions selected.";
+		else if (!visible && list._hnewhereResults && !list.querySelector(":scope > .more-replies:not(.source-filter-hidden)")) {
+			const results = list._hnewhereResults.filter(result => !selected || selected.has(result.key));
+			const failures = results.filter(result => result.failed);
+			if (results.some(result => result.checking)) message = "Loading discussions\u2026";
+			else if (failures.length) {
+				const source = failures.every(result => result.source === failures[0].source) && getSource(failures[0].source)?.label;
+				if (source && failures.every(result => result.limited)) message = source + " is limiting requests. Try again later.";
+				else message = source ? source + " comments couldn\u2019t be loaded." : "Comments couldn\u2019t be loaded.";
+			} else message = results.some(result => result.reported) ? "No comments available here." : "No comments yet.";
+		}
+		let note = body.querySelector(":scope > .app-discussion-selection-empty");
+		if (!message) {
+			note?.remove();
+			return;
+		}
+		if (!note) {
+			note = document.createElement("div");
+			note.className = "browse-empty app-discussion-empty app-discussion-selection-empty";
+			note.setAttribute("role", "status");
+			body.append(note);
+		}
+		if (note.textContent !== message) note.textContent = message;
+	}
+
 	function syncFilterAffordances() {
 		const shadow = (appState?.ui || sidebarUI)?.shadow;
 		const menu = shadow?.getElementById("source-menu");
@@ -34588,22 +35300,10 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		syncComposeBox();
 
 		const selected = activeCommentFilter?.type === "discussion" ? activeCommentFilter.keys : null;
-		if (sidebarUI?.body) {
-			const body = sidebarUI.body;
-			const empty = body.querySelector(":scope > .app-discussion-selection-empty");
-			if (selected?.size === 0 && !empty) {
-				const note = document.createElement("div");
-				note.className = "browse-empty app-discussion-empty app-discussion-selection-empty";
-				note.setAttribute("role", "status");
-				note.textContent = "No discussions selected.";
-				body.append(note);
-			} else if (selected?.size !== 0) {
-				empty?.remove();
-			}
-		}
 		for (const more of sidebarUI?.body?.querySelectorAll(".more-replies[data-discussion-key]") || []) {
 			more.classList.toggle("source-filter-hidden", Boolean(selected && !selected.has(more.dataset.discussionKey)));
 		}
+		updateDiscussionStatus(sidebarUI?.body?.querySelector(":scope > .top-level-comments"));
 	}
 
 	function syncSourceBadges() {
@@ -34650,7 +35350,66 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		}).join("");
 	}
 
-	function sourceMenuHTML(stories, state, { id = "source-menu", missing = new Set() } = {}) {
+	function sidebarSourcesHTML(groups, unavailable, checkbox, id) {
+		const entry = (key, label, count, icon = "") => `<button type="button" class="source-next" data-next="${escapeHTML(key)}" aria-controls="${id}-page-${escapeHTML(key)}">${icon}<span class="choice-label">${escapeHTML(label)}</span><span class="source-menu-count">${count}</span></button>`;
+		const level = (key, parent, title, contents) => `<div id="${id}-page-${escapeHTML(key)}" class="source-level" data-level="${escapeHTML(key)}" hidden>
+<button type="button" class="menu-back" aria-label="Back to ${escapeHTML(parent ? "discussions" : "Sources")}" data-back="${escapeHTML(parent)}"><span class="choice-label">${escapeHTML(title)}</span></button>${contents}</div>`;
+		const section = source => {
+			const key = "source:" + source.id;
+			const multiple = source.stories.length > 1;
+			const count = source.stories.reduce((sum, story) => sum + story.commentCount, 0);
+			const thread = (story, label) => {
+				const title = story.title || discussionChoiceLabel(story);
+				const href = discussionURL(story);
+				const original = href ? `<a class="discussion-thread-link" id="${id}-original-${escapeHTML(story.key)}" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHTML(title)}" aria-label="Open original discussion: ${escapeHTML(title)}">${APP_OPEN_ICON}Open original discussion</a>` : "";
+				return level(multiple ? story.key : key, multiple ? key : "", label,
+					`<div class="source-menu-entry"><div class="source-menu-row">${checkbox(story.key, "Show comments")}<span class="source-menu-count">${story.commentCount}</span></div>${original}</div>`);
+			};
+			const icon = APP_SOURCE_ICONS[source.id] || APP_DISCUSSIONS_ICON;
+			let content;
+			if (multiple) {
+				const names = source.stories.map(story => discussionChoiceLabel(story));
+				const matches = new Map();
+				const labels = source.stories.map((story, i) => {
+					const distinct = names.indexOf(names[i]) === names.lastIndexOf(names[i]);
+					const label = truncateText(distinct ? names[i] : story.title || names[i], 44);
+					if (!matches.has(label)) matches.set(label, []);
+					matches.get(label).push(i);
+					return label;
+				});
+				for (const [label, indices] of matches) {
+					if (indices.length < 2) continue;
+					indices.sort((a, b) => source.stories[a].key.localeCompare(source.stories[b].key));
+					indices.forEach((index, n) => { labels[index] = label + " (" + (n + 1) + ")"; });
+				}
+				const choices = source.stories.map((story, i) => entry(story.key, labels[i], story.commentCount)).join("");
+				content = level(key, "", source.label, `<div class="source-group-head">${checkbox(key, "Show all threads", null, true)}</div><div class="choice-head">Discussions</div>${choices}`);
+				content += source.stories.map((story, i) => thread(story, labels[i])).join("");
+			} else content = thread(source.stories[0], source.label);
+			return `<div class="choice-sub">${entry(key, source.label, count, icon)}${content}</div>`;
+		};
+		const failed = groups.filter(unavailable);
+		return `<div class="source-menu sidebar-sources hidden" id="${id}" role="group" aria-label="Filter discussions by source">
+${groups.filter(group => !unavailable(group)).map(section).join("")}
+${failed.length ? '<div class="source-failures"><div class="choice-head">Failed Sources</div>' + failed.map(section).join("") + '</div>' : ""}
+</div>`;
+	}
+
+	function showSourceLevel(menu, key, focus = true) {
+		const levels = [...menu.querySelectorAll(".source-level")];
+		const next = levels.find(level => level.dataset.level === key);
+		const previous = menu.dataset.current;
+		menu.toggleAttribute("data-nested", Boolean(next));
+		menu.dataset.current = next?.dataset.level || "";
+		for (const level of levels) level.hidden = level !== next;
+		menu.scrollTop = 0;
+		if (focus) {
+			const trigger = [...(next || menu).querySelectorAll("[data-next]")].find(node => node.dataset.next === previous);
+			(trigger || next?.querySelector(".menu-back") || menu.querySelector(".source-next"))?.focus({ preventScroll: true });
+		}
+	}
+
+	function sourceMenuHTML(stories, state, { id = "source-menu", missing = new Set(), sidebar = false } = {}) {
 		const checkbox = (key, title, source, group = false) => {
 			const mark = APP_SOURCE_ICONS[source] || "";
 			return `<label class="settings-option source-menu-option" ${group ? "data-source-group" : "data-discussion-key"}="${escapeHTML(key)}">
@@ -34678,6 +35437,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		};
 		const groups = sourceMenuGroups(stories, [], source => getSource(source)?.label).flatMap(group => group.sources);
 		const unavailable = group => group.stories.every(story => missing.has(story.key));
+		if (sidebar) return sidebarSourcesHTML(groups, unavailable, checkbox, id);
 		const failed = groups.filter(unavailable);
 		return `<div class="source-menu hidden" id="${id}" role="group" aria-label="Filter discussions by source">
 ${groups.filter(group => !unavailable(group)).map(section).join("")}
@@ -34692,7 +35452,8 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	function focusSourceMenuControl(menu, id) {
 		const control = id ? menu.getRootNode().getElementById(id) : null;
 		const folded = control?.closest(".source-group-choices[hidden]");
-		const target = folded?.previousElementSibling.querySelector("button") || (control?.getClientRects().length && !control.disabled ? control : menu.querySelector("input:not(:disabled)"));
+		const target = folded?.previousElementSibling.querySelector("button") || (control?.getClientRects().length && !control.disabled ? control :
+			menu.querySelector(".source-level:not([hidden]) .menu-back, .sidebar-sources:not([data-nested]) .source-next") || menu.querySelector("input:not(:disabled)"));
 		target?.focus({ preventScroll: true });
 	}
 
@@ -34708,7 +35469,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const focused = ui.shadow.activeElement;
 		const trigger = focused === menu.parentElement.querySelector(".page-header-disclosure");
 		const open = !menu.classList.contains("hidden");
-		return open || trigger ? { open, trigger, scroll: menu.scrollTop, control: menu.contains(focused) ? focused.id : "" } : null;
+		return open || trigger ? { open, trigger, scroll: menu.scrollTop, level: menu.dataset.current, control: menu.contains(focused) ? focused.id : "" } : null;
 	}
 
 	function restoreDiscussionMenu(ui, state) {
@@ -34718,6 +35479,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const trigger = menu.parentElement.querySelector(".page-header-disclosure");
 		if (state.open) {
 			syncSourceMenuState(menu);
+			if (state.level) showSourceLevel(menu, state.level, false);
 			menu.classList.remove("hidden");
 			trigger.setAttribute("aria-expanded", "true");
 			menu.scrollTop = state.scroll;
@@ -34734,9 +35496,15 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			if (group) rememberSourceGroups(group, state);
 		});
 		menu.addEventListener("click", (event) => {
+			const navigation = event.target.closest("[data-next],[data-back]");
+			if (navigation) {
+				showSourceLevel(menu, navigation.dataset.next ?? navigation.dataset.back);
+				fit();
+				return;
+			}
 			if (event.target.closest(".show-all-discussions")) {
 				change(null);
-				menu.querySelector("input:enabled")?.focus({ preventScroll:true });
+				focusSourceMenuControl(menu);
 				fit();
 				return;
 			}
@@ -35069,6 +35837,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			const ui = await createSidebar({ pageMode: options.pageMode });
 			sidebarUI = ui;
 			scheduleRedditReadNotice();
+			warnXAccount().catch(console.error);
 
 			if (generation !== sidebarGeneration) {
 				return;
@@ -36101,42 +36870,42 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 	// #region hnewhere-test-export
 	function normalizeSearchText(text) {
-		let normalized = "";
+		const letters = [];
 		const map = [];
 		let lastWasSpace = true;
 
 		for (let i = 0; i < (text || "").length; i += 1) {
 			const original = text[i];
 			const char =
-				original === "’" || original === "‘"
+				original === "\u2019" || original === "\u2018"
 					? "'"
-					: original === "“" || original === "”"
+					: original === "\u201c" || original === "\u201d"
 						? '"'
-						: original === "…"
+						: original === "\u2026"
 							? " "
 							: original;
 
 			if (/^[\p{L}\p{N}]$/u.test(char)) {
-				normalized += char.toLowerCase();
+				letters.push(char.toLowerCase());
 				map.push(i);
 				lastWasSpace = false;
 				continue;
 			}
 
-			if (!lastWasSpace && normalized) {
-				normalized += " ";
+			if (!lastWasSpace && letters.length) {
+				letters.push(" ");
 				map.push(i);
 				lastWasSpace = true;
 			}
 		}
 
-		if (normalized.endsWith(" ")) {
-			normalized = normalized.slice(0, -1);
+		if (letters[letters.length - 1] === " ") {
+			letters.pop();
 			map.pop();
 		}
 
 		return {
-			text: normalized,
+			text: letters.join(""),
 			map,
 		};
 	}
@@ -36162,7 +36931,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 		return (
 			(lastSpace > maxLength * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd() +
-			"…"
+			"\u2026"
 		);
 	}
 
@@ -36207,7 +36976,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	function cleanQuoteLine(text) {
 		return String(text || "")
 			.replace(/^\s*>+\s*/, "")
-			.replace(/^\s*(?:[-*•◦‣]|\d+[.)]|\([a-z0-9]+\))\s+/, "")
+			.replace(/^\s*(?:[-*\u2022\u25e6\u2023]|\d+[.)]|\([a-z0-9]+\))\s+/, "")
 			.replace(/^\s+|\s+$/g, "");
 	}
 
@@ -36244,7 +37013,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			}
 		}
 
-		for (const delimiter of [":", " — ", " – ", " - "]) {
+		for (const delimiter of [":", " \u2014 ", " \u2013 ", " - "]) {
 			const index = cleaned.indexOf(delimiter);
 
 			if (index !== -1) {
@@ -36402,7 +37171,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		}
 
 		const phrases = cleaned
-			.split(/(?<=[.!?])\s+|\s*[—–-]\s*|\s*:\s*/)
+			.split(/(?<=[.!?])\s+|\s*[\u2014\u2013-]\s*|\s*:\s*/)
 			.map((part) => part.trim())
 			.filter(Boolean);
 
@@ -36459,6 +37228,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			seen.add(normalized);
 			candidates.push({
 				text: value,
+				normalized,
 				exact,
 				prefix: context?.prefix || "",
 				suffix: context?.suffix || "",
@@ -36518,7 +37288,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			}
 		});
 
-		for (const match of plainText.matchAll(/[“"]([^”"\n]{24,320})[”"]/g)) {
+		for (const match of plainText.matchAll(/[\u201c"]([^\u201d"\n]{24,320})[\u201d"]/g)) {
 			if (match[1]) {
 				for (const segment of expandSentenceLikeQuoteSegments(match[1])) {
 					addCandidate(segment);
@@ -36554,22 +37324,23 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	}
 
 	function buildTextIndex(root, options = {}) {
-		const state = {
-			rawText: "",
-			rawPoints: [],
-		};
+		const parts = [];
+		const runs = [];
+		let length = 0;
+		let last = "";
 
-		const pushChar = (char, point) => {
-			state.rawText += char;
-			state.rawPoints.push(point);
+		const push = (text) => {
+			parts.push(text);
+			length += text.length;
+			last = text[text.length - 1];
 		};
 
 		const pushSeparator = (char = "\n") => {
-			if (!state.rawText || /\s$/.test(state.rawText)) {
+			if (!length || /\s/.test(last)) {
 				return;
 			}
 
-			pushChar(char, null);
+			push(char);
 		};
 
 		const walk = (node) => {
@@ -36587,12 +37358,8 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					return;
 				}
 
-				for (let index = 0; index < value.length; index += 1) {
-					pushChar(value[index], {
-						node,
-						offset: index,
-					});
-				}
+				runs.push({ node, start: length, end: length + value.length });
+				push(value);
 
 				return;
 			}
@@ -36636,11 +37403,13 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			}
 		}
 
-		const normalized = normalizeSearchText(state.rawText);
+		const rawText = parts.join("");
+		const normalized = normalizeSearchText(rawText);
 
 		return {
-			rawText: state.rawText,
-			rawPoints: state.rawPoints,
+			root,
+			rawText,
+			runs,
 			normalizedText: normalized.text,
 			normalizedMap: normalized.map,
 		};
@@ -36658,34 +37427,33 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		);
 	}
 
-	function getArticleSearchRoot() {
-		const candidates = [
+	const ARTICLE_INDEX_OPTIONS = {
+		skipHidden: true,
+		excludeSelectors: [
+			"#hn-restore-button",
+			"#hn-collapse-button",
+			"[data-hnewhere-annotation-overlay]",
+			"[data-hnewhere-sidebar]",
+		],
+	};
+
+	function buildArticleRootIndex() {
+		const candidates = new Set([
 			document.querySelector("main article"),
 			document.querySelector("article"),
 			document.querySelector("main"),
 			document.querySelector("[role='main']"),
 			document.body,
-		].filter(Boolean);
+		].filter(Boolean));
 
-		let best = document.body;
-		let bestLength = 0;
+		let best = null;
 
 		for (const candidate of candidates) {
-			const index = buildTextIndex(candidate, {
-				skipHidden: true,
-				excludeSelectors: [
-					"#hn-restore-button",
-					"#hn-collapse-button",
-					"[data-hnewhere-annotation-overlay]",
-					"[data-hnewhere-sidebar]",
-				],
-			});
-
+			const index = buildTextIndex(candidate, ARTICLE_INDEX_OPTIONS);
 			const length = index.normalizedText.length;
 
-			if (length > bestLength) {
-				best = candidate;
-				bestLength = length;
+			if (length > (best?.normalizedText.length || 0)) {
+				best = index;
 			}
 
 			if (
@@ -36693,26 +37461,22 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				length > 800 &&
 				!outweighedByAnotherArticle(candidate)
 			) {
-				return candidate;
+				return index;
 			}
 		}
 
-		return best;
+		return best || buildTextIndex(document.body, ARTICLE_INDEX_OPTIONS);
+	}
+
+	function getArticleSearchRoot() {
+		return buildArticleRootIndex().root;
 	}
 
 	const HTML_DOCUMENT_SOURCE = {
 		id: "html",
 
 		buildIndex() {
-			return buildTextIndex(getArticleSearchRoot(), {
-				skipHidden: true,
-				excludeSelectors: [
-					"#hn-restore-button",
-					"#hn-collapse-button",
-					"[data-hnewhere-annotation-overlay]",
-					"[data-hnewhere-sidebar]",
-				],
-			});
+			return buildArticleRootIndex();
 		},
 
 		hostFor() {
@@ -37793,44 +38557,34 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	}
 
 	function resolveRawPoint(index, rawOffset, bias) {
-		if (!index.rawPoints?.length) {
+		const runs = index.runs;
+
+		if (!runs?.length) {
 			return null;
 		}
 
-		const clamped = Math.max(0, Math.min(rawOffset, index.rawPoints.length - 1));
-		const point = index.rawPoints[clamped];
+		const at = Math.max(0, Math.min(rawOffset, index.rawText.length - 1));
+		let low = 0;
+		let high = runs.length;
 
-		if (point) {
-			return point;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			if (runs[middle].start <= at) low = middle + 1;
+			else high = middle;
 		}
 
-		if (bias === "end") {
-			for (let i = clamped; i >= 0; i -= 1) {
-				if (index.rawPoints[i]) {
-					return index.rawPoints[i];
-				}
-			}
+		const before = runs[low - 1];
+		const after = runs[low];
 
-			for (let i = clamped + 1; i < index.rawPoints.length; i += 1) {
-				if (index.rawPoints[i]) {
-					return index.rawPoints[i];
-				}
-			}
-		} else {
-			for (let i = clamped; i < index.rawPoints.length; i += 1) {
-				if (index.rawPoints[i]) {
-					return index.rawPoints[i];
-				}
-			}
-
-			for (let i = clamped - 1; i >= 0; i -= 1) {
-				if (index.rawPoints[i]) {
-					return index.rawPoints[i];
-				}
-			}
+		if (before && at < before.end) {
+			return { node: before.node, offset: at - before.start };
 		}
 
-		return null;
+		if (before && (bias === "end" || !after)) {
+			return { node: before.node, offset: before.end - before.start - 1 };
+		}
+
+		return { node: after.node, offset: 0 };
 	}
 
 	function createRangeFromRawSpan(index, startRaw, endRaw) {
@@ -38001,6 +38755,43 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		};
 	}
 
+	function articleWordRuns(articleIndex) {
+		if (!articleIndex.wordRuns) {
+			const words = articleIndex.normalizedText.split(" ");
+			const known = new Set(words);
+
+			for (let at = 1; at < words.length; at += 1) {
+				known.add(words[at - 1] + " " + words[at]);
+			}
+
+			articleIndex.wordRuns = known;
+		}
+
+		return articleIndex.wordRuns;
+	}
+
+	function sharesArticleText(articleIndex, normalized) {
+		if (articleIndex.welded) {
+			return true;
+		}
+
+		const known = articleWordRuns(articleIndex);
+		let length = 0;
+		let previous = "";
+
+		for (const word of normalized.split(" ")) {
+			length = known.has(previous + " " + word) ? length + 1 + word.length : known.has(word) ? word.length : 0;
+
+			if (length >= QUOTE_MIN_CHARS) {
+				return true;
+			}
+
+			previous = word;
+		}
+
+		return false;
+	}
+
 	function findBestQuoteMatch(articleIndex, candidate) {
 		const quoteText = typeof candidate === "string" ? candidate : candidate.text;
 		let best = null;
@@ -38015,7 +38806,14 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			}
 		}
 
-		for (const [variantIndex, variant] of buildQuoteSearchVariants(quoteText).entries()) {
+		if (!sharesArticleText(articleIndex, candidate.normalized ?? normalizeSearchText(quoteText).text)) {
+			return null;
+		}
+
+		const variants = candidate.variants || buildQuoteSearchVariants(quoteText);
+		if (typeof candidate === "object") candidate.variants = variants;
+
+		for (const [variantIndex, variant] of variants.entries()) {
 			const matches = findNormalizedOccurrences(
 				articleIndex.normalizedText,
 				variant.normalized,
@@ -38168,6 +38966,16 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		documentSource().scrollIntoView(range);
 	}
 
+	const commentQuotes = new WeakMap();
+
+	function commentQuoteCandidates(rendered) {
+		const held = commentQuotes.get(rendered);
+		if (held && held.textHTML === rendered.textHTML) return held.candidates;
+		const candidates = extractQuotedTextCandidates(rendered.textHTML);
+		commentQuotes.set(rendered, { textHTML: rendered.textHTML, candidates });
+		return candidates;
+	}
+
 	function buildAnnotationGroups(comments, providedIndex = null) {
 		const articleIndex = providedIndex || buildArticleTextIndex();
 
@@ -38182,7 +38990,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const groups = new Map();
 
 		for (const rendered of comments) {
-			const quoteCandidates = extractQuotedTextCandidates(rendered.textHTML);
+			const quoteCandidates = commentQuoteCandidates(rendered);
 			const matchedQuoteKeys = new Set();
 
 			for (const candidate of quoteCandidates) {
@@ -38245,7 +39053,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	}
 
 	function mergeOverlappingGroups(groups, articleIndex) {
-		if (!articleIndex.rawPoints) {
+		if (!articleIndex.runs) {
 			return dedupeGroupComments([...groups]);
 		}
 
@@ -38664,7 +39472,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				return [];
 			}
 
-			if (documentSource().id === "html" && getArticleSearchRoot() === document.body) {
+			if (documentSource().id === "html" && index.root === document.body) {
 				return [];
 			}
 
@@ -38918,7 +39726,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		return best ? best.key : null;
 	}
 
-	const OWN_SURFACE_SELECTOR = `[data-hnewhere-annotation-overlay],[data-hnewhere-sidebar],[data-hnewhere-note-composer],[data-hnewhere-note-add]`;
+	const OWN_SURFACE_SELECTOR = `[data-hnewhere-annotation-overlay],[data-hnewhere-sidebar]`;
 
 	function pressableRectsAround(range, source = documentSource()) {
 		const root = nearestElement(range?.commonAncestorContainer);
@@ -39181,6 +39989,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const tools = sidebarUI.shadow.querySelector("#panel .reader-discussion-tools, #sidebar-discussion-tools");
 		placeFocusButton(close, banner, tools, filter?.type === "comment" && !banner.classList.contains("hidden"));
 		close.hidden = !filter;
+		banner.classList.toggle("article-quote-banner", filter?.type === "quote");
 		const byline = banner.querySelector(".app-discussion-byline");
 		const label = filter?.type === "discussion" ? "Show all discussions" : "Show all comments";
 		close.setAttribute("aria-label", label);
@@ -40032,17 +40841,16 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			while (node?.parentElement && node.parentElement !== comments) node = node.parentElement;
 			return node?.parentElement === comments ? node : null;
 		};
-		const nodes = [...new Set(live.map(direct).filter(Boolean))].sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-		if (!nodes.length) { open?.remove(); close?.remove(); return; }
-		const liveRoots = new Set(nodes);
-		for (let node = nodes[0].nextElementSibling; nodes.length > 1 && node && node !== nodes[nodes.length - 1]; node = node.nextElementSibling) {
-			if (node.matches(".comment") && !liveRoots.has(node)) { open?.remove(); close?.remove(); return; }
-		}
+		const liveNodes = new Set(live.map(direct).filter(Boolean));
+		if (!liveNodes.size) { open?.remove(); close?.remove(); return; }
+		const roots = [...comments.children].filter((node) => node.matches(".comment"));
 		open ||= liveBookend("open");
-		close ||= liveBookend("close");
-		if (open.nextSibling !== nodes[0]) comments.insertBefore(open, nodes[0]);
-		const after = nodes[nodes.length - 1].nextSibling;
-		if (after !== close) comments.insertBefore(close, after);
+		if (open.nextSibling !== roots[0]) comments.insertBefore(open, roots[0]);
+		if (roots.slice(0, liveNodes.size).every((node) => liveNodes.has(node))) {
+			close ||= liveBookend("close");
+			const last = roots[liveNodes.size - 1];
+			if (last.nextSibling !== close) comments.insertBefore(close, last.nextSibling);
+		} else close?.remove();
 		syncLiveBookends();
 	}
 
@@ -40071,6 +40879,19 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	function canReconcileDiscussion(ui) {
 		const comments = ui?.body?.querySelector(":scope > .top-level-comments");
 		return Boolean(comments && renderedFor === openPageKey() && (comments.querySelector(".comment[data-comment-id]") || !comments.querySelector(":scope > .discussion-loading")));
+	}
+
+	function reachedDiscussionRoots(comments) {
+		const reached = new Set();
+		const viewport = comments.closest("#comments")?.getBoundingClientRect();
+		if (!viewport?.height) return reached;
+		const bottom = Math.min(viewport.bottom, window.innerHeight);
+		for (const node of comments.children) {
+			const rect = node.getBoundingClientRect();
+			if (rect.height && rect.top >= bottom) break;
+			reached.add(node);
+		}
+		return reached;
 	}
 
 	function preserveDiscussionScroll(comments) {
@@ -40104,7 +40925,9 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			if (refresh) forgetSyncedItems(stories);
 			const stream = createDiscussionStream(ui, { settings, refresh, onThreadsLoaded, operation });
 			stream.offer(stories);
-			const found = alreadyFound || await discoverAll(pageAddresses(), settings, { force: !sharedRefreshSince, saved: stories, onPartial: stream.offer, operation });
+			const found = alreadyFound || await discoverAll(pageAddresses(), settings, {
+				force: !sharedRefreshSince, saved: stories, onPartial: stream.offer, operation, waitForThread: stream.waitForThread,
+			});
 			const next = disambiguateLabels(dedupeDiscussions([...found, ...stories]).sort(compareStoriesByDiscussion));
 			await stream.finish(await withRelatedDiscussions(next));
 			if (!next.length && stream.current()) {
@@ -40120,8 +40943,8 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		return { article, mode: article?.mode, visible: shouldShowArticleAnnotations(settings), enabled: Boolean(articleAnnotationsEnabled(settings)), controller: annotationController };
 	}
 
-	function discussionPaintState(stories, threads, readers, rankedRoots, generation, run) {
-		return { generation, run, rankedRoots, readers: new Map(stories.map((story, index) =>
+	function discussionPaintState(stories, threads, readers, generation, run) {
+		return { generation, run, readers: new Map(stories.map((story, index) =>
 			[story.key, { reader: readers.get(story.key), thread: threads[index], cached: threadCache.get(story.key) }])) };
 	}
 
@@ -40133,7 +40956,6 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const savedEntries = new Map(nextStories.map((story) => [story.key, threadCache.get(story.key)]));
 		const retained = new Map();
 		const changes = new Map();
-		const rankedRoots = new Map();
 		const saved = new Map();
 		for (const story of nextStories) {
 			const key = story.key;
@@ -40142,7 +40964,6 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			const entry = savedEntries.get(key);
 			if (prior && prior.reader === reader && prior.cached === entry && !reader.checking && !reader.incomplete && !reader.refreshFailed && !reader.empty) {
 				retained.set(key, prior.thread);
-				if (previousPaint.rankedRoots.has(key)) rankedRoots.set(key, previousPaint.rankedRoots.get(key));
 				continue;
 			}
 			if (prior && (prior.cached === entry || prior.reader?.checking && entry?.reader === reader)) {
@@ -40156,7 +40977,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const run = ++discussionRenderRun;
 		const current = () => generation === sidebarGeneration && run === discussionRenderRun && sidebarUI === ui && openPageKey() === page;
 		if (retained.size) onRetained({
-			generation, run, presentationUnknown: true, rankedRoots,
+			generation, run, presentationUnknown: true,
 			readers: new Map([...retained.keys()].map((key) => [key, previousPaint.readers.get(key)])),
 		});
 		setDiscussionSortDisabled(ui, true);
@@ -40182,7 +41003,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				if (!story.local && !fresh[index].checking && merged && !merged.empty) rememberThread(threadCache, story.key, merged, at);
 				return merged;
 			});
-			const paint = discussionPaintState(nextStories, threads, readers, rankedRoots, generation, run);
+			const paint = discussionPaintState(nextStories, threads, readers, generation, run);
 			const loadStatus = new Map(nextStories.flatMap((story, index) => fresh[index].checking ? [[story.key, "checking"]] : fresh[index].refreshFailed ? [[story.key, discussionStatus("refresh-failed", fresh[index])]] : fresh[index].empty && Number(story.commentCount) > 0
 				? [[story.key, discussionStatus(saved.get(story.key) ? "refresh-failed" : "unavailable", fresh[index])]]
 				: fresh[index].incomplete && !fresh[index].empty ? [[story.key, discussionStatus(saved.get(story.key) ? "refresh-incomplete" : "incomplete", fresh[index])]] : []));
@@ -40197,14 +41018,14 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			const canVote = renderedSourcesCanVote();
 			const labels = new Map(nextStories.map((story) => [story.key, syncedCommentLabel(story)]).filter(([key, label]) => previousPaint?.presentationUnknown || displayed.get(key) !== label));
 			const vote = previousPaint?.presentationUnknown || canVote !== previousCanVote ? canVote : undefined;
-			setSidebarLoadingLabel(ui, "rendering comments…");
+			setSidebarLoadingLabel(ui, "rendering comments\u2026");
 			syncDiscussionHeader(ui, nextStories, settings, loadStatus);
 			setDiscussionSortDisabled(ui, true);
 			const collapsedKeys = await loadCollapsed();
 			if (!current()) return;
 			const seenTimes = new Map(await Promise.all(nextStories.map(async (story) => [story.key, await visitSeenTime(story.key)])));
 			if (!current()) return;
-			const entries = await blendDiscussionRoots(nextStories, threads, seenTimes, settings, rankedRoots);
+			const entries = await blendDiscussionRoots(nextStories, threads, seenTimes, settings);
 			if (!current()) return;
 			const lookup = new Map();
 			const source = new Map(nextStories.map((story, index) => [story.key, { story, thread: threads[index] }]));
@@ -40215,19 +41036,14 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					if ((label !== undefined && entry.parentId === null) || vote !== undefined) updateSyncedCommentPresentation(entry, label, vote);
 				}
 			}
-			if (stable) {
-				const order = new Map([...comments.children].map((node, index) => [node, index]));
-				const position = (entry) => order.get(lookup.get(entry.discussionKey + "\0" + entry.key)?.element) ?? Infinity;
-				entries.sort((a, b) => position(a) - position(b));
-			}
-			const rootMore = stable ? comments.querySelector(":scope > .more-replies") : null;
+			const reached = stable ? reachedDiscussionRoots(comments) : new Set();
 			const anchors = new Array(entries.length);
 			let nextRoot = null;
-			for (let index = entries.length - 1; !stable && index >= 0; index--) {
+			for (let index = entries.length - 1; index >= 0; index--) {
 				anchors[index] = nextRoot;
 				let node = lookup.get(entries[index].discussionKey + "\0" + entries[index].key)?.element;
 				while (node?.parentElement && node.parentElement !== comments) node = node.parentElement;
-				if (node?.parentElement === comments) nextRoot = node;
+				if (node?.parentElement === comments && !reached.has(node)) nextRoot = node;
 			}
 			let visited = 0;
 			let checkedComments = renderedComments.length;
@@ -40239,7 +41055,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				const branchChanges = changes.get(entry.discussionKey);
 				if (branchChanges && !branchChanges.branches.has(entry.key) && lookup.has(entry.discussionKey + "\0" + entry.key)) continue;
 				const held = source.get(entry.discussionKey);
-				const anchor = stable ? rootMore : anchors[index] || syncedAnchor(comments, [], 0, lookup);
+				const anchor = anchors[index] || syncedAnchor(comments, [], 0, lookup);
 				await reconcileSyncedComment(entry.key, held.thread, held.story, comments, {
 					generation, run, lookup, collapsedKeys, seenTime: seenTimes.get(entry.discussionKey) || 0, parentKey: null,
 					changes: branchChanges, incremental: Boolean(previousPaint), annotationChanges,
@@ -40248,7 +41064,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					if (!appState && shouldShowArticleAnnotations(settings) && performance.now() - checkedAt >= 1000) {
 						const added = renderedComments.slice(checkedComments);
 						checkedComments = renderedComments.length;
-						if (added.some(row => extractQuotedTextCandidates(row.textHTML).length)) {
+						if (added.some(row => commentQuoteCandidates(row).length)) {
 							await refreshArticleAnnotations();
 						}
 						checkedAt = performance.now();
@@ -40265,6 +41081,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				});
 			}
 			syncDiscussionBookends(comments, entries, settings, lookup);
+			updateDiscussionStatus(comments, nextStories, fresh);
 			if (restoreScroll) restoreScroll();
 			const checkedStories = nextStories.filter((story, index) => !fresh[index].checking);
 			const persisted = await persistSharedThreads(checkedStories.filter((story) => !retained.has(story.key))).then(() => true, (error) => { console.error(error); return false; });
@@ -40632,6 +41449,14 @@ ${APP_ICON_THEME_CSS}
 :is(.bookmark-import-actions, .topic-report-actions) { display:flex; justify-content:flex-end; gap:7px; margin-top:12px; }
 `;
 
+	const APP_GLASS_SURFACE = `
+	border:1px solid var(--glass-edge, var(--surface-border));
+	background:linear-gradient(to bottom, #ffffff16, transparent 60%), var(--glass-base, color-mix(in srgb, var(--surface) 82%, transparent));
+	-webkit-backdrop-filter:blur(18px) saturate(140%);
+	backdrop-filter:blur(18px) saturate(140%);
+	box-shadow:inset 0 1px #ffffff30, 0 1px 3px #0001, 0 3px 9px #0001;
+`;
+
 	const SETTINGS_MODAL_CSS = `
 .app-settings-modal {
 	position:fixed;
@@ -40694,27 +41519,27 @@ ${APP_ICON_THEME_CSS}
 	text-align:left;
 }
 
-#reddit-read-modal {
+.app-settings-modal.notice-modal {
 	z-index:2147483647;
 	padding:20px;
 }
 
-.reddit-read-dialog.app-settings-dialog {
+.notice-dialog.app-settings-dialog {
 	width:min(440px, 100%);
 	height:auto;
 	max-height:100%;
 	overflow-y:auto;
 }
 
-:host(.${DARK_CLASS}) .reddit-read-dialog {
+:host(.${DARK_CLASS}) .notice-dialog {
 	background:var(--article-bg);
 }
 
-.reddit-read-content {
+.notice-content {
 	padding:24px;
 }
 
-.reddit-read-image {
+.notice-image {
 	display:block;
 	flex:0 0 auto;
 	width:100%;
@@ -40723,34 +41548,42 @@ ${APP_ICON_THEME_CSS}
 	object-fit:cover;
 }
 
-.reddit-read-content h2 {
+.notice-content h2 {
 	margin:0 0 12px;
 	font-size:20px;
 	font-weight:600;
 	line-height:1.25;
 }
 
-#reddit-read-description {
+.notice-description {
 	color:var(--muted);
 	font-size:13px;
 	line-height:1.6;
 }
 
-#reddit-read-description p {
+.notice-description p {
 	margin:0;
 }
 
-#reddit-read-description p + p {
+.notice-description p + p {
 	margin-top:10px;
 }
 
-.reddit-read-actions {
+.notice-description a {
+	color:inherit;
+	text-decoration:underline dotted;
+	text-underline-offset:2px;
+}
+
+.notice-actions {
 	display:flex;
+	flex-wrap:wrap;
 	justify-content:center;
+	gap:10px;
 	padding:0 24px 24px;
 }
 
-.reddit-read-actions button {
+.notice-actions button {
 	scroll-margin:6px;
 	padding:9px 12px;
 	border:1px solid var(--surface-border);
@@ -40761,7 +41594,7 @@ ${APP_ICON_THEME_CSS}
 	cursor:pointer;
 }
 
-.reddit-read-actions .reddit-read-confirm {
+.notice-actions .notice-confirm {
 	min-width:120px;
 	border-color:var(--accent);
 	background:var(--accent);
@@ -40769,17 +41602,18 @@ ${APP_ICON_THEME_CSS}
 	font-weight:600;
 }
 
-.reddit-read-dialog button:focus-visible,
-#reddit-read-modal[data-keyboard] button:focus {
+.notice-dialog button:focus-visible,
+.notice-modal[data-keyboard] button:focus {
 	outline:2px solid var(--accent);
 	outline-offset:3px;
 }
 
 .app-settings-top {
-	display:flex;
+	display:grid;
+	flex:none;
+	grid-template-columns:1fr auto 1fr;
 	align-items:center;
-	justify-content:space-between;
-	padding:6px 6px 6px 14px;
+	padding:8px;
 	border-bottom:1px solid var(--surface-divider);
 }
 
@@ -40788,8 +41622,20 @@ ${APP_ICON_THEME_CSS}
 	font-weight:600;
 }
 
-.app-settings-top-spacer {
-	flex:1 1 auto;
+#app-settings-modal #app-settings-close {
+${APP_GLASS_SURFACE}
+	box-sizing:border-box;
+	justify-self:start;
+	width:var(--settings-close-size, 28px);
+	height:var(--settings-close-size, 28px);
+	border-radius:50%;
+	color:var(--surface-text);
+}
+#app-settings-close svg { width:45%; height:45%; }
+#app-settings-modal #app-settings-close:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#app-settings-modal #app-settings-close:active { background:var(--accent); color:var(--accent-ink); }
+@media (hover:hover) {
+	#app-settings-modal #app-settings-close:hover { background:var(--accent); color:var(--accent-ink); }
 }
 
 .app-settings-body {
@@ -40885,6 +41731,33 @@ ${APP_ICON_THEME_CSS}
 	margin-bottom:12px;
 }
 
+
+#app-settings-content [data-app-section="content"] > .sources-subhead:first-child {
+	margin-top:0;
+	padding-top:0;
+	border-top:0;
+}
+
+#app-settings-content .sources-grid {
+	grid-template-columns:minmax(0, 1fr);
+	gap:0;
+	border:1px solid var(--help-border);
+	border-radius:6px;
+}
+#app-settings-content .source-table-head {
+	display:flex;
+	justify-content:space-between;
+	padding:5px 10px;
+	color:var(--muted);
+	font-size:11px;
+	font-weight:600;
+	border-bottom:1px solid var(--surface-divider);
+}
+#app-settings-content .source-cell { padding:0 10px; }
+#app-settings-content .source-cell:nth-child(odd) { background:var(--help-bg); }
+#app-settings-content .source-line { min-height:26px; align-items:center; }
+#app-settings-content .source-account-button { margin-inline-end:12px; }
+#app-settings-content .source-cell .source-help .op-pill-tip { left:0; right:auto; transform:none; }
 
 .app-settings-tab.app-account-tab {
 	gap:8px;
@@ -41622,6 +42495,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	}
 	#app-settings-content [data-form-label]::before,
 	#app-settings-content :is(.settings-updates, #settings-blocked-section, [data-app-section="content"]) > .sources-subhead,
+	#app-settings-content #settings-topic-filters .sources-subhead,
 	#app-settings-content :is([data-app-section="collection"], #settings-topic-filters) .settings-subheading {
 		position:absolute;
 		inset-inline-start:0;
@@ -41677,26 +42551,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	#app-settings-content [data-app-section="collection"] .settings-subheading { margin-top:5px; }
 	#app-settings-content #collection-export-heading { display:none; }
 	#app-settings-content .settings-sync-schedule { margin-bottom:10px; }
-	#app-settings-content .sources-grid {
-		grid-template-columns:minmax(0, 1fr);
-		gap:0;
-		border:1px solid var(--help-border);
-		border-radius:6px;
-	}
-	#app-settings-content .source-table-head {
-		display:flex;
-		justify-content:space-between;
-		padding:5px 10px;
-		color:var(--muted);
-		font-size:11px;
-		font-weight:600;
-		border-bottom:1px solid var(--surface-divider);
-	}
-	#app-settings-content .source-cell { padding:0 10px; }
-	#app-settings-content .source-cell:nth-child(odd) { background:var(--help-bg); }
-	#app-settings-content .source-line { min-height:26px; align-items:center; }
-	#app-settings-content .source-account-button { margin-inline-end:12px; }
-	#app-settings-content .source-cell .source-help .op-pill-tip { left:0; right:auto; transform:none; }
+	#app-settings-content #settings-topic-filters { margin-top:22px; }
 	#app-settings-content #settings-blocked-section { margin-top:18px; }
 	#app-settings-content #settings-blocked-section .sources-subhint { margin-top:0; }
 	#app-settings-content [data-app-section="sidebar"] .settings-sidebar-title {
@@ -41718,6 +42573,8 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 `;
 
 	const SETTINGS_MODAL_PHONE_CSS = `
+	.app-settings-top { --settings-close-size:36px; }
+	.app-settings-title { font-size:16px; }
 	#account-code-field ::slotted(input) {
 		font-size:inherit;
 	}
@@ -41738,7 +42595,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 		aspect-ratio:4 / 3;
 	}
 
-	#app-settings-content .shortcut-table .manage-row {
+	#app-settings-content :is(.shortcut-table .manage-row, .source-cell) {
 		padding-top:4px;
 		padding-bottom:4px;
 	}
@@ -41842,22 +42699,35 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	color:#5f6b5f;
 }
 
-.app-tip.update-tip {
-	position:fixed;
-	z-index:2147483647;
+.app-tip:is(.update-tip, .crash-tip) {
 	padding:7px 10px 8px;
 	line-height:1.35;
 }
 
-.app-tip.is-below {
+.app-tip.update-tip {
+	position:fixed;
+	z-index:2147483647;
+}
+
+.app-tip:is(.is-below, .is-above) {
 	transform:none;
 }
 
-.app-tip.is-below::before {
+.app-tip:is(.is-below, .crash-tip.is-above)::before {
 	top:-4px;
 	right:var(--arrow, 12px);
 	left:auto;
 	margin-top:0;
+}
+
+.app-tip.crash-tip.is-above::before {
+	top:auto;
+	bottom:-4px;
+}
+
+#app:not([data-scrolling]) .app-tip.crash-tip {
+	pointer-events:auto;
+	cursor:pointer;
 }
 
 .source-help-tip {
@@ -41910,7 +42780,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	color:white;
 	pointer-events:none;
 }
-#settings-toggle[data-source-warning]::after {
+:is(#sidebar-more,#settings-toggle)[data-source-warning]::after {
 	position:absolute;
 	top:-3px;
 	right:-3px;
@@ -41982,7 +42852,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 }
 
 #panel:has(#comments-content.list-filtered) .app-discussion-sort,
-#panel:not(:has(#comments-content .comment[data-comment-id]:not(.comment-filter-hidden)))
+#panel:not(:has(.top-level-comments.has-comments))
 	.app-discussion-sort {
 	display:none;
 }
@@ -42314,6 +43184,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	margin-top:0;
 }
 
+#app-list-body [data-timeline-page]:not(:last-child) .browse-row:last-child,
 #app-list-body .browse-row:not(:last-child) {
 	border-bottom:1px solid var(--border-soft);
 }
@@ -42539,7 +43410,7 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 #app-search-results .app-search-item + .app-search-item {margin-top:2px;}
 .app-search-results .app-search-item[aria-current=true] {background:rgba(var(--accent-rgb),.13);}
 #app-search-results .app-search-item[aria-current=true]::after {
-	content:"↵";
+	content:"\u21b5";
 	grid-area:1 / 3 / span 2;
 	justify-self:center;
 	font-size:16px;
@@ -42586,6 +43457,8 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 `;
 
 	const TOPIC_TABS_CSS = `
+#app-list-toolbar {display:contents;}
+
 #app-list-view {
 	display:flex;
 	flex:0 0 auto;
@@ -42711,129 +43584,6 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 
 @media (pointer:coarse) {
 	.app-topic-row { padding-inline-start:16px; }
-}
-`;
-
-	const INTEREST_CARD_CSS = `
-.app-interest-cards {
-	display:grid;
-	gap:12px;
-	padding:6px 16px 20px;
-}
-
-.app-interest-card {
-	--rail-glyph:#fff;
-	--rail-knock:oklch(44% .09 var(--interest-hue, 150));
-	position:relative;
-	display:block;
-	width:100%;
-	height:136px;
-	padding:0;
-	overflow:hidden;
-	border:0;
-	border-radius:14px;
-	background:var(--accent);
-	background:oklch(44% .09 var(--interest-hue, 150));
-	color:#fff;
-	font:inherit;
-	text-align:start;
-	cursor:pointer;
-	isolation:isolate;
-}
-
-.app-interest-card:focus-visible {
-	outline:2px solid var(--accent);
-	outline-offset:2px;
-}
-
-.app-interest-art {
-	position:absolute;
-	inset:0;
-	display:flex;
-	align-items:center;
-	justify-content:flex-end;
-	padding-inline-end:20px;
-	opacity:.2;
-}
-
-.app-interest-art svg {
-	width:104px;
-	height:104px;
-}
-
-.app-interest-art .rail-hn {
-	transform:scale(4);
-	transform-origin:right center;
-}
-
-.app-interest-card .app-topic-media {
-	position:absolute;
-	inset:0;
-	width:auto;
-	height:auto;
-	border-radius:0;
-	background:none;
-}
-
-.app-interest-card .app-topic-icon {
-	display:none;
-}
-
-.app-interest-card .app-topic-picture:not([data-loaded]) {
-	opacity:0;
-}
-
-.app-interest-scrim {
-	position:absolute;
-	inset:0;
-	background:linear-gradient(to top, rgb(0 0 0 / .72), rgb(0 0 0 / .28) 55%, rgb(0 0 0 / 0));
-}
-
-.app-interest-card:not(:has(.app-topic-picture[data-loaded])) .app-interest-scrim {
-	display:none;
-}
-
-.app-interest-overlay {
-	position:absolute;
-	inset:auto 0 0;
-	display:grid;
-	gap:4px;
-	padding:12px 14px 13px;
-}
-
-.app-interest-eyebrow {
-	display:flex;
-	align-items:center;
-	gap:6px;
-	font-size:11px;
-	font-weight:700;
-	letter-spacing:.06em;
-	text-transform:uppercase;
-}
-
-.app-interest-eyebrow svg {
-	width:14px;
-	height:14px;
-}
-
-.app-interest-eyebrow .rail-hn {
-	min-width:0;
-	height:12px;
-	padding:0 2px;
-	border-radius:3px;
-	font-size:7px;
-}
-
-.app-interest-headline {
-	display:-webkit-box;
-	overflow:hidden;
-	font-size:18px;
-	font-weight:700;
-	line-height:1.22;
-	text-wrap:balance;
-	text-shadow:0 1px 2px rgb(0 0 0 / .25);
-	-webkit-box-orient:vertical;
-	-webkit-line-clamp:2;
 }
 `;
 
@@ -43275,8 +44025,6 @@ ${SEARCH_CSS}
 #panel.topic-view :is(#comment-toggle, .compose-box) { display:none !important; }
 #panel.topic-view .sidebar-extended-link { display:none; }
 #comments-content > .no-discussion { margin:0; padding:12px; }
-#sidebar-discussion-tools .sidebar-extended-link { display:inline-block; width:auto; height:auto; margin:0 auto 0 4px; padding:2px 0; border:0; border-radius:0; background:none; color:var(--accent); font:600 12px/1.3 var(--app-ui-font, -apple-system, BlinkMacSystemFont, sans-serif); white-space:nowrap; cursor:pointer; }
-#sidebar-discussion-tools .sidebar-extended-link:is(:hover, :focus-visible) { text-decoration:underline; }
 .comment-related { margin:0 0 3px; color:var(--meta); font-size:11px; overflow-wrap:anywhere; }
 `;
 
@@ -43334,9 +44082,9 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	justify-content:space-between;
 	color:var(--rail-fg);
 }
-#app-rail-footer #settings-toggle { width:28px; height:28px; margin:0; padding:0; border-radius:50%; }
-#app-rail-footer #settings-toggle .rail-icon { display:contents; }
-#app-rail-footer #settings-toggle svg { width:17px; height:17px; }
+#app-rail-footer .rail-button { width:28px; height:28px; margin:0; padding:0; border-radius:50%; }
+#app-rail-footer .rail-button .rail-icon { display:contents; }
+#app-rail-footer .rail-button svg { width:17px; height:17px; }
 @media (min-width:701px) {
 	#app:not([data-sidebar-expanded]) #app-rail-footer { flex-direction:column-reverse; }
 }
@@ -43474,12 +44222,6 @@ ${[THEME_CSS, APP_ICON_THEME_CSS].join("\n").replace(/:host(?:\(([^)]+)\))?/g, (
 	--rail-glyph:var(--rail-fg);
 	--rail-knock:var(--rail-bg);
 }
-
-#app-rail #app-rail-interests {
-	display:none;
-}
-
-${INTEREST_CARD_CSS}
 
 #app-rail .rail-button.rail-empty {
 	display:none;
@@ -43835,6 +44577,16 @@ ${DISCUSSION_TOOLS_CSS}
 .app-view-original {
 	padding-top:10px;
 	border-top:1px solid var(--surface-divider);
+}
+
+.app-view-reader {
+	padding-bottom:10px;
+	border-bottom:1px solid var(--surface-divider);
+}
+
+.app-view-menu .settings-option-hint {
+	width:0;
+	min-width:calc(100% - 23px);
 }
 
 .app-view-original a {
@@ -44327,6 +45079,12 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-controls .source-menu:popover-open { position:fixed; inset:auto; margin:0; }
 .app-topic-discussions a { color:var(--reader-ink); text-underline-offset:2px; }
 .app-topic-thread-detail { min-width:0; padding-bottom:.8em; overflow-wrap:anywhere; }
+.app-topic-feed-status:has(.discussion-loading), .app-topic-thread-content:has(.discussion-loading) {
+	display:flex;
+	flex-direction:column;
+	flex:1 0 auto;
+}
+.app-topic-feed-status .discussion-loading {position:relative;min-height:156px;}
 .app-topic-feed-status { margin:.6em 0; color:var(--topic-secondary); font:.82em/1.45 var(--topic-sans); }
 .app-topic-feed-end { height:1px; }
 .app-topic-feed-more { padding:.35em .9em; border:1px solid var(--reader-rule); border-radius:999px; background:transparent; color:var(--reader-link); font:600 .75em/1.5 var(--topic-sans); cursor:pointer; }
@@ -44447,7 +45205,7 @@ span.app-topic-crumb { cursor:default; }
 .app-topic-source-excerpt { margin:.8em 0 0; }
 .app-topic-source-dialog blockquote { padding-inline-start:.8em; border-inline-start:2px solid var(--reader-rule); }
 .app-topic-open-original { display:inline-block; padding:.5em 0; margin-top:.6em; color:var(--reader-link); font:650 .85em/1.4 var(--topic-sans); text-underline-offset:2px; }
-.app-topic-open-original::after { content:" ↗"; }
+.app-topic-open-original::after { content:" \u2197"; }
 @media (min-width:701px) {
 	.app-topic-source-dialog[data-anchored] { inset:var(--topic-dialog-y) auto auto var(--topic-dialog-x); margin:0; }
 }
@@ -44554,7 +45312,7 @@ span.app-topic-crumb { cursor:default; }
 #app .reader-discussion-head .settings-select-toggle {box-sizing:border-box;gap:0;}
 #app .reader-discussion-head .settings-select-menu {width:max-content;max-width:calc(100vw - 72px);border-radius:12px;}
 #app #panel #comments .comment[data-branch] {margin-block-start:0;}
-#app #panel #comments:not(:has(#filter-banner:not(.hidden),.submission-details)) {padding-block-start:0;}
+#app #panel #comments:not(:has(> #filter-banner:not(.hidden), > #comments-content > .submission-details)) {padding-block-start:0;}
 #app .app-topic-comment-body > :last-child {margin-block-end:0;}
 @container discussion-header (max-width:270px) {
 	#app .reader-discussion-head .discussion-switch button {min-width:0;padding-inline:6px;}
@@ -44569,8 +45327,7 @@ span.app-topic-crumb { cursor:default; }
 #app .comment-attribution :is(.comment-author a,.item-age):hover {color:var(--accent);}
 #app .comment-attribution .compact-actions :is(.focus-link,.reply-link) {font-size:0;}
 #app .comment-attribution .compact-actions svg {pointer-events:none;}
-#app #panel .discussion-progress-strip, #app #panel #filter-banner {padding-inline-start:12px;}
-#app #panel:has(.article-notepad:not([hidden])) .discussion-progress-strip {display:none;}
+#app #panel #filter-banner {padding-inline-start:12px;}
 #app .comment-vote-slot {
 	--comment-header-height:24px;
 	flex:0 0 20px;
@@ -44615,12 +45372,35 @@ span.app-topic-crumb { cursor:default; }
 	#app.topic-discussion-hidden .app-topic-discussions {display:none;}
 	#app.topic-discussion-hidden .app-topic-article.bc-reader {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);}
 }
+#app .app-discussion-close {display:none;}
 @media (max-width:700px) {
-	#app .reader-discussion-head {padding:10px 14px;}
+	#app .reader-discussion-head {
+		grid-template-columns:minmax(0,1fr) auto auto;
+		column-gap:5px;
+		padding:2px 10px 10px;
+	}
+	#app .reader-discussion-head .app-discussion-close {
+		display:flex;
+		grid-column:3;
+		width:32px;
+		height:32px;
+		border-radius:50%;
+		color:var(--discussion-ink);
+	}
+	#app .app-discussion-close svg {width:14px;height:14px;}
+	#app .reader-discussion-head .discussion-switch {min-width:0;max-width:100%;box-sizing:border-box;}
+	#app .reader-discussion-head .discussion-switch button {flex:1 1 auto;min-width:0;font-size:12px;padding:6px 12px;}
+	#app .app-topic-discussion-scroll {display:flex;flex-direction:column;min-height:0;}
+	#app .app-topic-discussion-scroll > .reader-discussion-head {margin-top:0;}
+	#app .app-discussion-actions :is(.app-discussion-sort,.app-discussion-meta):empty {display:none;}
+	#app .app-compose-bar .compose-send-note {display:none;}
+	@media (max-width:340px) {
+		#app .reader-discussion-head {padding-inline:6px;column-gap:3px;}
+		#app .reader-discussion-head .app-discussion-actions {gap:3px;}
+	}
 	#app .comment-vote-slot {--comment-header-height:30px;}
 	#app .comment-attribution .compact-actions :is(a,button) {width:28px;height:30px;}
-	#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle) {width:34px;height:34px;}
-	#app .discussion-switch button {font-size:14px;min-width:60px;padding:7px 8px;}
+	#app .reader-discussion-head :is(:where(#app-bar-compose),.page-header-disclosure,.settings-select-toggle) {width:32px;height:32px;}
 	#app .app-topic-discussions .app-topic-comment-body, #app #panel .comment-content > .text {font-size:15px;}
 }
 `;
@@ -44739,12 +45519,12 @@ ${TOPIC_CARD_CSS}
 		--selection-button-size:36px;
 		position:fixed;
 		inset-inline:12px;
-		bottom:calc(var(--app-rail-height, 44px) + 26px + env(safe-area-inset-bottom, 0px));
+		bottom:calc(16px + var(--app-safe-bottom));
 		max-width:calc(100% - 24px);
 	}
 	#app:not([data-stage="list"]) .app-selection-bar { display:none; }
 	#app[data-selecting][data-stage="list"]:not([data-searching]) > .toast-viewport {
-		--toast-bottom:calc(var(--app-rail-height, 44px) + 86px + env(safe-area-inset-bottom, 0px));
+		--toast-bottom:calc(76px + var(--app-safe-bottom));
 	}
 }
 
@@ -45221,6 +46001,7 @@ ${COMPACT_COMPOSER_CSS}
 	position:absolute;
 	inset:84px 0 0;
 	display:flex;
+	flex-direction:column;
 	align-items:center;
 	justify-content:center;
 	max-width:none;
@@ -45325,12 +46106,10 @@ header .item-action-link {
 	display:none !important;
 }
 
-@media (min-width: 701px) {
-	#panel.app-docked .story-table tr:has(> .story-title-cell),
-	#panel.app-docked .story-text,
-	#panel.app-docked .submission-details {
-		display:none;
-	}
+#panel.app-docked .story-table tr:has(> .story-title-cell),
+#panel.app-docked .story-text,
+#panel.app-docked .submission-details {
+	display:none;
 }
 
 @media (min-width: 701px) {
@@ -45457,9 +46236,9 @@ header .item-action-link {
 
 	#app-bar #app-bar-discussion {
 		width:auto;
-		min-width:44px;
-		padding:0 10px;
-		gap:3px;
+		min-width:36px;
+		padding:0 9px;
+		gap:5px;
 	}
 
 	#app-bar-discussion .rail-badge {
@@ -45471,13 +46250,10 @@ header .item-action-link {
 		background:none;
 		box-shadow:none;
 		color:inherit;
-		font:600 10px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, sans-serif;
+		font:600 12px/1 var(--app-ui-font);
+		font-variant-numeric:tabular-nums;
 	}
-
-	#app-bar-view .app-view-glyph {
-		font-weight:600;
-		line-height:1;
-	}
+	#app-bar-discussion .rail-badge:empty { display:none; }
 }
 
 #app-list-body .story-meta .browse-queue-link,
@@ -45501,7 +46277,9 @@ header .item-action-link {
 
 @media (max-width: 700px) {
 	#app {
+		--app-safe-top:env(safe-area-inset-top, 0px);
 		--app-safe-bottom:env(safe-area-inset-bottom, 0px);
+		background:var(--bg);
 		grid-template-columns:minmax(0, 1fr);
 		grid-template-rows:minmax(0, 1fr) auto;
 	}
@@ -45514,99 +46292,6 @@ header .item-action-link {
 		inset:0;
 		padding:24px 16px 96px;
 		border-radius:0;
-	}
-
-	#app-rail {
-		grid-row:2;
-		flex-direction:row;
-		justify-content:center;
-		gap:2px;
-		padding:5px 8px 4px;
-		border-right:0;
-	}
-
-	.rail-rule,
-	#app-rail-sources,
-	.rail-spacer {
-		display:none;
-	}
-
-	.rail-button {
-		box-sizing:content-box;
-		position:relative;
-		flex:0 1 auto;
-		flex-direction:column;
-		gap:0;
-		width:38px;
-		min-width:0;
-		height:38px;
-		padding:0;
-		overflow:visible;
-	}
-
-	.rail-button:has(.rail-badge:not(:empty)) {
-		padding-right:7px;
-	}
-
-	.rail-button.is-current {
-		background:none;
-		color:var(--rail-fg);
-		--rail-glyph:var(--rail-fg);
-		--rail-knock:var(--rail-bg);
-	}
-
-	.rail-icon {
-		position:relative;
-		display:flex;
-		align-items:center;
-		justify-content:center;
-		width:100%;
-		height:38px;
-		border-radius:19px;
-	}
-
-	#app-rail .rail-icon svg {
-		width:22px;
-		height:22px;
-	}
-
-	#app-rail .rail-badge {
-		top:-1px;
-		right:auto;
-		left:calc(50% + 8px);
-	}
-
-	#app-rail .update-dot {
-		left:calc(50% + 5.1px);
-		top:6.9px;
-	}
-
-	.rail-button.is-current .rail-icon {
-		background:var(--rail-fg);
-		color:var(--rail-bg);
-		--rail-glyph:var(--rail-bg);
-		--rail-knock:var(--rail-fg);
-	}
-
-	#app-rail .rail-button:hover:not(:disabled):not(.is-current) {
-		background:none;
-	}
-
-	#app-rail .rail-button:hover:not(:disabled):not(.is-current):not([aria-expanded="true"]) .rail-icon {
-		background:rgba(255,255,255,.16);
-	}
-
-	#app-rail .rail-button:active:not(:disabled):not(.is-current) .rail-icon,
-	#app-rail .rail-button[aria-expanded="true"]:not(.is-current) .rail-icon {
-		background:rgba(255,255,255,.26);
-	}
-
-	#app-rail .rail-button[aria-expanded="true"] {
-		background:none;
-	}
-
-	.rail-label {
-		display:none;
 	}
 
 	#app-reading {
@@ -45651,7 +46336,8 @@ header .item-action-link {
 	#app .app-topic-discussions.is-lowering {
 		display:flex !important;
 		position:fixed;
-		top:calc(72px + env(safe-area-inset-top, 0px));
+		top:auto;
+		max-height:calc(100dvh - env(safe-area-inset-top, 0px) - 10px);
 		right:0;
 		bottom:var(--app-keyboard, 0px);
 		left:0;
@@ -45664,6 +46350,9 @@ header .item-action-link {
 		box-shadow:0 -10px 32px rgba(0,0,0,.24), 0 -1px 0 rgba(0,0,0,.06);
 	}
 
+	#app .app-topic-discussions { --sheet-paper:var(--reader-page); }
+
+
 	#app-discussion-compose {
 		position:absolute;
 		inset-inline:10px;
@@ -45671,6 +46360,14 @@ header .item-action-link {
 		padding:0;
 		border:0;
 		background:transparent;
+	}
+
+	:is(#app-discussion-compose, .app-topic-discussions .app-compose-bar)::before {
+		content:"";
+		position:absolute;
+		z-index:-1;
+		inset:50% -10px calc(-1 * max(8px, var(--app-safe-bottom)));
+		background:var(--sheet-paper, var(--bg));
 	}
 
 	#app-discussion-compose .compose-field { box-shadow:0 3px 12px #0002; }
@@ -45681,6 +46378,10 @@ header .item-action-link {
 		min-height:100vh;
 		min-height:100lvh;
 		height:calc(var(--app-frame-height, 100lvh) * var(--app-zoom, 1) * var(--app-frame-fit, 1));
+	}
+
+	.app-article-body:is([data-mode="frame"], [data-mode="frame-agent"]) {
+		margin-block:var(--app-safe-top) var(--app-safe-bottom);
 	}
 
 	.app-article-body:is([data-mode="reader"], [data-mode="image"]) {
@@ -45728,29 +46429,16 @@ header .item-action-link {
 		bottom:calc(16px + env(safe-area-inset-bottom, 0px));
 		z-index:25;
 		align-items:center;
-		max-width:calc(100vw - 76px);
-		border-radius:26px;
-		border:1px solid var(--surface-border);
-		background:color-mix(in srgb, var(--surface) 86%, transparent);
-		-webkit-backdrop-filter:blur(18px) saturate(140%);
-		backdrop-filter:blur(18px) saturate(140%);
-		box-shadow:0 2px 12px #0002;
+		gap:6px;
 	}
+	#app-bar .app-stack-button { flex:none; flex-direction:row; }
+	#app-bar .app-stack-button::before { inset:-4px -3px; }
 
-	#app-bar .app-stack-button {
-		width:44px;
-		height:44px;
-		flex-direction:row;
-		background:none;
-		box-shadow:none;
-		border-radius:50%;
-	}
-	#app-bar .app-stack-button::before { content:none; }
-	#app-bar .app-stack-button:active { background:var(--active-tint); }
 	#app-bar-expand[aria-expanded="false"] ~ :is(#app-bar-view, #app-bar-save, #app-bar-like) { display:none; }
-	#app-bar-expand[aria-expanded="true"] svg { transform:rotate(180deg); }
+	.app-expand-rise { transform-origin:8px 8px; }
+	#app-bar-expand[aria-expanded="true"] .app-expand-rise { transform:scaleY(0); }
 	@media (prefers-reduced-motion:no-preference) {
-		#app-bar-expand svg { transition:transform .2s ease; }
+		.app-expand-rise { transition:transform .2s ease; }
 	}
 
 	#app-bar-back {
@@ -45826,11 +46514,11 @@ header .item-action-link {
 	#app[data-moving="article"] .app-reader-scroll {
 		box-sizing:border-box;
 		min-height:100lvh;
-		padding-top:calc(12px + env(safe-area-inset-top, 0px));
+		padding-block:calc(12px + var(--app-safe-top)) var(--app-safe-bottom);
 	}
 
 	#app[data-stage="discussion"] :is(#panel.app-docked #comments, .app-topic-discussion-scroll):not(:has(.article-notepad:not([hidden]))) {
-		padding-bottom:calc(112px + var(--app-safe-bottom) + var(--app-compose-height, 0px));
+		padding-bottom:calc(16px + var(--app-safe-bottom) + var(--app-compose-height, 0px));
 	}
 
 	#app[data-stage="discussion"] .article-notepad :is(.article-note-formatted,.article-note-source) {
@@ -45838,14 +46526,6 @@ header .item-action-link {
 		scroll-padding-bottom:calc(64px + var(--app-safe-bottom));
 	}
 	#app[data-stage="discussion"] .article-note-feedback {justify-content:center;}
-
-	#app[data-stage="discussion"] :is(#app-bar, #app-bar-back) {
-		bottom:calc(var(--app-keyboard, 0px) + max(16px, var(--app-safe-bottom) + 8px) + var(--app-compose-height, 0px));
-	}
-
-	#app[data-stage="discussion"]:has(#panel :is(.source-menu, .compose-targets):not(.hidden), .app-topic-controls .source-menu:not([popover], .hidden), .app-topic-discussions .compose-targets:not(.hidden)) :is(#app-bar, #app-bar-back) {
-		visibility:hidden;
-	}
 
 	#app[data-moving="article"] #app-article {
 		display:flex !important;
@@ -45858,6 +46538,10 @@ header .item-action-link {
 		height:100lvh;
 		min-height:0;
 		overflow:hidden;
+	}
+
+	#app[data-moving="article"] {
+		overflow-x:clip;
 	}
 
 	#app[data-moving] #app-bar,
@@ -45875,42 +46559,15 @@ header .item-action-link {
 		display:none;
 	}
 
-	#app-search {
+	#app:not([data-sidebar-expanded], [data-selecting]) #app-search:not([hidden]) {
 		display:flex !important;
 		position:fixed;
-		left:calc(50% + var(--app-rail-width, 200px) / 2 + 10px);
-		bottom:calc(14px + env(safe-area-inset-bottom, 0px));
+		left:calc(16px + env(safe-area-inset-left, 0px));
+		bottom:calc(16px + var(--app-safe-bottom));
 		z-index:10;
-		width:var(--app-rail-height, 44px);
-		height:var(--app-rail-height, 44px);
-		border-radius:50%;
-		background:var(--rail-bg);
-		box-shadow:0 6px 20px rgba(0,0,0,.22), inset 0 0 0 1px rgba(255,255,255,.14);
-		color:var(--rail-fg);
-		filter:none;
 	}
 
-	#app-search svg {
-		width:22px;
-		height:22px;
-	}
 
-	#app-search[hidden] {
-		display:none !important;
-	}
-
-	#app-search[aria-expanded="true"] {
-		background:var(--rail-fg);
-		color:var(--rail-bg);
-	}
-
-	#app-rail #app-rail-interests:not([hidden]) {
-		display:flex;
-	}
-
-	#app-rail #app-rail-search {
-		display:none;
-	}
 
 	.app-wide-only {
 		display:none !important;
@@ -45948,96 +46605,101 @@ header .item-action-link {
 	}
 
 	#app-list {
-		padding-bottom:calc(var(--app-rail-height, 44px) + 36px + env(safe-area-inset-bottom, 0px));
+		overflow:visible;
+		padding-bottom:calc(72px + var(--app-safe-bottom));
 	}
 
+	#app-list-toolbar {
+		display:flow-root;
+		flex:none;
+		position:sticky;
+		top:0;
+		z-index:9;
+		padding-top:var(--app-safe-top);
+		pointer-events:none;
+	}
+	#app-list-toolbar::before {
+		content:"";
+		position:absolute;
+		inset:0;
+		background:linear-gradient(to bottom, color-mix(in srgb, var(--bg) 28%, transparent),
+			color-mix(in srgb, var(--bg) 92%, transparent) var(--app-safe-top));
+		-webkit-backdrop-filter:blur(18px) saturate(140%);
+		backdrop-filter:blur(18px) saturate(140%);
+	}
+	#app-list-heading, #app-list-view {
+		position:relative;
+		pointer-events:auto;
+	}
+	#app-list-toolbar[data-tabs-hidden]:has(#app-list-view:not([hidden]))::before {
+		bottom:44px;
+	}
+	#app-list-toolbar[data-tabs-hidden] #app-list-view {
+		opacity:0;
+		transform:translateY(-100%);
+		visibility:hidden;
+		pointer-events:none;
+	}
+	@media (prefers-reduced-motion:no-preference) {
+		#app-list-toolbar::before {transition:bottom .18s ease;}
+		#app-list-view {transition:opacity .15s, transform .18s ease, visibility .18s;}
+	}
 	#app-list-heading {
-		display:flex !important;
+		--action-space:78px;
+		z-index:1;
+		display:grid !important;
+		grid-template-columns:minmax(var(--action-space),1fr) minmax(0,auto) minmax(var(--action-space),1fr);
 		align-items:center;
 		gap:8px;
-		padding:16px 16px 6px;
-		font:700 26px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-		letter-spacing:-.01em;
+		padding:10px 12px;
 	}
-	#app-list-heading .app-pane-actions { margin:0 0 0 auto; }
-	#app-list-heading .app-head-icon { flex:none; width:36px; height:36px; }
-	@media (max-width: 359px) {
-		#app-list-heading { gap:6px; padding-inline:12px; font-size:21px; }
-	}
-	#app-list-view { margin:0 16px; padding:0; }
-	#app-list-view button { min-height:36px; font-size:13px; }
-	.app-topic-more { min-height:44px; }
 
 	#app-list-heading-text {
+		margin:0;
 		min-width:0;
-		overflow:hidden;
-		text-overflow:ellipsis;
-		white-space:nowrap;
+		text-align:center;
+		font:600 17px/1.2 var(--app-ui-font);
+		text-wrap:balance;
+		overflow-wrap:anywhere;
 	}
 
-	#app-list-heading-button {
-		display:inline-flex;
-		align-items:center;
-		gap:6px;
-		min-width:0;
-		max-width:calc(100% + 12px);
-		margin:-2px -6px;
-		padding:2px 6px;
+	#app-list-heading .app-pane-actions { justify-self:end; margin:0; gap:6px; }
+	#app-list-heading .app-head-icon { flex:none; width:36px; height:36px; }
+	#app-list-heading:has(.app-collection-import:not([hidden])) {--action-space:120px;}
+	@media (max-width:365px) {
+		#app-list-heading:has(.app-collection-import:not([hidden])) {--action-space:104px;gap:4px;padding-inline:8px;}
+		#app-list-heading:has(.app-collection-import:not([hidden])) .app-head-icon {width:32px;height:32px;}
+		#app-list-heading .app-pane-actions {gap:4px;}
+		#app-list-heading-text {font-size:16px;}
+	}
+	#app-list-view {
+		margin:2px 16px 8px;
+		padding:2px;
+		gap:2px;
+		border:0;
+		border-radius:10px;
+		background:color-mix(in srgb, var(--text) 8%, transparent);
+	}
+	#app-list-view button {
+		flex:1;
+		margin:0;
+		min-height:30px;
+		font-size:13px;
 		border:0;
 		border-radius:8px;
-		background:none;
-		color:inherit;
-		font:inherit;
-		letter-spacing:inherit;
-		cursor:pointer;
+		color:var(--text);
+	}
+	#app-list-view button[aria-selected="true"] {
+		background:var(--control-active, var(--accent));
+		color:var(--control-ink, var(--accent-ink));
 	}
 
-	#app-list-heading-button[hidden] {
-		display:none;
-	}
-
-	#app-list-heading-button:active,
-	#app-list-heading-button[aria-expanded="true"] {
-		background:var(--active-tint);
-	}
-
-	#app-list-heading-button::after {
-		content:"▾";
-		content:"▾" / "";
-		flex:0 0 auto;
-		color:var(--meta);
-		font-size:16px;
-	}
+	.app-topic-more { min-height:44px; }
 
 	#app-list-body > .browse-empty:only-child {
 		position:static;
 		min-height:50vh;
 	}
-
-	#app-rail {
-		box-sizing:border-box;
-		position:fixed;
-		left:50%;
-		right:auto;
-		bottom:calc(14px + env(safe-area-inset-bottom, 0px));
-		z-index:10;
-		width:max-content;
-		max-width:calc(100% - 2 * (var(--app-rail-height, 44px) + 20px));
-		padding:3px;
-		gap:6px;
-		border-radius:22px;
-		background:var(--rail-bg);
-		box-shadow:0 6px 20px rgba(0,0,0,.22), inset 0 0 0 1px rgba(255,255,255,.14);
-		transform:translateX(-50%);
-		overflow:visible;
-	}
-
-	@media (max-width: 375px) {
-		#app-rail {
-			gap:0;
-		}
-	}
-
 }
 
 #app.sidebar-moving :is(#app-rail,#app-list,#app-list > .app-pane-head) { overflow:visible; }
@@ -46062,21 +46724,6 @@ header .item-action-link {
 	pointer-events:none;
 }
 #app-rail #app-list-sync[data-issue]:not([aria-busy=true])::after {box-shadow:0 0 0 1.5px var(--rail-bg);}
-#app #app-list-sync[aria-busy=true]::after {
-	content:"";
-	position:absolute;
-	inset:-2px;
-	border:2px solid transparent;
-	border-top-color:var(--accent);
-	border-right-color:var(--accent);
-	border-radius:50%;
-	animation:reader-sync 1s linear infinite;
-}
-#app #app-rail #app-list-sync[aria-busy=true]::after {border-top-color:currentColor;border-right-color:currentColor;}
-@keyframes reader-sync {to {transform:rotate(1turn);}}
-@media (prefers-reduced-motion: reduce) {
-	#app #app-list-sync[aria-busy=true]::after {animation:none;}
-}
 #app .toast-viewport:has(.toast[data-announcement]) {display:contents;}
 #app .toast-viewport #toast[data-announcement] {
 	position:absolute;
@@ -46197,7 +46844,7 @@ header .item-action-link {
 	box-sizing:border-box;
 }
 
-#app-rail-tools .rail-label, #app-dismiss-sidebar {
+#app-rail-tools .rail-label, #app-rail-footer .rail-label, #app-dismiss-sidebar {
 	display:none;
 }
 
@@ -46317,15 +46964,12 @@ header .item-action-link {
 	--glass-base:color-mix(in srgb, var(--rail-bg) 70%, transparent);
 }
 #app #app-rail-tools .rail-button,
-#app #app-rail-footer #settings-toggle,
+#app #app-rail-footer .rail-button,
 #app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon,
 #app .reader-discussion-head :is(#app-bar-compose, .page-header-disclosure, .settings-select-toggle),
-#app #app-article-controls .app-head-icon, #app #app-bar {
-	border:1px solid var(--glass-edge, var(--surface-border));
-	background:linear-gradient(to bottom, #ffffff16, transparent 60%), var(--glass-base, color-mix(in srgb, var(--surface) 82%, transparent));
-	-webkit-backdrop-filter:blur(18px) saturate(140%);
-	backdrop-filter:blur(18px) saturate(140%);
-	box-shadow:inset 0 1px #ffffff30, 0 1px 3px #0001, 0 3px 9px #0001;
+#app #app-article-controls .app-head-icon, #app #app-bar .app-stack-button,
+#app #app-bar-back, #app #app-search, #app .reader-discussion-head .app-discussion-close {
+${APP_GLASS_SURFACE}
 }
 #app #app-list :is(.app-pane-actions, #app-list-navigation) .app-head-icon:enabled {color:var(--surface-text);}
 #app :is(#app-toggle-discussion,#app-bar-discussion) :is(svg,.rail-badge) { flex:none; }
@@ -46346,7 +46990,7 @@ header .item-action-link {
 	color:var(--control-ink,var(--accent-ink));
 }
 #app #app-rail-tools .rail-button:enabled:is(:hover, :focus-visible, [aria-pressed=true]),
-#app #app-rail-footer #settings-toggle:is(:hover, :focus-visible, [aria-expanded=true]) {
+#app #app-rail-footer .rail-button:is(:hover, :focus-visible, [aria-expanded=true]) {
 	background:var(--rail-fg);
 	color:var(--rail-bg);
 }
@@ -46375,7 +47019,7 @@ header .item-action-link {
 	color:white;
 }
 :host(.${DARK_CLASS}) #app #app-rail-tools .rail-button:enabled:is(:hover,:focus-visible,[aria-pressed=true]),
-:host(.${DARK_CLASS}) #app #app-rail-footer #settings-toggle:is(:hover,:focus-visible,[aria-expanded=true]) {
+:host(.${DARK_CLASS}) #app #app-rail-footer .rail-button:is(:hover,:focus-visible,[aria-expanded=true]) {
 	background:#ffffff26;
 	color:white;
 }
@@ -46391,75 +47035,69 @@ header .item-action-link {
 #app #app-row-menu .app-row-item[aria-checked=true]:is(:hover,:focus-visible,:active)::before {color:inherit;}
 
 @media (max-width:700px) {
-	#app-rail-tools, #app:not([data-sidebar-expanded]) #app-rail-brand { display:none; }
-	#app:not([data-sidebar-expanded]) #app-rail-footer { display:contents; }
-	#app #app-rail-footer #settings-toggle { width:38px; height:38px; }
-	#app[data-sidebar-expanded] #app-rail-footer #settings-toggle { width:44px; height:44px; }
-	#app[data-sidebar-expanded] #app-rail-tools .rail-button { width:44px; }
+	#app:not([data-sidebar-expanded]) #app-rail,
+	#app #app-rail #app-toggle-sidebar { display:none; }
 
-	#app[data-sidebar-expanded] #app-rail #app-rail-interests,
-	#app[data-sidebar-expanded] #app-search {
-		display:none !important;
+	#app[data-sidebar-expanded] #app-rail-tools { justify-content:flex-end; }
+	#app[data-sidebar-expanded] #app-rail-tools .rail-button,
+	#app[data-sidebar-expanded] #app-rail-footer .rail-button {
+		width:36px;
+		height:36px;
 	}
+	#app[data-sidebar-expanded] #app-rail-sources { display:flex; }
 
-	#app[data-sidebar-expanded] #app-rail-tools,
-	#app[data-sidebar-expanded] #app-rail #app-rail-search,
-	#app[data-sidebar-expanded] #app-rail-sources {
-		display:flex;
+	#app[data-sidebar-expanded] {
+		--drawer-width:min(88vw, clamp(218px, 68vw, 276px));
+		overflow-x:clip;
 	}
-
 	#app[data-sidebar-expanded] #app-dismiss-sidebar {
 		display:block;
 		position:fixed;
 		inset:0;
 		z-index:24;
 		border:0;
-		background:rgba(0,0,0,.2);
+		background:rgba(0,0,0,.3);
+		touch-action:none;
 	}
-
 	#app[data-sidebar-expanded] #app-rail {
+		position:fixed;
 		z-index:25;
-		inset:0 auto 0 0;
-		flex-direction:column;
-		justify-content:flex-start;
-		width:min(80%, 340px);
-		max-width:none;
-		padding:calc(10px + env(safe-area-inset-top, 0px)) 12px calc(10px + env(safe-area-inset-bottom, 0px));
-		border-radius:0 18px 18px 0;
-		transform:none;
-		overflow-y:auto;
-		overscroll-behavior:contain;
+		inset:calc(10px + var(--app-safe-top)) auto calc(10px + var(--app-safe-bottom)) calc(10px + env(safe-area-inset-left, 0px));
+		box-sizing:border-box;
+		width:var(--drawer-width);
+		padding:10px;
+		overflow:hidden;
+		border-radius:20px;
+		box-shadow:0 8px 28px #0003, inset 0 0 0 1px #ffffff20;
 	}
-
-	#app[data-sidebar-expanded] #app-rail .rail-button {
-		height:44px;
-		min-width:44px;
-	}
-
-	#app[data-sidebar-expanded] #app-rail-tools .rail-button svg,
-	#app-show-sidebar svg {
-		width:19px;
-		height:19px;
-	}
-
-	#app[data-sidebar-expanded] #app-rail .rail-button .rail-label {
-		font-size:16px;
+	#app[data-sidebar-expanded] #app-rail-status {
+		--footer-height:48px;
+		margin:0 -10px calc(-1 * var(--footer-height));
+		padding:8px 18px calc(8px + var(--footer-height));
+		border-radius:0;
+		background:color-mix(in srgb, var(--rail-bg) 94%, transparent);
+		-webkit-backdrop-filter:blur(12px);
 	}
 
 	#app[data-sidebar-expanded] #app-rail-navigation {
-		--tools-overlap:calc(60px + env(safe-area-inset-top, 0px));
-		--footer-overlap:calc(56px + env(safe-area-inset-bottom, 0px));
+		--tools-overlap:46px;
+		--footer-overlap:46px;
 	}
+	#app[data-sidebar-expanded] #app-rail-navigation .rail-button { height:36px; }
+	#app-show-sidebar svg { width:17px; height:17px; }
 
 	@media (prefers-reduced-motion: no-preference) {
+		#app[data-sidebar-expanded] #app-dismiss-sidebar { animation:bc-shade-in .22s ease-out; }
+		#app[data-sidebar-closing] #app-dismiss-sidebar { animation:bc-shade-in .17s ease-in reverse both; }
 		#app[data-sidebar-expanded] #app-rail {
 			animation:bc-sidebar-open .22s ease-out;
 		}
 	}
 }
 
+@keyframes bc-shade-in { from { opacity:0; } }
 @keyframes bc-sidebar-open {
-	from { transform:translateX(-100%); }
+	from { transform:translateX(calc(-100% - 40px)); }
 }
 `;
 
@@ -46836,8 +47474,8 @@ header .item-action-link {
 
 	const APP_ICON = (paths) =>
 		`<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${paths}</svg>`;
+	const DISCUSSION_COMPOSE_ICON = APP_ICON('<path fill="currentColor" d="M3 2h6v1.5H3.5v9h9V7H14v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM12.3 1.7l2 2-6.7 6.7-2.5.5.5-2.5z"/>');
 
-	const APP_INTERESTS_ICON = APP_ICON('<g fill="currentColor"><path d="M8 1.4a4.8 4.8 0 0 0-4.8 4.8c0 1.6.8 2.8 1.7 3.8.6.7.9 1.2.9 1.7h4.4c0-.5.3-1 .9-1.7.9-1 1.7-2.2 1.7-3.8A4.8 4.8 0 0 0 8 1.4z"/><rect x="5.8" y="12.4" width="4.4" height="1.15" rx=".58"/><rect x="6.4" y="14.15" width="3.2" height="1.1" rx=".55"/></g><path d="M5.4 6.3a2.6 2.6 0 0 1 2.3-2.6" fill="none" stroke-width="1.1" stroke-linecap="round" style="stroke:var(--rail-knock, #fff)"/>');
 
 	const APP_HEADLINES = {
 		view: "top-stories",
@@ -46890,6 +47528,7 @@ header .item-action-link {
 	const APP_CLOSE_ICON =
 		'<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
+	const APP_EXPAND_ICON = APP_ICON('<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 8h10"/><path class="app-expand-rise" d="M8 3v10"/></g>');
 	const APP_BACK_ICON = APP_ICON('<path d="m9.6 3-5 5 5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>');
 
 	const APP_OPEN_ICON =
@@ -46952,7 +47591,7 @@ header .item-action-link {
 	const APP_FILLED_VIEWS = ["queue"];
 
 	const COLLECTION_FILTERS = [["all", "All saved"], ["favorites", "Favorites"], ["notes", "Notes & quotes"], ["discussion", "New discussions"]];
-	const COLLECTION_SORTS = [["activity", "Recent activity"], ["saved", "Newest saved"], ["title", "Title A–Z"]];
+	const COLLECTION_SORTS = [["activity", "Recent activity"], ["saved", "Newest saved"], ["title", "Title A\u2013Z"]];
 	const LIST_FILTER_ICON = APP_ICON('<circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.25"/><path d="M4 5.5h8M5.5 8h5m-3.5 2.5h2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>');
 
 	function collectionControlsHTML() {
@@ -47741,7 +48380,6 @@ ${button}
 			resetFrontPageLoads();
 			const settings = await loadSettings();
 			appState.ui.shadow.getElementById("settings-panel")?.dispatchEvent(new Event("account-preferences-changed"));
-			watchNoteSelection(settings);
 			await refreshAppSources();
 			scheduleFrontPageRefresh();
 		}
@@ -47951,20 +48589,20 @@ ${button}
 	const ACCOUNT_RECOVERY_KEY_HINT = "Keep this key somewhere safe. It unlocks your account if you lose access to your passkey.";
 
 	const ACCOUNT_PASSKEY_ACTIONS = {
-		register: ["Create passkey", "Creating passkey…"],
-		login: ["Sign in with passkey", "Signing in…"],
-		recover: ["Replace passkey", "Replacing passkey…"],
+		register: ["Create passkey", "Creating passkey\u2026"],
+		login: ["Sign in with passkey", "Signing in\u2026"],
+		recover: ["Replace passkey", "Replacing passkey\u2026"],
 	};
 
 	const ACCOUNT_FLOW_ACTIONS = [
-		["login", "login", "Sign in with passkey", "Signing in…"],
-		["entry", "continue", "Continue", "Sending verification code…"],
-		["send-code", "send-code", "Update", "Sending verification code…"],
-		["resend", "resend-code", "Send another code", "Sending verification code…"],
-		["code", "verify-code", "Verify email", "Verifying email…"],
-		["recovery-key", "recovery-continue", "Continue", "Checking recovery key…"],
-		["key", "key-done", "Finish sign up", "Finishing sign up…"],
-		["logout", "logout", "Sign out", "Signing out…"],
+		["login", "login", "Sign in with passkey", "Signing in\u2026"],
+		["entry", "continue", "Continue", "Sending verification code\u2026"],
+		["send-code", "send-code", "Update", "Sending verification code\u2026"],
+		["resend", "resend-code", "Send another code", "Sending verification code\u2026"],
+		["code", "verify-code", "Verify email", "Verifying email\u2026"],
+		["recovery-key", "recovery-continue", "Continue", "Checking recovery key\u2026"],
+		["key", "key-done", "Finish sign up", "Finishing sign up\u2026"],
+		["logout", "logout", "Sign out", "Signing out\u2026"],
 	];
 
 	function accountPasskeyButton(mode) {
@@ -48030,7 +48668,7 @@ ${accountStepHeading("Sign in")}
 <p id="account-login-hint" class="appearance-row-hint"></p>
 <div class="account-actions account-step-actions">
 <div>${accountPasskeyButton("login")}</div>
-<div class="account-step-secondary"><button type="button" id="account-recover-passkey" class="settings-button account-text-action" aria-describedby="account-status-recover-passkey"><span class="settings-control-label">Can’t use your passkey?</span></button><div id="account-status-recover-passkey"></div></div>
+<div class="account-step-secondary"><button type="button" id="account-recover-passkey" class="settings-button account-text-action" aria-describedby="account-status-recover-passkey"><span class="settings-control-label">Can\u2019t use your passkey?</span></button><div id="account-status-recover-passkey"></div></div>
 </div>
 </section>
 <section id="account-recovery-key" class="account-section account-flow" data-account-step="5" tabindex="-1" hidden>
@@ -48046,11 +48684,11 @@ ${accountPasskeyButton("recover")}
 </section>
 <section id="account-signup-diagnostics" class="account-section account-flow" data-account-step="6" tabindex="-1" aria-labelledby="account-diagnostics-heading" hidden>
 ${accountStepHeading("Help improve Backchannel", { backId: "account-diagnostics-back", headingId: "account-diagnostics-heading" })}
-<p class="appearance-row-hint">You can help improve Backchannel by sharing anonymized diagnostics. These details help us develop new features and improve functionality for everyone. You can change your choice any time in Settings → Account → Manage account → Privacy</p>
+<p class="appearance-row-hint">You can help improve Backchannel by sharing anonymized diagnostics. These details help us develop new features and improve functionality for everyone. You can change your choice any time in Settings \u2192 Account \u2192 Manage account \u2192 Privacy</p>
 <p class="appearance-row-hint">This choice applies to devices synced with your account.</p>
 <div class="account-actions account-step-actions">
 <button type="button" id="account-diagnostics-share" class="settings-button settings-button--wide">Share diagnostics</button>
-<button type="button" id="account-diagnostics-decline" class="settings-button settings-button--wide">Don’t share</button>
+<button type="button" id="account-diagnostics-decline" class="settings-button settings-button--wide">Don\u2019t share</button>
 </div>
 </section>
 <section id="account-key-setup" class="account-section account-flow" data-account-step="7" tabindex="-1" aria-labelledby="account-key-heading" hidden>
@@ -48085,7 +48723,7 @@ ${accountBackButton("account-manage-back")}
 </div></div>
 </div>
 </div>
-<p id="account-email-hint" class="appearance-row-hint" hidden>You’ll be asked to confirm your identity with your passkey before we send a code to your new email address.</p>
+<p id="account-email-hint" class="appearance-row-hint" hidden>You\u2019ll be asked to confirm your identity with your passkey before we send a code to your new email address.</p>
 </form>
 <div id="account-manage-code" data-account-step="1" tabindex="-1" hidden></div>
 </div>
@@ -48104,7 +48742,7 @@ ${accountBackButton("account-manage-back")}
 </section>
 </section>
 <section id="account-import" class="account-section account-flow" data-account-step="1" tabindex="-1" hidden>
-<h3 class="account-section-heading">Use this device’s reading data?</h3>
+<h3 class="account-section-heading">Use this device\u2019s reading data?</h3>
 <p class="appearance-row-hint">This browser profile has settings, Collection items, notes, or a reading queue from a previous account. Importing will add that data to this account. Use separate browser profiles to keep the two libraries apart.</p>
 <div class="account-actions">
 <button type="button" id="account-import-sign-out" class="settings-button">Sign out</button>
@@ -48119,11 +48757,11 @@ ${accountBackButton("account-manage-back")}
 </div>
 <div id="account-conflict" class="settings-notice" role="group" aria-labelledby="account-conflict-summary" hidden>
 <p id="account-conflict-summary" class="appearance-row-label">Some changes on this device conflict with changes in your account. Which should Backchannel keep?</p>
-<div class="account-actions"><button type="button" id="account-keep-local" class="settings-button" aria-describedby="account-status-conflict">Keep this device’s changes</button><button type="button" id="account-keep-remote" class="settings-button" aria-describedby="account-status-conflict">Keep account changes</button></div>
+<div class="account-actions"><button type="button" id="account-keep-local" class="settings-button" aria-describedby="account-status-conflict">Keep this device\u2019s changes</button><button type="button" id="account-keep-remote" class="settings-button" aria-describedby="account-status-conflict">Keep account changes</button></div>
 <div id="account-status-conflict"></div>
 </div>
 <div id="account-snapshot-restore" class="account-inner-section" hidden>
-<p class="account-row-label">The latest account data couldn’t be read.</p>
+<p class="account-row-label">The latest account data couldn\u2019t be read.</p>
 <p class="appearance-row-hint">Restore the previous version and keep your local changes. Some older items may reappear.</p>
 <div class="account-actions"><button type="button" id="account-restore-snapshot" class="settings-button" aria-describedby="account-status-snapshot-restore"><span class="settings-control-label">Restore previous version</span></button></div>
 <div id="account-status-snapshot-restore"></div>
@@ -48133,7 +48771,7 @@ ${accountBackButton("account-manage-back")}
 <div id="account-actions">
 <button type="button" id="account-manage" class="settings-button">Manage account</button>
 <div class="account-confirmation-action"><button type="button" id="account-logout" class="settings-button" aria-describedby="account-status-logout"><span class="settings-control-label">Sign out</span></button><div id="account-status-logout" class="account-chin-anchor"></div></div>
-<button type="button" id="account-delete" class="settings-button account-danger" aria-expanded="false" aria-controls="account-delete-confirm">Delete account…</button>
+<button type="button" id="account-delete" class="settings-button account-danger" aria-expanded="false" aria-controls="account-delete-confirm">Delete account\u2026</button>
 </div>
 <div id="account-delete-confirm" class="account-confirmation-row" hidden>
 <p class="appearance-row-hint">Delete your account and its synced data? This device keeps its local data.</p>
@@ -48148,7 +48786,7 @@ ${accountBackButton("account-manage-back")}
 	}
 
 	function friendlyAccountError(error, fallback) {
-		if (error.name === "OperationError") return fallback ?? "This recovery key couldn’t unlock the account. Check the key and try again.";
+		if (error.name === "OperationError") return fallback ?? "This recovery key couldn\u2019t unlock the account. Check the key and try again.";
 		if (error.status === 429) {
 			const minutes = Math.max(1, Math.ceil((error.retryAfter || 60) / 60));
 			if (error.remainingResends === 0) {
@@ -48161,31 +48799,31 @@ ${accountBackButton("account-manage-back")}
 			"sign-in-required": "Sign in with your passkey to continue syncing.",
 			"invalid-recovery-key": "Enter the 43-character recovery key from your connected device.",
 			"incorrect-recovery-key": "That recovery key is incorrect. Check the key and try again.",
-			"passkey-sync-required": "This passkey provider can’t unlock sync. Use a passkey provider that supports encrypted sync.",
-			"passkey-sync-unavailable": "This passkey couldn’t unlock sync. Try again with the passkey you set up for Backchannel.",
+			"passkey-sync-required": "This passkey provider can\u2019t unlock sync. Use a passkey provider that supports encrypted sync.",
+			"passkey-sync-unavailable": "This passkey couldn\u2019t unlock sync. Try again with the passkey you set up for Backchannel.",
 			"account-signing-unsupported": "Update your browser to use this Backchannel\u00a0account.",
 			"retry-sign-in": "Sign-in could not finish. Try again.",
 			"signup-expired": "This sign-up expired. Verify your email to start again.",
 			"recovery-save-blocked": "Allow pop-ups to save your recovery key.",
 			"invalid-email": "Enter a valid email address.",
 			"invalid-email-code": "This verification code is incorrect or expired. Request a new code.",
-			"invalid-origin": "Backchannel couldn’t verify this page. Reload Reader and try again.",
+			"invalid-origin": "Backchannel couldn\u2019t verify this page. Reload Reader and try again.",
 			"email-unavailable": "Email verification is unavailable right now.",
 			"email-required": "Verify your email address in Account to continue syncing.",
 			"email-in-use": "This email address already belongs to a Backchannel\u00a0account. Sign in or recover that account.",
-			"invalid-credential": "Backchannel couldn’t verify the passkey. Try again.",
+			"invalid-credential": "Backchannel couldn\u2019t verify the passkey. Try again.",
 			"unknown-passkey": "This passkey is no longer linked to Backchannel. Use your email to continue.",
 			"passkey-timeout": "Passkey confirmation timed out. Try again.",
 			"expired-ceremony": "Passkey confirmation expired. Try again.",
-			"retry-account-deletion": "Account deletion couldn’t finish. Try again.",
+			"retry-account-deletion": "Account deletion couldn\u2019t finish. Try again.",
 			"snapshot-too-large": "This Collection is too large to sync.",
 			"too-many-notes": "A page has more than 200 notes across your devices. Remove a few notes from that page before syncing.",
-			"invalid-snapshot": "The account snapshot couldn’t be read. Your local data is still here.",
+			"invalid-snapshot": "The account snapshot couldn\u2019t be read. Your local data is still here.",
 			"snapshot-proof-required": "Update Backchannel to continue syncing your changes.",
 			"snapshot-proof-invalid": "Sign in again to continue syncing your changes.",
 			"snapshot-restore-changed": "The account changed. Select Sync now to check the latest version.",
 			"sync-busy": "Another sync or local edit is in progress. Try Sync now again.",
-		}[error.message] || fallback || "Account\u00a0sync couldn’t finish. Try again shortly.";
+		}[error.message] || fallback || "Account\u00a0sync couldn\u2019t finish. Try again shortly.";
 	}
 
 	function accountDeviceName() {
@@ -48394,7 +49032,7 @@ ${accountBackButton("account-manage-back")}
 				window.open(settingsWindowURL("account") + "/" + nonce, "_blank", "noopener,noreferrer");
 				return;
 			}
-			run(() => revokeAccountSessions(target), target === "others" ? "Signing out other sessions…" : "Signing out device…", "device:" + target);
+			run(() => revokeAccountSessions(target), target === "others" ? "Signing out other sessions\u2026" : "Signing out device\u2026", "device:" + target);
 		}
 
 		async function resumeDeviceSignOut() {
@@ -48552,10 +49190,10 @@ ${accountBackButton("account-manage-back")}
 			sendCode.setAttribute("aria-describedby", "account-status-send-code" + emailHint);
 			for (const [area, id, idle, working] of ACCOUNT_FLOW_ACTIONS) {
 				const confirming = managing && !sendingEmailChangeCode && (area === "send-code" || area === "resend");
-				paintLoadingButton(id, busy && statusArea === area, idle, confirming ? "Confirming passkey…" : working);
+				paintLoadingButton(id, busy && statusArea === area, idle, confirming ? "Confirming passkey\u2026" : working);
 			}
-			paintLoadingButton("sync-now", syncing, "Sync now", "Syncing…");
-			paintLoadingButton("restore-snapshot", busy && statusArea === "snapshot-restore", "Restore previous version", "Restoring…");
+			paintLoadingButton("sync-now", syncing, "Sync now", "Syncing\u2026");
+			paintLoadingButton("restore-snapshot", busy && statusArea === "snapshot-restore", "Restore previous version", "Restoring\u2026");
 			key.disabled = busy;
 			for (const input of avatarInputs) {
 				input.disabled = busy;
@@ -48585,7 +49223,7 @@ ${accountBackButton("account-manage-back")}
 				const resend = find("resend-control");
 				const locked = emailFlow.remainingResends === 0;
 				const waitMinutes = Math.ceil((emailFlow.resendAt - Date.now()) / 60_000);
-				const tip = locked ? "You’ve sent three more codes. If needed, start again after the 15-minute limit resets."
+				const tip = locked ? "You\u2019ve sent three more codes. If needed, start again after the 15-minute limit resets."
 					: waitMinutes > 1 ? `Try again in ${waitMinutes} minutes.`
 					: waitMinutes === 1 ? "Wait a minute between verification codes." : "";
 				find("resend-code").disabled ||= preparingEmailPasskey || Boolean(tip);
@@ -48600,7 +49238,7 @@ ${accountBackButton("account-manage-back")}
 				}
 				if (passkey) {
 					const [label, progress] = passkey.challenge.attestation
-						? ["Confirm passkey", "Confirming passkey…"] : ACCOUNT_PASSKEY_ACTIONS[passkey.mode];
+						? ["Confirm passkey", "Confirming passkey\u2026"] : ACCOUNT_PASSKEY_ACTIONS[passkey.mode];
 					const area = "passkey-" + passkey.mode;
 					paintLoadingButton(area + "-submit", busy && statusArea === area, label, progress);
 				}
@@ -48659,7 +49297,7 @@ ${accountBackButton("account-manage-back")}
 					profile = { ...profile, account: state?.account, email: null };
 				}
 				const fallback = statusArea === "login" || statusArea === "passkey-login"
-					? "Couldn’t sign in with your passkey. Try again." : errorFallback;
+					? "Couldn\u2019t sign in with your passkey. Try again." : errorFallback;
 				status.textContent = friendlyAccountError(error, fallback);
 				status.setAttribute("data-error", "");
 			} finally {
@@ -49001,7 +49639,7 @@ ${accountBackButton("account-manage-back")}
 						if (!await next.request) throw next.error || new Error("account-unavailable");
 						return resending ? "Select Send another code again to open the passkey prompt."
 							: "Select Update again to open the passkey prompt.";
-					}, "", area, "Couldn’t start passkey confirmation. Try again.");
+					}, "", area, "Couldn\u2019t start passkey confirmation. Try again.");
 					return;
 				}
 				// Start the browser prompt during the gesture, before painting the busy controls.
@@ -49015,7 +49653,7 @@ ${accountBackButton("account-manage-back")}
 					if (enteringEmail) closeEmail();
 					throw error;
 				}
-			}, "", area, "Couldn’t send a verification code. Try again.").then(() => {
+			}, "", area, "Couldn\u2019t send a verification code. Try again.").then(() => {
 				if (accountAction === "manage" && state?.token && !emailPasskey) {
 					prepareEmailChangePasskey(state.token);
 					paint();
@@ -49208,7 +49846,7 @@ ${accountBackButton("account-manage-back")}
 			if (!validAccountAvatar(selected)) return;
 			const key = ACCOUNT_AVATAR_PREFIX + state.account;
 			avatar = selected;
-			run(() => save(key, selected), "", "avatar", "Couldn’t save your birb. Try again.");
+			run(() => save(key, selected), "", "avatar", "Couldn\u2019t save your birb. Try again.");
 		});
 		signupEditor.addEventListener("change", (event) => {
 			const input = event.target;
@@ -49341,7 +49979,7 @@ ${accountBackButton("account-manage-back")}
 				} finally {
 					deletePrompt = null;
 				}
-				status.textContent = "Deleting account…";
+				status.textContent = "Deleting account\u2026";
 				paint();
 				await accountRequest("", { method: "DELETE", token, body });
 				signalRemovedAccountPasskey(body.credential.id, account);
@@ -49366,7 +50004,7 @@ ${accountBackButton("account-manage-back")}
 				closeAccountAction();
 				status.textContent = "";
 				paint();
-			}, "Confirming deletion…", "delete").then(() => {
+			}, "Confirming deletion\u2026", "delete").then(() => {
 				if (accountAction === "delete" && !expired && !deletePreparation && !deleteFade && state?.token === token) prepareAccountDeletion();
 			});
 		};
@@ -49377,7 +50015,7 @@ ${accountBackButton("account-manage-back")}
 			accountAvailabilityPending = busy;
 			if (busy) return;
 			return run(async () => {
-				if (!sidebarAccountSettingsActive && !accountPasskeysSupported()) return "This browser doesn’t support account sync.";
+				if (!sidebarAccountSettingsActive && !accountPasskeysSupported()) return "This browser doesn\u2019t support account sync.";
 				const capabilities = await accountRequest("/status").catch(() => null);
 				available = capabilities?.available === true;
 				emailAvailable = capabilities?.emailAvailable === true;
@@ -49444,7 +50082,7 @@ ${accountBackButton("account-manage-back")}
 <div id="app-settings-modal" class="app-settings-modal" hidden>
 <div class="app-settings-viewport">
 <div class="app-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="app-settings-title" tabindex="-1">
-<div class="app-settings-top"><span id="app-settings-title" class="app-settings-title">Settings</span><span class="app-settings-top-spacer"></span><button id="app-settings-close" class="app-head-icon" type="button" aria-label="Close settings" title="Close">${APP_CLOSE_ICON}</button></div>
+<div class="app-settings-top"><button id="app-settings-close" class="app-head-icon" type="button" aria-label="Close settings" title="Close">${APP_CLOSE_ICON}</button><span id="app-settings-title" class="app-settings-title">Settings</span></div>
 <div class="app-settings-body">
 <nav class="app-settings-nav" aria-label="Settings sections">
 <button type="button" id="account-nav-tab" class="app-settings-tab app-account-tab" data-settings-section="account" aria-label="Account"><span id="account-nav-avatar" class="app-account-avatar account-default-avatar" aria-hidden="true"></span><span class="app-account-tab-text"><span id="account-nav-title" class="app-account-tab-title">Account</span><span class="app-account-tab-short">Account</span><span id="account-nav-status" class="app-account-tab-subtitle">${privateAccount ? "Sign in to Backchannel" : "Backchannel\u00a0Account"}</span></span></button>
@@ -49469,7 +50107,7 @@ ${settingsPanelHTML(privateContent)}
 	}
 
 	function appRailFooterHTML() {
-		return `<span id="app-rail-status" role="status" aria-live="polite" aria-atomic="true" hidden><span class="toast-glimmer">Refreshing feeds…</span></span>
+		return `<span id="app-rail-status" role="status" aria-live="polite" aria-atomic="true" hidden><span class="toast-glimmer">Refreshing feeds\u2026</span></span>
 <footer id="app-rail-footer">
 <a id="app-rail-brand" href="https://triglavis.com/" target="_blank" rel="noopener noreferrer" aria-label="Triglavis" title="Triglavis"><svg viewBox="48 48 200 207" width="12" height="12" aria-hidden="true" focusable="false"><path d="M68 163C84.5685 163 98 176.431 98 193V249.643C98 252.601 95.6012 255 92.6426 255C67.9872 255 48.0001 235.013 48 210.357V172C48 167.029 52.0294 163 57 163H68ZM140.209 226.651C144.697 222.82 151.303 222.82 155.791 226.651L170.438 239.155C176.8 244.586 172.96 255 164.596 255H131.404C123.04 255 119.2 244.586 125.562 239.155L140.209 226.651ZM239 163C243.971 163 248 167.029 248 172V210.357C248 235.013 228.013 255 203.357 255C200.399 255 198 252.601 198 249.643V193C198 176.431 211.431 163 228 163H239ZM201.571 48C227.213 48 248 68.7869 248 94.4287C248 97.5056 245.506 99.9999 242.429 100H217C192.147 100 172 120.147 172 145V204.506C172 206.533 169.549 207.549 168.115 206.115C157.006 195.006 138.994 195.006 127.885 206.115C126.451 207.549 124 206.533 124 204.506V145C124 120.147 103.853 100 79 100H53.5713C50.4944 99.9999 48.0001 97.5056 48 94.4287C48 68.7869 68.7869 48 94.4287 48H201.571Z" fill="currentColor"/></svg></a>
 <button id="settings-toggle" class="rail-button" type="button" data-tip="Settings" aria-label="Open Backchannel\u00a0settings" aria-expanded="false" aria-controls="app-settings-modal" aria-haspopup="dialog"><span class="rail-icon">${APP_SETTINGS_ICON}</span></button>
@@ -49500,6 +50138,10 @@ ${settingsPanelHTML(privateContent)}
 <div id="app-view-arrow" class="app-drop-arrow" aria-hidden="true" hidden></div>
 <div id="app-view-menu" class="app-view-menu" role="dialog" aria-label="Style settings" hidden>
 <div class="app-settings-heading">Style</div>
+<div id="app-view-reader-field" class="settings-field app-view-reader" hidden>
+<label class="settings-option"><input id="app-view-reader" type="checkbox" aria-describedby="app-view-reader-hint"><span>Reader View</span></label>
+<div id="app-view-reader-hint" class="settings-option-hint" role="status"></div>
+</div>
 ${readerMenuHTML()}
 <div class="settings-field">
 <div class="appearance-row-text"><div class="appearance-row-label">Font size</div></div>
@@ -49528,29 +50170,28 @@ ${readerMenuHTML()}
 <nav id="app-rail" aria-label="Sidebar">
 <div id="app-rail-tools">
 <button id="app-toggle-sidebar" class="rail-button" type="button" data-tip="Expand Sidebar" aria-label="Expand Sidebar" aria-expanded="false" aria-controls="app-rail">${APP_SIDEBAR_ICON}</button>
-<button id="app-list-sync" class="rail-button" type="button" aria-label="Sync" title="Sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
 <button id="app-rail-search" class="rail-button" type="button" data-tip="${escapeHTML(appShortcutName("search"))}" aria-label="Search Backchannel" aria-expanded="false" aria-haspopup="dialog" aria-controls="app-search-page"><span class="rail-icon">${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 10.2 13.5 13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>')}</span><span class="rail-label" aria-hidden="true">Search</span></button>
+<button id="app-list-sync" class="rail-button" type="button" aria-label="Sync" title="Sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span></button>
 </div>
 <div id="app-rail-navigation">
 <button id="app-rail-welcome" class="rail-button is-current" type="button" data-tip="Welcome" aria-label="Welcome" aria-current="page" hidden><span class="rail-icon">${APP_ICON('<path fill="currentColor" d="M8 1.3 10 5.6l4.7.5-3.5 3.2 1 4.6L8 11.5l-4.2 2.4 1-4.6-3.5-3.2 4.7-.5z"/>')}</span><span class="rail-label" aria-hidden="true">Welcome</span></button>
 ${APP_VIEWS.map(appRailSectionHTML).join("\n")}
-<button id="app-rail-interests" class="rail-button" type="button" data-tip="Interests" aria-label="Interests" aria-pressed="false" hidden><span class="rail-icon">${APP_INTERESTS_ICON}</span><span class="rail-label" aria-hidden="true">Interests</span></button>
 <div id="app-rail-rule" class="rail-rule" aria-hidden="true"></div>
 <div id="app-rail-sources"></div>
 </div>
 <div class="rail-spacer"></div>
 ${appRailFooterHTML()}
 </nav>
-<button id="app-bar-back" class="app-stack-button" type="button" aria-label="Back to the articles" data-glyph="down" hidden>${APP_ICON('<path d="M2.2 5.1a1 1 0 0 1 1.4-.1L8 9l4.4-4a1 1 0 0 1 1.3 1.5l-5 4.6a1 1 0 0 1-1.4 0l-5-4.6a1 1 0 0 1-.1-1.4z"/>')}</button>
+<button id="app-bar-back" class="app-stack-button" type="button" aria-label="Back to the articles" hidden>${APP_BACK_ICON}</button>
 <div id="app-row-menu" class="dropdown app-row-menu" role="menu" aria-label="This link" hidden></div>
 <div id="app-collection-filter-arrow" class="app-drop-arrow" aria-hidden="true" hidden></div>
 <div id="app-bar" class="app-bar" role="group" aria-label="Article controls" hidden>
 <span id="app-mobile-votes" hidden></span>
-<button id="app-bar-expand" class="app-stack-button" type="button" aria-controls="app-bar-view app-bar-save app-bar-like" aria-expanded="false" aria-label="Show article actions">${APP_BACK_ICON}</button>
+<button id="app-bar-expand" class="app-stack-button" type="button" aria-controls="app-bar-view app-bar-save app-bar-like" aria-expanded="false" aria-label="Show article actions">${APP_EXPAND_ICON}</button>
 <button id="app-bar-like" class="app-stack-button" type="button" aria-pressed="false" aria-label="Like" hidden>${APP_ICON('<path d="M2 7.2h2.6V14H2.5a.5.5 0 0 1-.5-.5z"/><path d="M5.8 14V6.7l2.5-4.4a1.2 1.2 0 0 1 2.2.9L10 6h3a1.4 1.4 0 0 1 1.37 1.7l-1 4.7A2 2 0 0 1 11.4 14z"/>')}</button>
-<button id="app-bar-view" class="app-stack-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden><span class="app-view-glyph"><span class="app-view-big">A</span><span class="app-view-small">a</span></span></button>
+<button id="app-bar-view" class="app-stack-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="app-view-menu" aria-label="Style settings" title="Style settings" hidden>${APP_ICON(APP_CONTROL_PATHS.style)}</button>
 <button id="app-bar-save" class="app-stack-button" type="button" aria-pressed="false" aria-label="Save" hidden>${APP_ICON(APP_CONTROL_PATHS.saveOutline)}</button>
-<button id="app-bar-discussion" class="app-stack-button" type="button" aria-pressed="false" aria-label="Discussion">${APP_ICON('<path d="M2.5 2h11a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1H6.2L3 14.4a.4.4 0 0 1-.66-.3V11.5h.16a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/>')}<span class="rail-badge"></span></button>
+<button id="app-bar-discussion" class="app-stack-button" type="button" aria-pressed="false" aria-label="Discussion">${APP_DISCUSSION_TOGGLE_ICON}<span class="rail-badge"></span></button>
 </div>
 <section id="app-list" aria-label="Articles">
 <div class="app-pane-head"><span id="app-list-navigation" role="group" aria-label="Sidebar and sync"></span><span id="app-list-title"></span><span class="app-pane-actions app-pane-action">
@@ -49558,10 +50199,12 @@ ${appRailFooterHTML()}
 ${listViewControls("app-unread-filter")}
 </span></div>
 <div id="app-list-pull" class="app-list-pull" aria-hidden="true"></div>
-<div id="app-list-heading" class="app-list-heading"><button id="app-show-sidebar" class="app-head-icon" type="button" aria-label="Show Sidebar" aria-controls="app-rail" aria-expanded="false">${APP_SIDEBAR_ICON}</button><button id="app-list-heading-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="app-list-heading-text"></span></button><span class="app-pane-actions">${listViewControls("app-heading-unread-filter")}</span></div>
+<div id="app-list-toolbar">
+<div id="app-list-heading" class="app-list-heading"><button id="app-show-sidebar" class="app-head-icon" type="button" aria-label="Show Sidebar" aria-controls="app-rail" aria-expanded="false">${APP_SIDEBAR_ICON}</button><h1 id="app-list-heading-text"></h1><span class="app-pane-actions">${listViewControls("app-heading-unread-filter")}</span></div>
 <div id="app-list-view" role="tablist" aria-label="Link view" hidden>
 <button id="app-topics-tab" type="button" role="tab" aria-selected="false" aria-controls="app-list-body" tabindex="-1">By topic</button>
 <button id="app-all-links-tab" type="button" role="tab" aria-selected="true" aria-controls="app-list-body">By link</button>
+</div>
 </div>
 <div id="app-list-topic" class="app-topic-header" hidden>
 <button id="app-list-topic-back" class="app-head-icon app-byline-icon" type="button" aria-label="Back to topics" title="Back to topics">${APP_BACK_ICON}</button>
@@ -49613,6 +50256,9 @@ ${readingListShareHTML()}
 			sourceIds: [],
 			open: null,
 			article: null,
+			selection: null,
+			readerViews: new Set(),
+			crashed: "",
 			listSeq: 0,
 			countSeq: 0,
 			collectionFilter: "all",
@@ -49721,10 +50367,69 @@ ${readingListShareHTML()}
 		}
 	}
 
+	const ORIGINAL_PAGE_KEY = "backchannel:original-page";
+	let tabLock = null;
+
+	function holdTabLock() {
+		if (!tabLock) {
+			let release;
+			const closed = new Promise((resolve) => { release = resolve; });
+
+			tabLock = { name: "backchannel-tab:" + crypto.randomUUID(), release };
+			navigator.locks.request(tabLock.name, () => closed).catch(() => {});
+		}
+		return tabLock.name;
+	}
+
+	function releaseTabLock() {
+		tabLock?.release();
+		tabLock = null;
+	}
+
+	function rememberReaderView(url, on) {
+		const views = appState.readerViews;
+		const key = normalizeURL(url) || url;
+
+		views.delete(key);
+		if (on) views.add(key);
+		saveReaderTab();
+	}
+
+	function markOriginalPage(shown = !document.hidden) {
+		const page = appState?.article?.frame && appState.selection?.page;
+
+		try {
+			if (shown && page) {
+				sessionStorage.setItem(ORIGINAL_PAGE_KEY, JSON.stringify({ page, lock: holdTabLock() }));
+			} else {
+				sessionStorage.removeItem(ORIGINAL_PAGE_KEY);
+			}
+		} catch {}
+	}
+
+	async function takeCrashedPage(selection) {
+		try {
+			const marked = JSON.parse(sessionStorage.getItem(ORIGINAL_PAGE_KEY));
+
+			sessionStorage.removeItem(ORIGINAL_PAGE_KEY);
+			if (!marked?.page || marked.page !== selection?.page) return "";
+			return await navigator.locks.request(marked.lock, { ifAvailable: true }, (lock) => Boolean(lock)) ? selection.url : "";
+		} catch {
+			return "";
+		}
+	}
+
 	function rememberReaderSelection(selection) {
+		if (!appState) return;
+		appState.selection = selection && { ...selection, view: appState.view, page: crypto.randomUUID() };
+		saveReaderTab();
+	}
+
+	function saveReaderTab() {
 		const state = appState;
 		if (!state?.resumeKey) return;
-		const value = selection && { ...selection, view: state.view, timestamp: Date.now() };
+		const readerViews = [...state.readerViews].slice(-50);
+		const value = (state.selection || readerViews.length) && { ...state.selection, readerViews, timestamp: Date.now() };
 		state.resumeWrite = (state.resumeWrite || Promise.resolve())
 			.then(() => value ? save(state.resumeKey, value) : forget(state.resumeKey))
 			.catch(error => console.warn("Could not remember the Reader selection", error));
@@ -49750,10 +50455,22 @@ ${readingListShareHTML()}
 		appState = createAppState(ui);
 		appState.resumeKey = readerResumeKey();
 		const restore = appState.resumeKey && !location.hash && (!location.search || location.search === "?view=front-pages");
-		const [topicsMode, queue, selection, unreadFilters] = await Promise.all([
-			load(APP_TOPICS_MODE_KEY, false), loadQueue(), restore ? load(appState.resumeKey, null) : null,
+		const [topicsMode, queue, remembered, unreadFilters] = await Promise.all([
+			load(APP_TOPICS_MODE_KEY, false), loadQueue(), appState.resumeKey ? load(appState.resumeKey, null) : null,
 			load(APP_UNREAD_FILTERS_KEY, {}),
 		]);
+		const selection = restore ? remembered : null;
+		const crashed = await takeCrashedPage(remembered);
+		appState.selection = remembered;
+		appState.readerViews = new Set(Array.isArray(remembered?.readerViews) ? remembered.readerViews : []);
+		appState.crashed = normalizeURL(crashed) || crashed;
+		if (crashed) rememberReaderView(crashed, true);
+		document.addEventListener("visibilitychange", () => markOriginalPage());
+		window.addEventListener("pagehide", () => {
+			markOriginalPage(false);
+			releaseTabLock();
+		});
+		window.addEventListener("pageshow", () => markOriginalPage());
 		appState.topicsMode = topicsMode === true;
 		appState.unreadFilters = { ...unreadFilters };
 		paintAppRailFill({ queue: queue.length > 0 });
@@ -49773,8 +50490,8 @@ ${readingListShareHTML()}
 		setTimeout(() => offerNativeApp(ui).catch(() => {}), 3000);
 		loadAppShortcuts(shortcuts).catch(console.error);
 		renderAppDiscussionEmpty();
+		warnXAccount().catch(console.error);
 		const settings = await loadSettings();
-		watchNoteSelection(settings);
 		if (selection && !appState.open && !appState.topicArticle) {
 			const view = selection.view;
 			if (view === "collection" || view === "queue" && queue.length ||
@@ -49828,7 +50545,6 @@ ${readingListShareHTML()}
 			button.onclick = () => openTimelineFilterMenu(button);
 		}
 		wireTimelineTabs(shadow, setAppTopicsMode);
-		shadow.getElementById("app-rail-interests").onclick = () => chooseAppView("interests");
 		shadow.getElementById("app-list-topic-back").onclick = () => openAppListTopic(null).catch(console.error);
 		shadow.getElementById("app-list-topic-article").onclick = () => {
 			if (appState.activeListTopic) openAppTopicArticle(appState.activeListTopic);
@@ -49853,7 +50569,6 @@ ${readingListShareHTML()}
 			markAppViewRead().catch(console.error);
 		};
 
-		shadow.querySelector("#app-list-heading-button").onclick = (event) => openAppHeadingMenu(event.currentTarget);
 
 		wireAppSelection(shadow);
 
@@ -50082,6 +50797,7 @@ ${readingListShareHTML()}
 		paintAppZoom();
 
 		viewToggle.onclick = () => setAppViewMenuOpen(viewMenu.hidden);
+		shadow.getElementById("app-view-reader").onchange = (event) => setAppReaderView(event.target.checked).catch(console.error);
 		viewMenu.addEventListener("click", (event) => {
 			const button = event.target.closest?.("[data-reader-page], [data-reader-font]");
 
@@ -50175,7 +50891,6 @@ ${readingListShareHTML()}
 		let phoneStage = null;
 
 		window.matchMedia("(max-width: 700px)").addEventListener("change", (event) => {
-			if (!event.matches && appState?.view === "interests") chooseAppView("all");
 			settleAppList();
 			setAppViewMenuOpen(false);
 			paintAppZoom();
@@ -50436,7 +51151,7 @@ ${readingListShareHTML()}
 		const closeRowMenuOutside = (event) => {
 			const path = event.composedPath();
 
-			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.(".browse-more, .app-collection-filter, .front-page-unread-filter, #app-list-heading-button, #app-selection-actions, .reader-comment-vote button"))) {
+			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.(".browse-more, .app-collection-filter, .front-page-unread-filter, #app-selection-actions, .reader-comment-vote button"))) {
 				closeAppRowMenu();
 			}
 		};
@@ -50459,6 +51174,21 @@ ${readingListShareHTML()}
 		}
 		wireAppSearch(shadow);
 
+		const toolbar = shadow.getElementById("app-list-toolbar");
+		let lastListY = 0;
+		const trackTimeline = () => {
+			if (!appIsPhone() || appRoot.dataset.stage !== "list") {
+				lastListY = 0;
+				toolbar.removeAttribute("data-tabs-hidden");
+				return;
+			}
+			const y = Math.max(0, Math.min(window.scrollY, document.documentElement.scrollHeight - window.innerHeight));
+			if (y > 0 && Math.abs(y - lastListY) < 6) return;
+			toolbar.toggleAttribute("data-tabs-hidden", y > 40 && y > lastListY);
+			lastListY = y;
+		};
+		window.addEventListener("scroll", trackTimeline, { passive:true });
+		window.matchMedia("(max-width: 700px)").addEventListener("change", trackTimeline);
 		let scrollTimer = 0;
 		const noteScrolling = () => {
 			if (!appIsPhone() || appRoot.dataset.stage !== "article") {
@@ -50486,16 +51216,24 @@ ${readingListShareHTML()}
 		new ResizeObserver(() => paintAppChrome()).observe(rail);
 		paintAppChrome();
 
+		const paperSheet = createSheetPaper();
+		let sheetOpen = null;
 		const noteKeyboard = () => {
 			const view = window.visualViewport;
 			const editing = appRoot.dataset.stage === "discussion" && isAppEditable(shadow.activeElement);
 			const covered = view && editing ? Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop)) : 0;
 
 			appRoot.style.setProperty("--app-keyboard", `${covered}px`);
+			sheetOpen = editing && appIsPhone() ? shadow.activeElement.closest("#panel, .app-topic-discussions") : null;
+			paperSheet(sheetOpen, appRoot.dataset.stage !== "list");
 		};
 
 		window.visualViewport?.addEventListener("resize", noteKeyboard);
 		window.visualViewport?.addEventListener("scroll", noteKeyboard);
+		window.addEventListener("scroll", () => {
+			if (sheetOpen) noteKeyboard();
+		}, { passive: true });
+		shadow.addEventListener("focusin", noteKeyboard);
 		shadow.addEventListener("focusout", () => queueMicrotask(noteKeyboard));
 
 		watchPullDown(window, () => {
@@ -50755,7 +51493,7 @@ ${readingListShareHTML()}
 			settingsControls.close();
 
 			if (!returnAppSettingsCaret()) {
-				gear?.focus({ preventScroll: true });
+				(shadow.getElementById("sidebar-more") || gear)?.focus({ preventScroll: true });
 			}
 
 			loadAppShortcuts().catch(console.error);
@@ -51035,26 +51773,28 @@ ${readingListShareHTML()}
 		const opener = shadow.getElementById("app-show-sidebar");
 		const sync = shadow.getElementById("app-list-sync");
 		const railTools = shadow.getElementById("app-rail-tools");
+		const search = shadow.getElementById("app-rail-search");
 		const navigation = shadow.getElementById("app-list-navigation");
 		const phone = window.matchMedia("(max-width: 700px)");
 		let expanded;
 		let motion = [];
 		const panes = [shadow.getElementById("app-list"), shadow.getElementById("app-reading")];
-		const controls = [toggle, sync, shadow.getElementById("app-rail-search"), shadow.getElementById("app-list-title")];
+		const controls = [toggle, sync, search, shadow.getElementById("app-list-title")];
 		const movingNodes = () => [...panes, ...controls, shadow.getElementById("settings-toggle"),
 			...rail.querySelectorAll("#app-rail-navigation .rail-icon > svg")];
 		const positions = nodes => nodes.map(node => node.getBoundingClientRect());
 		const placeTools = () => {
 			const inTimeline = !phone.matches && !app.hasAttribute("data-sidebar-expanded") && !app.classList.contains("list-hidden");
 			const target = inTimeline ? navigation : railTools;
-			if (toggle.parentElement === target) return;
+			if (toggle.parentElement === target && (inTimeline || sync.previousElementSibling === search)) return;
 			const focused = shadow.activeElement;
 			for (const button of [toggle, sync]) {
 				button.classList.toggle("rail-button", !inTimeline);
 				button.classList.toggle("app-head-icon", inTimeline);
 			}
-			target.prepend(toggle, sync);
-			if (focused === toggle || focused === sync) focused.focus({ preventScroll: true });
+			if (inTimeline) target.prepend(toggle, sync);
+			else target.prepend(toggle, search, sync);
+			if (focused === toggle || focused === sync || focused === search) focused.focus({ preventScroll: true });
 		};
 		const show = (open, animate = false) => {
 			hideAppTip();
@@ -51064,6 +51804,9 @@ ${readingListShareHTML()}
 			motion = [];
 			app.classList.toggle("sidebar-moving", Boolean(before));
 			app.toggleAttribute("data-sidebar-expanded", open);
+			app.removeAttribute("data-sidebar-closing");
+			panes[0].inert = phone.matches && open;
+			paintAppScrollPadding();
 			placeTools();
 			toggle.dataset.tip = open ? "Collapse Sidebar" : "Expand Sidebar";
 			toggle.setAttribute("aria-label", toggle.dataset.tip);
@@ -51097,9 +51840,11 @@ ${readingListShareHTML()}
 		let drawerExit;
 		const closeDrawer = () => {
 			if (!phone.matches || drawerExit || !app.hasAttribute("data-sidebar-expanded")) return;
+			panes[0].inert = false;
 			if (prefersReducedMotion()) show(false);
 			else {
-				drawerExit = rail.animate([{ transform: "none" }, { transform: "translateX(-100%)" }], { duration: 170, easing: "ease-in" });
+				app.setAttribute("data-sidebar-closing", "");
+				drawerExit = rail.animate([{ transform: getComputedStyle(rail).transform }, { transform: "translateX(calc(-100% - 40px))" }], { duration: 170, easing: "ease-in" });
 				drawerExit.onfinish = () => {
 					drawerExit = null;
 					if (phone.matches) show(false);
@@ -51115,7 +51860,7 @@ ${readingListShareHTML()}
 		};
 		opener.onclick = () => {
 			show(true);
-			toggle.focus({ preventScroll: true });
+			sync.focus({ preventScroll: true });
 		};
 		shadow.getElementById("app-dismiss-sidebar").onclick = closeDrawer;
 		for (const button of rail.querySelectorAll(".rail-disclosure")) {
@@ -51189,8 +51934,6 @@ ${readingListShareHTML()}
 		if (state.hasHeadlines) filters.unshift(APP_HEADLINES);
 		holder._cancelReorder?.();
 
-		state.railMenuFilters = filters;
-		state.ui.shadow.getElementById("app-rail-interests").hidden = !filters.length;
 
 		holder.innerHTML = filters.map((filter) => appRailButtonHTML(filter.view, filter.label, filter.railMark ?? filter.mark, { reorderable: filter !== APP_HEADLINES })).join("");
 
@@ -51359,8 +52102,6 @@ ${readingListShareHTML()}
 				toggle.title = active ? "Done" : "Select links";
 			}
 		}
-		const menuToggle = shadow.querySelector("#app-row-menu[data-heading]:not([hidden]) #app-menu-select-links");
-		if (menuToggle) menuToggle.disabled = !available;
 	}
 
 	function paintAppSelection() {
@@ -51423,7 +52164,8 @@ ${readingListShareHTML()}
 		const bulk = startAppSelection(opener);
 		bulk.entries.set(entry.key, entry);
 		if (range && bulk.anchor && bulk.anchor !== entry.key) {
-			const visible = [...row.parentElement.querySelectorAll(".app-row")].map(appSelectionEntry);
+			const visible = appState.timelinePages ? appState.timelinePages.links.map(({ story }) => appLinkSelectionEntry(story.url, story.title))
+				: [...row.parentElement.querySelectorAll(".app-row")].map(appSelectionEntry);
 			const anchor = visible.findIndex((article) => article?.key === bulk.anchor);
 			const target = visible.findIndex((article) => article?.key === entry.key);
 			if (anchor >= 0 && target >= 0) {
@@ -51509,7 +52251,7 @@ ${readingListShareHTML()}
 				showToast(`Updated ${pluralize(selected.length, "selected link")}`, { announce: true });
 			}
 		} catch (error) {
-			showToast("Couldn’t update the selected links");
+			showToast("Couldn\u2019t update the selected links");
 			throw error;
 		} finally {
 			if (state.bulk === bulk) {
@@ -51595,7 +52337,7 @@ ${readingListShareHTML()}
 			const topic = header.hidden ? "" : header.dataset.topicLabel;
 			if (contextual.length) contextual.push({ rule: true });
 			contextual.push({
-				label: "Report incorrect topic…",
+				label: "Report incorrect topic\u2026",
 				run: () => openTopicReport({ url, title: entry.title, topic }, button).catch(console.error),
 			});
 		}
@@ -51632,46 +52374,8 @@ ${readingListShareHTML()}
 		];
 	}
 
-	function openAppHeadingMenu(button) {
-		const menu = appState?.ui.shadow.querySelector("#app-row-menu");
-
-		if (!menu) {
-			return;
-		}
-
-		if (!menu.hidden && menu.dataset.heading) {
-			closeAppRowMenu();
-			return;
-		}
-
-		closeAppRowMenu();
-		const { view, bulk, ui: { shadow } } = appState;
-		menu.setAttribute("aria-label", appViewLabel(view));
-		const synced = lastSyncedText(shadow.getElementById("app-list-sync"));
-		const frontPage = appViewIsFrontPage(view);
-		const items = frontPage || view === "interests" ? [
-			...(synced ? [{ heading: synced }] : []),
-			{ label: "Sync", run: () => shadow.getElementById("app-list-sync").click() },
-			...(frontPage ? [{ rule: true }, { label: "Mark all as read", run: () => markAppViewRead().catch(console.error) }] : []),
-		] : [];
-		if (view !== "interests") items.push({
-			id: "app-menu-select-links",
-			label: bulk ? "Stop selecting" : "Select links",
-			disabled: !appListCanSelect(shadow),
-			run: () => toggleAppLinkSelection(button),
-		});
-		showAppMenu(
-			menu,
-			button,
-			items,
-			{ start: true },
-		);
-		menu.dataset.heading = "1";
-		button.setAttribute("aria-expanded", "true");
-	}
-
 	const TIMELINE_SORTS = [["popular", "Popular"], ["newest", "Newest first"], ["oldest", "Oldest first"],
-		["comments", "Most comments"], ["title", "Title A–Z"]];
+		["comments", "Most comments"], ["title", "Title A\u2013Z"]];
 
 	function openTimelineFilterMenu(button) {
 		const state = appState;
@@ -51725,8 +52429,31 @@ ${readingListShareHTML()}
 					if (order === initialOrder) state.timelineSorts.delete(view);
 					else state.timelineSorts.set(view, order);
 				}),
+			...(appIsPhone() && appViewIsFrontPage(view) ? [
+				{ rule: true },
+				{ label: "Mark all as read", run: () => markAppViewRead().catch(console.error) },
+			] : []),
 		]);
 		button.setAttribute("aria-expanded", "true");
+	}
+
+	function placeSidebarCommentMenu(menu, button, point) {
+		const viewport = window.visualViewport;
+		const left = (viewport?.offsetLeft || 0) + 8;
+		const top = (viewport?.offsetTop || 0) + 8;
+		const right = left + (viewport?.width || innerWidth) - 16;
+		const bottom = top + (viewport?.height || innerHeight) - 16;
+		const anchor = button.getBoundingClientRect();
+		menu.style.left = menu.style.top = "0px";
+		const origin = menu.getBoundingClientRect();
+		const zoom = origin.width / menu.offsetWidth || 1;
+		menu.style.maxWidth = Math.max(0, Math.floor((right - left) / zoom)) + "px";
+		menu.style.maxHeight = Math.max(0, Math.floor((bottom - top) / zoom)) + "px";
+		const box = menu.getBoundingClientRect();
+		const x = point?.x ?? anchor.right - box.width;
+		const y = point?.y ?? (anchor.bottom + 6 + box.height <= bottom ? anchor.bottom + 6 : anchor.top - 6 - box.height);
+		menu.style.left = Math.floor((Math.max(left, Math.min(x, right - box.width)) - origin.left) / zoom) + "px";
+		menu.style.top = Math.floor((Math.max(top, Math.min(y, bottom - box.height)) - origin.top) / zoom) + "px";
 	}
 
 	function showAppMenu(menu, button, items, { start = false, above = null, point = null, close = closeAppRowMenu } = {}) {
@@ -51786,6 +52513,8 @@ ${readingListShareHTML()}
 			const arrow = shadow.getElementById("app-collection-filter-arrow");
 			placeAppPopover(menu, button, shadow.getElementById("app-list"), arrow);
 			arrow.hidden = false;
+		} else if (menu.classList.contains("sidebar-comment-menu")) {
+			placeSidebarCommentMenu(menu, button, point);
 		} else {
 			menu.style.maxHeight = "";
 			const width = menu.offsetWidth;
@@ -51832,7 +52561,6 @@ ${readingListShareHTML()}
 		if (menu) {
 			menu.hidden = true;
 			delete menu.dataset.row;
-			delete menu.dataset.heading;
 			delete menu.dataset.filter;
 			delete menu.dataset.bulk;
 			if (menu.dataset.comment) {
@@ -51845,7 +52573,6 @@ ${readingListShareHTML()}
 
 		shadow?.getElementById("app-collection-filter-arrow")?.setAttribute("hidden", "");
 		shadow?.getElementById("app-selection-actions")?.setAttribute("aria-expanded", "false");
-		shadow?.querySelector("#app-list-heading-button")?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector(':is(.app-collection-filter, .front-page-unread-filter)[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('#app-list-body [aria-controls="app-row-menu"][aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
 		shadow?.querySelector('.app-topic-crumb-more[aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
@@ -51855,7 +52582,6 @@ ${readingListShareHTML()}
 		if (view === "today") return "Today";
 		if (view === "unread") return "Unread";
 		if (view === APP_HEADLINES.view) return APP_HEADLINES.label;
-		if (view === "interests") return "Interests";
 
 		if (view.startsWith("source:")) {
 			const id = view.slice("source:".length);
@@ -51874,8 +52600,6 @@ ${readingListShareHTML()}
 
 	function paintAppRailSelection() {
 		const state = appState;
-		const filtered = frontPageViewIsFiltered(state.view);
-
 		const rail = state.ui.shadow.getElementById("app-rail");
 		const selected = state.view === "collection" && state.collectionFilter !== "all"
 			? "collection:" + state.collectionFilter : state.view;
@@ -51889,13 +52613,6 @@ ${readingListShareHTML()}
 
 			button.classList.toggle("is-current", current);
 			button.setAttribute("aria-pressed", String(current));
-		}
-
-		const interests = state.ui.shadow.getElementById("app-rail-interests");
-		if (interests) {
-			const current = filtered || state.view === "interests";
-			interests.classList.toggle("is-current", current);
-			interests.setAttribute("aria-pressed", String(current));
 		}
 
 		return selected;
@@ -52083,7 +52800,7 @@ ${readingListShareHTML()}
 			motion(shown, 200, "ease-out");
 			if (focus) (bar.querySelector(".composer-text, [contenteditable=\"true\"], textarea") || minimize).focus({ preventScroll: true });
 		};
-		if (toggle) toggle.onclick = () => open(true);
+		if (toggle) toggle.onclick = () => "open" in area.dataset ? minimize.click() : open(true);
 		else area.addEventListener("hnewhere-open-composer", () => open(true));
 		area.addEventListener("hnewhere-draft-restored", () => {
 			if (!("open" in area.dataset)) open(false);
@@ -52276,6 +52993,8 @@ ${readingListShareHTML()}
 
 		const was = app.dataset.stage || "list";
 
+		if (stage === "discussion" && appState.open?.pendingReddit && !appState.topicArticle) resumePhoneReddit(appState);
+
 		if (appState.moving) {
 			appState.nextStage = stage;
 			return;
@@ -52298,7 +53017,7 @@ ${readingListShareHTML()}
 
 		if (appIsPhone()) {
 			restoreAppStageScroll(was, stage);
-			if (stage === "list" && appUnreadOnly(appState, appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
+			if (stage === "list") finishPhoneReturn();
 		}
 	}
 
@@ -52333,10 +53052,11 @@ ${readingListShareHTML()}
 	}
 
 	function paintAppScrollPadding() {
-		const stage = appState?.ui.shadow.querySelector("#app")?.dataset.stage || "list";
+		const app = appState?.ui.shadow.getElementById("app");
+		const stage = app?.dataset.stage || "list";
 
 		document.documentElement.style.scrollPaddingTop = appIsPhone() && stage !== "list" ? "calc(40px + env(safe-area-inset-top, 0px))" : "";
-		document.documentElement.style.overflowY = appIsPhone() && stage === "discussion" ? "hidden" : "";
+		document.documentElement.style.overflowY = appIsPhone() && (stage === "discussion" || app?.hasAttribute("data-sidebar-expanded")) ? "hidden" : "";
 	}
 
 	function paintAppPhoneCanvas() {
@@ -52345,7 +53065,10 @@ ${readingListShareHTML()}
 		const phone = appIsPhone();
 		const stage = shadow.getElementById("app").dataset.stage;
 		let surface;
-		if (phone && stage !== "list") {
+		if (phone && stage === "list") {
+			surface = getComputedStyle(shadow.getElementById("app-list")).backgroundColor;
+		}
+		else if (phone) {
 			const body = shadow.getElementById("app-article-body");
 			if (stage === "discussion" && !appState.topicArticle) surface = getComputedStyle(shadow.getElementById("panel")).backgroundColor;
 			else if (body.dataset.mode === "reader") surface = shadow.host.style.getPropertyValue("--reader-page");
@@ -52368,7 +53091,10 @@ ${readingListShareHTML()}
 		const panel = appState.topicArticle ? shadow.getElementById("app-topic-discussions") : shadow.getElementById("panel");
 		const chrome = [shadow.querySelector("#app-bar"), shadow.querySelector("#app-bar-back")];
 		const timing = (up) => ({ duration: up ? 320 : 260, easing: "cubic-bezier(.32,.72,0,1)", fill: "both" });
-		const frames = (up, far) => (up ? [{ transform: `translateY(${far})` }, { transform: "translateY(0)" }] : [{ transform: "translateY(0)" }, { transform: `translateY(${far})` }]);
+		const frames = (arriving, far, axis = "Y") => {
+			const path = [{ transform: `translate${axis}(${far})` }, { transform: `translate${axis}(0)` }];
+			return arriving ? path : path.reverse();
+		};
 		const settle = (motions) =>
 			Promise.all(motions.map((motion) => motion.finished))
 				.catch(() => {})
@@ -52411,7 +53137,9 @@ ${readingListShareHTML()}
 
 		if (was === "discussion" && stage === "article") {
 			app.dataset.moving = "discussion";
-			settle(panel ? [panel.animate(frames(false, "100%"), timing(false))] : []).then(() => {
+			const drop = frames(false, "100%");
+			if (panel) drop[0].transform = getComputedStyle(panel).transform;
+			settle(panel ? [panel.animate(drop, timing(false))] : []).then(() => {
 				app.dataset.stage = "article";
 				delete app.dataset.moving;
 				paintAppChrome();
@@ -52431,7 +53159,7 @@ ${readingListShareHTML()}
 			}
 
 			article.scrollTop = scroll;
-			settle([article.animate(frames(true, "100%"), timing(true)), ...chrome.map((piece) => piece.animate(frames(true, "100vh"), timing(true)))]).then(() => {
+			settle([article.animate(frames(true, "100%", "X"), timing(true)), ...chrome.map((piece) => piece.animate(frames(true, "100vw", "X"), timing(true)))]).then(() => {
 				delete app.dataset.moving;
 				article.scrollTop = 0;
 				app.dataset.stage = stage;
@@ -52465,15 +53193,46 @@ ${readingListShareHTML()}
 			panel?.classList.add("is-lowering");
 		}
 
-		settle(pieces.map((piece) => piece.animate(frames(false, piece === article ? "100%" : "100vh"), timing(false)))).then(() => {
+		settle(pieces.map((piece) => piece.animate(frames(false, piece === article ? "100%" : "100vw", "X"), timing(false)))).then(() => {
 			delete app.dataset.moving;
 			panel?.classList.remove("is-lowering");
 			article.scrollTop = 0;
 			paintAppChrome();
 			window.scrollTo(0, appState.scrolls.list || 0);
 			finish();
-			if (appUnreadOnly(appState, appState.view)) refreshAppSeen({ returnedToList: true }).catch(console.error);
+			if (!appState.moving && appIsPhone()) finishPhoneReturn();
 		});
+	}
+
+	function paintEmptyArticle(shadow) {
+		const body = shadow.getElementById("app-article-body");
+		body.dataset.mode = "empty";
+		body.append(appTopicArticleNode("div", "app-article-note", "Pick an article to read it here, with what people said about it beside it."));
+		paintAppArticleHead("", "");
+		paintReaderMenu();
+		paintAppChrome();
+	}
+
+	function finishPhoneReturn() {
+		const state = appState;
+		state.listGeometry = null;
+		const leavingStory = Boolean(state.open && !state.topicArticle);
+		if (leavingStory) {
+			const shadow = state.ui.shadow;
+			flushComposerDrafts(state.ui.body).catch(console.error);
+			state.open = null;
+			state.openTotal = 0;
+			setAppSubject(null);
+			teardownAppArticle();
+			clearAppDiscussion();
+			clearSidebarStage(state.ui);
+			renderAppDiscussionEmpty();
+			shadow.getElementById("app").classList.remove("has-story", "discussion-entering");
+			shadow.getElementById("app-toggle-discussion").disabled = true;
+			shadow.querySelector("#app-list-body .is-open")?.classList.remove("is-open");
+			paintEmptyArticle(shadow);
+		}
+		if (appUnreadOnly(state, state.view)) refreshAppSeen({ returnedToList: leavingStory }).catch(console.error);
 	}
 
 	function watchPullDown(target, onPull, zone = APP_PULL_ZONE) {
@@ -52518,7 +53277,14 @@ ${readingListShareHTML()}
 		const bar = !phone || app.dataset.stage === "discussion" ? appComposer(shadow) : null;
 		const panel = shadow.getElementById(bar && state.topicArticle ? "app-topic-discussions" : "panel");
 		const actions = panel.querySelector(".app-discussion-actions");
-		if (toggle.parentElement !== actions) actions.append(toggle);
+		const meta = actions.querySelector(".app-discussion-meta");
+		if (phone) {
+			if (actions.firstElementChild !== toggle) actions.prepend(toggle);
+			if (meta && actions.lastElementChild !== meta) actions.append(meta);
+		} else {
+			if (meta && actions.firstElementChild !== meta) actions.prepend(meta);
+			if (actions.lastElementChild !== toggle) actions.append(toggle);
+		}
 		if (bar !== state.discussionComposeBar) {
 			state.discussionComposeObserver?.disconnect();
 			state.discussionComposeBar = bar;
@@ -52527,8 +53293,26 @@ ${readingListShareHTML()}
 				state.discussionComposeObserver.observe(bar);
 			}
 		}
-		toggle.hidden = !bar;
-		if (!bar || !phone) app.removeAttribute("data-compose-open");
+		const sheet = state.sheet;
+		const box = bar?.firstElementChild;
+		const candidates = sheet && box?.replyTargets ? box.replyTargets() : [];
+		if (sheet && bar) {
+			const key = [...new Set(candidates.map(target => target.source))].sort().join("|");
+			if (sheet.replies?.box !== box || sheet.replies.key !== key) {
+				const check = sheet.replies = { box, key, sources: sheet.replies?.sources || new Set() };
+				signedInReplySources(candidates).then(sources => {
+					if (state.sheet !== sheet || sheet.replies !== check) return;
+					check.sources = sources;
+					paintAppComposer();
+				}).catch(console.error);
+			}
+			const replies = candidates.filter(story => sheet.replies.sources.has(story.source));
+			setComposeOptions(box, replies, false, !replies.length);
+			toggle.hidden = !replies.length;
+		} else toggle.hidden = !bar;
+		toggle.title = phone ? "Write a comment" : "Comment and note composer";
+		toggle.setAttribute("aria-label", toggle.title);
+		if (toggle.hidden || !phone) app.removeAttribute("data-compose-open");
 		const open = phone ? app.hasAttribute("data-compose-open") : bar?.parentElement.hasAttribute("data-open");
 		toggle.setAttribute("aria-expanded", String(Boolean(open)));
 		if (bar) toggle.setAttribute("aria-controls", bar.id);
@@ -52547,6 +53331,7 @@ ${readingListShareHTML()}
 			return;
 		}
 		app.toggleAttribute("data-compose-open", open);
+		if (open) appState.sheet?.expandPanel();
 		if (open) bar.querySelector(".composer-text")?.focus({ preventScroll: true });
 		else closeComposeTargets(bar.firstElementChild);
 		paintAppComposer();
@@ -52579,13 +53364,18 @@ ${readingListShareHTML()}
 		shadow.querySelector("#app-bar-view").hidden = shadow.querySelector("#app-view-toggle").hidden;
 
 		const expand = shadow.getElementById("app-bar-expand");
-		if (expand.getAttribute("aria-expanded") === "true" && shadow.getElementById("app-bar").hidden) {
+		if (expand.getAttribute("aria-expanded") === "true" && (!appIsPhone() || shadow.getElementById("app").dataset.stage === "list")) {
 			setAppBarExpanded(expand, false);
 		}
 	}
 
 	function appNextRow() {
 		const state = appState;
+		const pages = state?.timelinePages;
+		if (pages && state.open) {
+			const at = pages.links.indexOf(state.rowsByURL.get(state.open.key));
+			if (at >= 0) return pages.links[at + 1] || null;
+		}
 		const rows = [...(state?.ui.shadow.querySelectorAll("#app-list-body .browse-row") || [])];
 		const at = rows.findIndex((row) => row.classList.contains("is-open"));
 		const next = at >= 0 ? rows[at + 1] : null;
@@ -52648,6 +53438,30 @@ ${readingListShareHTML()}
 		}
 	}
 
+	function paintReaderSheet(panel) {
+		const state = appState;
+		if (state.sheet?.panel === panel) return;
+		state.sheet?.dispose();
+		state.sheet = null;
+		if (!panel) return;
+		const grabber = document.createElement("button");
+		grabber.type = "button";
+		grabber.className = "discussion-grabber";
+		grabber.setAttribute("aria-controls", panel.id);
+		panel.prepend(grabber);
+		const close = panel.querySelector(".app-discussion-close");
+		close.onclick = () => setAppStage("article");
+		const sheet = state.sheet = { panel };
+		const stop = wireDiscussionSheet(panel, grabber, close, sheet, true);
+		sheet.dispose = () => {
+			const box = sheet.replies?.box;
+			if (box?.isConnected) setComposeOptions(box, box.replyTargets?.() || [], Boolean(box.querySelector(".compose-send-note:not([hidden])")));
+			stop();
+			grabber.remove();
+			panel.classList.remove("is-sheet", "is-touch");
+		};
+	}
+
 	function paintAppChrome() {
 		const shadow = appState?.ui.shadow;
 		const bar = shadow?.querySelector("#app-bar");
@@ -52659,7 +53473,7 @@ ${readingListShareHTML()}
 		paintAppScrollPadding();
 
 		const stage = shadow.querySelector("#app").dataset.stage || "list";
-		const total = appState.openTotal;
+		const total = appState.openTotal || (appState.open?.row && timelineLinkComments(appState.open.row));
 		const discussion = shadow.querySelector("#app-bar-discussion");
 		shadow.getElementById("app").toggleAttribute("data-topic-article", Boolean(appState.topicArticle));
 		discussion.setAttribute("aria-controls", appState.topicArticle ? "app-topic-discussions" : "panel");
@@ -52672,24 +53486,22 @@ ${readingListShareHTML()}
 		discussionToggle.setAttribute("aria-controls", discussion.getAttribute("aria-controls"));
 		document.querySelector(".chin")?.setAttribute("aria-hidden", String(!appIsPhone()));
 
-		bar.hidden = !appIsPhone() || stage === "list";
-		shadow.querySelector("#app-bar-back").hidden = stage === "list";
+		const sheet = appIsPhone() && stage === "discussion" ? shadow.getElementById(discussion.getAttribute("aria-controls")) : undefined;
+		paintReaderSheet(sheet);
+		bar.hidden = !appIsPhone() || stage !== "article";
+		shadow.querySelector("#app-bar-back").hidden = stage !== "article";
 		shadow.querySelector("#app-search").hidden = stage !== "list";
 
 		discussion.setAttribute("aria-pressed", String(appIsPhone() ? stage === "discussion" : !appState.panesHidden.discussion));
 		for (const toggle of [discussion, discussionToggle]) {
 			toggle.querySelector(".rail-badge").textContent = total ? compactCount(total) : "";
+			if (total) toggle.setAttribute("aria-description", pluralize(total, "comment"));
+			else toggle.removeAttribute("aria-description");
 		}
 		paintAppBarActions();
 		paintAppComposer();
 		paintAppPhoneCanvas();
 		paintAppNext();
-		const rail = shadow.querySelector("#app-rail");
-
-		if (!appIsPhone() || !rail.closest("[data-sidebar-expanded]")) {
-			shadow.querySelector("#app").style.setProperty("--app-rail-height", `${rail.offsetHeight}px`);
-			shadow.querySelector("#app").style.setProperty("--app-rail-width", `${rail.offsetWidth}px`);
-		}
 		scheduleFrontPageRefresh();
 	}
 
@@ -52949,7 +53761,7 @@ ${readingListShareHTML()}
 	}
 
 	function appKeyLabel(key) {
-		const named = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Escape: "Esc", " ": "Space" };
+		const named = { ArrowUp: "\u2191", ArrowDown: "\u2193", ArrowLeft: "\u2190", ArrowRight: "\u2192", Escape: "Esc", " ": "Space" };
 
 		return named[key] || (key.length === 1 ? key.toUpperCase() : key);
 	}
@@ -52959,7 +53771,7 @@ ${readingListShareHTML()}
 		const shifted = binding.shift && !appKeyIgnoresShift(binding.key);
 
 		if (appIsApple()) {
-			return `${binding.alt ? "⌥" : ""}${shifted ? "⇧" : ""}${binding.mod ? "⌘" : ""}${key}`;
+			return `${binding.alt ? "\u2325" : ""}${shifted ? "\u21e7" : ""}${binding.mod ? "\u2318" : ""}${key}`;
 		}
 
 		return [binding.mod && "Ctrl", binding.alt && "Alt", shifted && "Shift", key].filter(Boolean).join("+");
@@ -53801,7 +54613,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const empty = document.createElement("div");
 
 			empty.className = "browse-empty";
-			empty.textContent = loading && needle ? "Searching topics…" : "Nothing matches.";
+			empty.textContent = loading && needle ? "Searching topics\u2026" : "Nothing matches.";
 			results.append(empty);
 		}
 
@@ -54568,7 +55380,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const root = appState.ui.shadow;
 		const focus = root.activeElement === button;
 		button.disabled = true;
-		button.textContent = "Loading hidden links…";
+		button.textContent = "Loading hidden links\u2026";
 		const pending = ids.filter((id) => !extra.completed.has(id));
 		if (pending.length) {
 			const request = extra.request = new AbortController();
@@ -54685,14 +55497,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			status.setAttribute("role", "status");
 			status.tabIndex = -1;
 			status.textContent = exhausted ? "No additional links to show for this topic." :
-				entries.size ? "Some hidden links couldn’t be loaded. Try again." : "Couldn’t load hidden links. Try again.";
+				entries.size ? "Some hidden links couldn\u2019t be loaded. Try again." : "Couldn\u2019t load hidden links. Try again.";
 			nav.append(status);
 		}
 		if (!exhausted) {
 			const button = document.createElement("button");
 			button.type = "button";
 			button.className = "browse-nav-link app-topic-more";
-			button.textContent = extra?.request ? "Loading hidden links…" : "Load hidden links about this topic";
+			button.textContent = extra?.request ? "Loading hidden links\u2026" : "Load hidden links about this topic";
 			button.disabled = Boolean(extra?.request);
 			button.onclick = () => revealAppTopicExtra(ids, button, reading).catch(console.error);
 			nav.append(button);
@@ -54903,7 +55715,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!milestone || statusChange) return { titles, support, dated, statusChange };
 		const before = title.slice(0, milestone.start);
 		const after = title.slice(milestone.end).trim().split(/\s+(?:after|as|at|before|despite|during|from|while|with)\s+/i)[0];
-		const actors = (before.match(/\p{Lu}[\p{L}\p{N}’'-]*(?:\s+\p{Lu}[\p{L}\p{N}’'-]*)*/gu) || [])
+		const actors = (before.match(/\p{Lu}[\p{L}\p{N}\u2019'-]*(?:\s+\p{Lu}[\p{L}\p{N}\u2019'-]*)*/gu) || [])
 			.filter((name) => !/^(?:agency|company|officials?|probe|researchers?|scientists?|spacecraft|study)$/i.test(name))
 			.map((name) => [...readerStoryTerms(name)]).filter((terms) => terms.length);
 		const targets = new Set(readerSubjectWords(after).filter((word) => /^\p{Lu}/u.test(word) && readerSubjectWord(word.toLowerCase()))
@@ -54968,16 +55780,16 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		for (const { support } of members) for (const term of support) frequency.set(term, (frequency.get(term) || 0) + 1);
 		const candidates = members.map((member) => {
 			let title = member.titles[0];
-			const excerpt = /\s+\|\s+["“‘].{60,}$/u.exec(title);
+			const excerpt = /\s+\|\s+["\u201c\u2018].{60,}$/u.exec(title);
 			if (excerpt && readerStoryTerms(title.slice(0, excerpt.index)).size >= 3) title = title.slice(0, excerpt.index);
 			if (member.statusChange) {
-				const concise = title.replace(/(?:[.!?:]\s+|\s+[–—]\s+)(?:(?:here['’]s (?:what|how|why)|what (?:now|it means|that means|happens next))\b.*|does (?:this|that) mean\b[^?]*\?)$/i, "");
+				const concise = title.replace(/(?:[.!?:]\s+|\s+[\u2013\u2014]\s+)(?:(?:here['\u2019]s (?:what|how|why)|what (?:now|it means|that means|happens next))\b.*|does (?:this|that) mean\b[^?]*\?)$/i, "");
 				if (concise !== title && readerStatusChange(concise)) title = concise;
 			}
 			const shared = [...readerStoryTerms(title)].filter((term) => frequency.get(term) > 1);
 			const score = shared.reduce((sum, term) => sum + frequency.get(term) - 1, 0);
 			const qualified = shared.length >= 2 && /\b(?:alleged(?:ly)?|apparent(?:ly)?|reportedly|suspected|may have|investigat(?:es?|ing|ion))\b/i.test(title);
-			const unfinished = /(?:\.{3}|…)$|“[^”]*$|‘[^’]*$/.test(title.replace(/(?<=\p{L})’(?=\p{L})/gu, ""));
+			const unfinished = /(?:\.{3}|\u2026)$|\u201c[^\u201d]*$|\u2018[^\u2019]*$/.test(title.replace(/(?<=\p{L})\u2019(?=\p{L})/gu, ""));
 			return { title, qualified, score, unfinished };
 		});
 		return candidates.sort((a, b) => Number(b.qualified) - Number(a.qualified) || Number(a.unfinished) - Number(b.unfinished) || b.score - a.score ||
@@ -55219,6 +56031,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function emptyFrontPageFilterMessage(settings) {
 		return settings.hiddenTopics.length ? "No links match your topic filters." : "No links match your article language.";
+	}
+
+	function refreshAppLanguageFilter() {
+		if (runningSync) runningSync.languageView = appState.view;
+		else renderAppList({ cachedOnly: true }).catch(console.error);
 	}
 
 	function articleLanguageData(settings) {
@@ -55504,7 +56321,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (saved && !published) {
 			for (const row of group.rows) for (const title of readerTopicTitles(row)) privateTitles.add(words(title));
 			if (group.kind === "story") {
-				const names = label.match(/\p{Lu}[\p{L}\p{N}’'-]*(?:\s+(?:of |the )?\p{Lu}[\p{L}\p{N}’'-]*){0,2}/gu) || [];
+				const names = label.match(/\p{Lu}[\p{L}\p{N}\u2019'-]*(?:\s+(?:of |the )?\p{Lu}[\p{L}\p{N}\u2019'-]*){0,2}/gu) || [];
 				const members = group.rows.map((row) => readerMemberEvidence(row, appTopicRowURL(row)));
 				return normalizeTopicLabels(names).filter((name) => {
 					const terms = [...readerStoryTerms(name)];
@@ -55515,11 +56332,11 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 		const subjects = label.split(" · ");
 		const related = WIKI_TOPIC_RELATED_SUBJECTS.filter(([, pattern]) => pattern.test(label)).map(([title]) => title);
-		const names = label.match(/\b[A-Z][A-Z\d]{2,9}\b|\p{Lu}[\p{L}\p{N}'’-]*(?: (?:of |the )?\p{Lu}[\p{L}\p{N}'’-]*){1,3}/gu) || [];
+		const names = label.match(/\b[A-Z][A-Z\d]{2,9}\b|\p{Lu}[\p{L}\p{N}'\u2019-]*(?: (?:of |the )?\p{Lu}[\p{L}\p{N}'\u2019-]*){1,3}/gu) || [];
 		const conflictPlace = /^(\p{Lu}\p{L}{2,})\s+(?:[Ww]ar|[Cc]onflict)\b/u.exec(label)?.[1];
 		if (conflictPlace) names.push(conflictPlace);
 		return normalizeTopicLabels([...subjects, ...(group.aliases || []), ...related, ...names].filter((title) =>
-			!privateTitles.has(words(title)) && title.length <= 70 && /^[\p{L}\p{N} .&()'’–-]+$/u.test(title) &&
+			!privateTitles.has(words(title)) && title.length <= 70 && /^[\p{L}\p{N} .&()'\u2019\u2013-]+$/u.test(title) &&
 			readerSubjectWords(title).length <= 5 && readerSubjectWords(title).some((word) => readerSubjectWord(word.toLowerCase())))).slice(0, 5);
 	}
 
@@ -55550,7 +56367,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function wikiTopicConflictMatches(terms, subject) {
 		if (!terms.has("war") && !terms.has("conflict")) return true;
-		const parties = /(\p{L}{2,})[-–—](\p{L}{2,})\s+(?:war|conflict)\b/iu.exec(subject);
+		const parties = /(\p{L}{2,})[-\u2013\u2014](\p{L}{2,})\s+(?:war|conflict)\b/iu.exec(subject);
 		return !parties || parties.slice(1).every((name) => terms.has(name.toLowerCase()));
 	}
 
@@ -55805,16 +56622,23 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { url: image, source: url, publisher: hostLabel(url) };
 	}
 
+	let timelinePreviewObserver = null;
+	const pendingTimelineRows = new WeakMap();
+
 	function whenTimelineVisible(element, load) {
-		const observer = new IntersectionObserver((entries) => {
-			if (!element.isConnected || entries.some((entry) => entry.isIntersecting)) {
-				observer.disconnect();
-				if (element.isConnected) setTimeout(() => {
-					if (element.isConnected) load().catch(console.error);
+		pendingTimelineRows.set(element, load);
+		timelinePreviewObserver ??= new IntersectionObserver((entries, observer) => {
+			for (const { target, isIntersecting } of entries) {
+				if (!isIntersecting && target.isConnected) continue;
+				observer.unobserve(target);
+				const recover = pendingTimelineRows.get(target);
+				pendingTimelineRows.delete(target);
+				if (recover && target.isConnected) setTimeout(() => {
+					if (target.isConnected) recover().catch(console.error);
 				}, 250);
 			}
 		}, { rootMargin: "160px" });
-		observer.observe(element);
+		timelinePreviewObserver.observe(element);
 	}
 
 	async function timelinePreview(url, current) {
@@ -56165,12 +56989,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const publishedAt = appTopicArticleDate(entry.publishedAt);
 		const sharedAt = appTopicArticleDate(entry.sharedAt);
 		if ((entry.excerpt && !suppliedExcerpt) || (entry.publishedAt != null && !publishedAt) || (entry.sharedAt != null && !sharedAt)) return null;
-		const repeatedTitle = topicFilterKey(title).replace(/[.!?…]+$/u, "");
+		const repeatedTitle = topicFilterKey(title).replace(/[.!?\u2026]+$/u, "");
 		const excerptKey = topicFilterKey(suppliedExcerpt);
 		const listing = /^(?:the public listing describes this link as|a public listing shared)\b/u.test(excerptKey);
 		const listingExcerpt = appTopicArticleText(entry.listingExcerpt, 4000) ||
-			/^The public listing describes this link as “(.+)”$/u.exec(suppliedExcerpt)?.[1] || "";
-		const headline = excerptKey.replace(/[.!?…]+$/u, "") === repeatedTitle || (repeatedTitle.length >= 12 && excerptKey.startsWith(repeatedTitle + " "));
+			/^The public listing describes this link as \u201c(.+)\u201d$/u.exec(suppliedExcerpt)?.[1] || "";
+		const headline = excerptKey.replace(/[.!?\u2026]+$/u, "") === repeatedTitle || (repeatedTitle.length >= 12 && excerptKey.startsWith(repeatedTitle + " "));
 		const excerpt = listing || headline ? "" : suppliedExcerpt;
 		const discussions = new Map();
 		if (entry.discussions != null && (!Array.isArray(entry.discussions) || entry.discussions.length > 64)) return null;
@@ -56205,12 +57029,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const text = appTopicArticleText(value, 4000);
 		if (!text || /^(?:subscribe\b|sign (?:in|up)\b|enable javascript\b|access denied\b|please (?:log in|enable|subscribe)\b)/i.test(text)) return "";
 		const complete = (line) => line && line.length <= limit && line.split(" ").length >= 5 &&
-			/[.!?][”’"')\]]?$/u.test(line) && !/(?:\.{2,}|…)[”’"')\]]?$/u.test(line);
-		const first = complete(text) ? text : text.match(/^.+?[.!?][”’"')\]]*(?=\s|$)/u)?.[0];
-		const clipped = sharedPreview && text.length <= limit && text.split(" ").length >= 8 && /…$/u.test(text);
+			/[.!?][\u201d\u2019"')\]]?$/u.test(line) && !/(?:\.{2,}|\u2026)[\u201d\u2019"')\]]?$/u.test(line);
+		const first = complete(text) ? text : text.match(/^.+?[.!?][\u201d\u2019"')\]]*(?=\s|$)/u)?.[0];
+		const clipped = sharedPreview && text.length <= limit && text.split(" ").length >= 8 && /\u2026$/u.test(text);
 		const excerpt = complete(first) ? first : clipped ? text : "";
-		const headline = topicFilterKey(title).replace(/[.!?…]+$/u, "");
-		const key = topicFilterKey(excerpt).replace(/[.!?…]+$/u, "");
+		const headline = topicFilterKey(title).replace(/[.!?\u2026]+$/u, "");
+		const key = topicFilterKey(excerpt).replace(/[.!?\u2026]+$/u, "");
 		return key === headline || (headline.length >= 12 && key.startsWith(headline + " ")) ? "" : excerpt;
 	}
 
@@ -56222,7 +57046,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const key = topicFilterKey(excerpt).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 			if (seen.has(key)) continue;
 			seen.add(key);
-			paragraphs.push({ text: "“" + excerpt + "” — " + source.publisher, sourceIds: [source.id], citations: [{ sourceId: source.id, excerpt }] });
+			paragraphs.push({ text: "\u201c" + excerpt + "\u201d \u2014 " + source.publisher, sourceIds: [source.id], citations: [{ sourceId: source.id, excerpt }] });
 			if (paragraphs.length === 3) break;
 		}
 		return paragraphs.length ? [{ heading: sharedPreviews ? "Shared link previews" : "", sharedPreviews, paragraphs }] : [];
@@ -56514,7 +57338,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				if (onOpenDiscussion({ source, thread }, title) !== false) event.preventDefault();
 			};
 			const site = getSource(thread.source)?.label || thread.source || hostLabel(thread.url);
-			const original = appTopicOriginalLink(thread.url, site + " ↗");
+			const original = appTopicOriginalLink(thread.url, site + " \u2197");
 			original.className = "app-topic-thread-original";
 			original.setAttribute("aria-label", "Open original discussion on " + site + " in a new tab");
 			item.append(title, original);
@@ -56666,7 +57490,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				nav.append(node);
 				return;
 			}
-			const more = appTopicArticleNode("button", "app-topic-crumb-more", "…");
+			const more = appTopicArticleNode("button", "app-topic-crumb-more", "\u2026");
 			more.type = "button";
 			more.setAttribute("aria-label", "More levels");
 			more.setAttribute("aria-haspopup", "menu");
@@ -56781,7 +57605,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!hasBrief && pending) {
 			const status = appTopicArticleNode("div", "app-topic-request-status");
 			status.setAttribute("role", "status");
-			renderBrowseSkeleton(status, "Loading the brief…");
+			renderBrowseSkeleton(status, "Loading the brief\u2026");
 			narrative.append(status);
 		} else if (!hasBrief || retry && !pending) {
 			const message = hasBrief ? "" :
@@ -56900,7 +57724,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}).catch(console.error);
 	}
 
-	function paintAppTopicProjection(list, { topics = [], groups = [], active, threads, tabCheck, hasTopics = topics.length > 0, cachedOnly = false }, isCurrent) {
+	function paintAppTopicProjection(list, { topics = [], groups = [], active, threads, tabCheck, hasTopics = topics.length > 0, cachedOnly = false, deferCards = false }, isCurrent) {
 		const state = appState;
 		const shadow = state.ui.shadow;
 		paintAppTopicTabs(Boolean(hasTopics || active || tabCheck));
@@ -56959,6 +57783,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		if (!state.topicsMode) return;
 		const selection = { view: state.view, index: sharedTopicCache?.index, cachedOnly, ...appTopicPhotos(topics) };
 		state.listTopicPhotos = selection;
+		if (deferCards) return selection;
+		appendAppTopicCards(list, topics, selection);
+	}
+
+	function appendAppTopicCards(list, topics, selection) {
+		const state = appState;
 		const pendingPhotos = [];
 		for (const group of topics) {
 			const current = state.topicArticle?.group.id === group.id;
@@ -57058,7 +57888,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	function currentSidebarTopic() {
 		if (sidebarTopicView && sidebarTopicView.page !== openPageKey()) {
-			sidebarTopicView.abort?.abort();
 			sidebarTopicView = null;
 			sidebarUI?.shadow?.getElementById("panel")?.classList.remove("topic-view");
 		}
@@ -57066,19 +57895,39 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	}
 
 	function mountExtendedDiscussionLink(ui, stories) {
-		const tools = ui.shadow.getElementById("sidebar-discussion-tools");
-		if (!tools || currentSidebarTopic()) return;
-		const own = new Set(stories.map((story) => story.key));
-		findPageRelatedEvent().then((related) => {
-			if (!related || currentSidebarTopic() || !tools.isConnected || tools.querySelector(":scope > .sidebar-extended-link")) return;
-			if (!related.discussions.some((discussion) => !own.has(discussion.key))) return;
-			const link = document.createElement("button");
-			link.type = "button";
-			link.className = "sidebar-extended-link";
-			link.textContent = "Extended discussion";
-			link.onclick = () => openSidebarTopic(ui, { id: related.id, label: related.label, kind: "storyline", discussions: related.discussions }, { motion: true })
+		if (currentSidebarTopic()) return;
+		const request = ui.sidebarTopicRequest = {};
+		const page = openPageKey();
+		const own = new Set(stories.filter(story => !story.related).map(story => story.key));
+		findPageRelatedEvent().then(related => {
+			if (request !== ui.sidebarTopicRequest || page !== openPageKey() || currentSidebarTopic() || !ui.body.isConnected) return;
+			ui.shadow.querySelector(".sidebar-extended-link")?.remove();
+			if (!related) return;
+			const extended = related.discussions.some(discussion => !own.has(discussion.key));
+			const article = isSharedTopicId(related.id);
+			if ((!article && !extended) || (ui.dismissedTopic?.page === page && ui.dismissedTopic.id === related.id)) return;
+			const banner = document.createElement("aside");
+			banner.className = "sidebar-extended-link";
+			const heading = document.createElement("div");
+			heading.textContent = article ? "Backchannel topic article available" : "Related coverage";
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "sidebar-topic-link";
+			button.textContent = related.label;
+			const dismiss = document.createElement("button");
+			dismiss.type = "button";
+			dismiss.className = "sidebar-topic-dismiss";
+			dismiss.setAttribute("aria-label", article ? "Dismiss topic article" : "Dismiss related coverage");
+			dismiss.innerHTML = APP_CLOSE_ICON;
+			dismiss.onclick = () => {
+				ui.dismissedTopic = { page, id: related.id };
+				banner.remove();
+			};
+			heading.append(dismiss);
+			button.onclick = () => openSidebarTopic(ui, { ...related, kind: "storyline" }, { motion: true })
 				.catch(console.error);
-			tools.prepend(link);
+			banner.append(heading, button);
+			ui.body.before(banner);
 		}).catch(console.error);
 	}
 
@@ -57097,6 +57946,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		};
 		activeCommentFilter = null;
 		ui.shadow.getElementById("panel")?.classList.add("topic-view");
+		if (motion) ui.shadow.getElementById("comments").scrollTop = 0;
 		if (isBrowsing(ui) && !background) setBrowseMode(ui, false);
 		if (motion) {
 			ui.body.replaceChildren(sidebarTopicHead(ui), discussionLoading());
@@ -57203,8 +58053,8 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	async function closeSidebarTopic(ui, { background = false } = {}) {
 		const view = currentSidebarTopic();
 		if (!view) return;
-		view.abort?.abort();
 		if (view.motion && !background) await sidebarTopicMotion(ui, [{ transform: "none", opacity: 1 }, { transform: "translateY(-28px)", opacity: 0 }], 240, "ease-in");
+		if (currentSidebarTopic() !== view) return;
 		sidebarTopicView = null;
 		ui.shadow.getElementById("panel")?.classList.remove("topic-view");
 		if (view.pageRows) discussionViewCache.set(openPageKey(), view.pageRows);
@@ -57248,10 +58098,15 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			section.append(notice);
 			return section;
 		}
+		const back = document.createElement("button");
+		back.type = "button";
+		back.className = "sidebar-topic-back";
+		back.textContent = "Back to discussion for this page";
+		back.onclick = () => closeSidebarTopic(ui).catch(console.error);
 		const title = document.createElement("h3");
 		title.id = "sidebar-topic-title";
 		title.append(sidebarTopicName(view, false));
-		section.append(title);
+		section.append(back, title);
 		return section;
 	}
 
@@ -57682,12 +58537,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		teardownAppArticle();
 		const shadow = state.ui.shadow;
 		shadow.querySelector(".app-topic-row[aria-current]")?.removeAttribute("aria-current");
-		const body = shadow.getElementById("app-article-body");
-		body.dataset.mode = "empty";
-		body.append(appTopicArticleNode("div", "app-article-note", "Pick an article to read it here, with what people said about it beside it."));
-		paintAppArticleHead("", "");
-		paintReaderMenu();
-		paintAppChrome();
+		paintEmptyArticle(shadow);
 		if (standalone && state.noSources) paintAppOnboarding().catch(console.error);
 	}
 
@@ -57697,7 +58547,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		const shadow = appState.ui.shadow;
 		const target = shadow.querySelector(".app-topic-row[aria-current]") ||
 			(appState.listTopic && shadow.getElementById("app-list-topic-article")) ||
-			shadow.querySelector('#app-list-view:not([hidden]) [aria-selected="true"]') || shadow.getElementById("app-list-heading-button");
+			shadow.querySelector('#app-list-view:not([hidden]) [aria-selected="true"]') || shadow.getElementById("app-show-sidebar");
 		closeAppTopicArticle();
 		if (appIsPhone()) setAppStage("list");
 		const fallback = shadow.querySelector('#app-rail-welcome:not([hidden]), #app-rail [data-app-view][aria-pressed="true"]');
@@ -57716,7 +58566,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			closeAppTopicArticle();
 			if (state.open?.key) cancelDiscussionOperations(state.open.key);
 			state.open = null;
-			state.openTotal = 0;
+			state.openTotal = group.counts?.comments || 0;
 			setAppSubject(null);
 			teardownAppArticle();
 			clearAppDiscussion();
@@ -57903,7 +58753,7 @@ ${frontPageChooserHTML()}
 
 		start.onclick = async () => {
 			start.disabled = true;
-			syncSettingsFrontPage?.(await saveSettings({ sources: { ...chosen }, ...chooser.choice() }, Object.keys(chosen)));
+			syncSettingsFrontPage?.(await saveInitialSources(chosen, boxes, chooser.choice()));
 			await refreshAppSources();
 		};
 
@@ -57917,6 +58767,7 @@ ${frontPageChooserHTML()}
 		const view = state.view;
 		const unreadOnly = appUnreadOnly(state, view);
 		const request = ++state.listSeq;
+		if (state.listView !== view || state.noSources) clearTimelinePages();
 		let outcome;
 
 		paintAppRail();
@@ -57933,26 +58784,6 @@ ${frontPageChooserHTML()}
 			await renderQueueView(ui, list, () => request === state.listSeq);
 		} else if (view === "collection") {
 			await renderReaderCollectionView(ui, list, () => request === state.listSeq);
-		} else if (view === "interests" && !state.noSources) {
-			if (state.listView !== view || !list.childElementCount) renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
-			const cardSettings = await loadSettings();
-			if (request !== state.listSeq) return;
-			const paint = async ({ rows: allRows, feedStates = [] }) => {
-				ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
-				const [hiddenKeys, seen] = await Promise.all([loadHiddenStoryKeys(), load(STORAGE.seen, {})]);
-				if (request !== state.listSeq) return;
-				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
-				const { rows, groups } = await readerFrontPageTopics(candidates, coverage, cardSettings, true, cachedOnly);
-				if (request !== state.listSeq) return;
-				const isCurrent = () => request === state.listSeq && appState?.view === "interests";
-				state.frontPageRows = rows;
-				state.seen = seen || {};
-				state.railTopics = sidebarTopics(state, rows, groups);
-				list.replaceChildren(appInterestCards(rows, groups, coverage, seen || {}, isCurrent, cachedOnly));
-				return { feedStates };
-			};
-			outcome = await loadFrontPageView("all", cardSettings, { force, cachedOnly, automatic, redditReady, dueFeedKeys }, paint);
 		} else if (state.noSources) {
 			state.rows = [];
 			state.rowsView = view;
@@ -57965,7 +58796,7 @@ ${frontPageChooserHTML()}
 			paintAppTopicProjection(list, {}, () => request === state.listSeq);
 		} else {
 			if (state.listView !== view || !list.childElementCount) {
-				renderBrowseSkeleton(list, "Loading Front\u00a0Pages…");
+				renderBrowseSkeleton(list, "Loading Front\u00a0Pages\u2026");
 			}
 
 			const cardSettings = await loadSettings();
@@ -58035,12 +58866,13 @@ ${frontPageChooserHTML()}
 				state.rowsByURL = new Map(indexedRows.map((row) => [normalizeURL(row.story.url) || row.story.url, row]));
 				state.feedFilterKey = JSON.stringify([cardSettings.hiddenTopics, preferredArticleLanguage(cardSettings.articleLanguage)]);
 				state.listTopicGroups = state.topicsMode ? null : groups;
+				clearTimelinePages();
 				list.replaceChildren();
 
 				if ((!shown.length || topicsCaughtUp) && !projection.active) {
 					const unavailable = frontPageViewUnavailable(feedStates, view);
 					renderAppListMessage(
-						pending ? "Loading Front\u00a0Pages…" : failureText || (filteredEmpty
+						pending ? "Loading Front\u00a0Pages\u2026" : failureText || (filteredEmpty
 							? emptyFrontPageFilterMessage(cardSettings) : !frontPageTopicRows(allRows, view).length
 							? unavailable ? "Could not load Front\u00a0Pages." : "Nothing here right now."
 							: unreadOnly
@@ -58069,10 +58901,14 @@ ${frontPageChooserHTML()}
 				const order = state.timelineSorts.get(view) || "popular";
 				const preferred = order === "popular" && site;
 				const ranked = publisherFirst(sortedTimeline(topics || [], order, true), preferred, (group) => group.rows.some(fromSite));
-				paintAppTopicProjection(list, { ...projection, topics: ranked, hasTopics: hasTopics || pending, tabCheck, cachedOnly }, isCurrent);
-				for (const row of publisherFirst(sortedTimeline(projection.rows, order), preferred, fromSite)) {
+				const selection = paintAppTopicProjection(list, {
+					...projection, topics: ranked, hasTopics: hasTopics || pending, tabCheck, cachedOnly, deferCards: true,
+				}, isCurrent);
+				const links = publisherFirst(sortedTimeline(projection.rows, order), preferred, fromSite);
+				paintTimelinePages(list, selection ? ranked : [], links, selection, (container, row) => {
 					const unread = rowIsUnread(row, state.seen);
-					const element = renderBrowseRow(row.story, list, 0, {
+					if (unreadOnly && !unread && !projection.active && normalizeURL(row.story.url) !== appUnreadOpenKey(state)) return;
+					renderBrowseRow(row.story, container, 0, {
 						publicPreview: !cachedOnly && appViewIsFrontPage(view) && !collectedPreviewOnOpen(row.collected) &&
 							!deferred.has(topicArticleLinkKey(row.story.url)),
 						look: lookFor(timelineLooks, normalizeURL(row.story.url)),
@@ -58082,9 +58918,7 @@ ${frontPageChooserHTML()}
 						reload: () => renderAppList(),
 						unreadDot: unread,
 					});
-
-					element.classList.toggle("is-unread", unread);
-				}
+				});
 
 				if (cardSettings.frontPageMode === undefined) {
 					list.prepend(frontPageCardElement(cardSettings, () => refreshFrontPageConsumers()));
@@ -58109,51 +58943,57 @@ ${frontPageChooserHTML()}
 		return outcome;
 	}
 
-	function appInterestCards(rows, groups, coverage, seen, isCurrent, cachedOnly) {
-		const state = appState;
-		const order = [...state.ui.shadow.querySelectorAll("#app-rail-sources [data-app-view]")].map((rail) => rail.dataset.appView);
-		const filters = [...(state.railMenuFilters || [])].sort((a, b) => order.indexOf(a.view) - order.indexOf(b.view));
-		return interestCards(filters, rows, groups, coverage, seen, { isCurrent, cachedOnly, onOpen: (view) => chooseAppView(view) });
+	const TIMELINE_PAGE_SIZE = 24;
+
+	function clearTimelinePages() {
+		appState.timelinePages?.observer.disconnect();
+		appState.timelinePages = null;
+		appState.listGeometry = null;
 	}
 
-	function interestCards(filters, rows, groups, coverage, seen, { isCurrent, onOpen, cachedOnly }) {
-		const leads = filters.map((filter) => {
-			const shown = appViewRows(rows, filter.view, seen);
-			const projection = appTopicProjection(shown, groups, null, coverage, sharedTopicCache?.index, undefined, rows);
-			return { filter, topic: sortedTimeline(projection.topics || [], "popular", true)[0] || null, story: sortedTimeline(shown, "popular")[0]?.story || null };
-		});
-		const topics = [...new Map(leads.filter(({ topic }) => topic).map(({ topic }) => [topic.id, topic])).values()];
-		const selection = { view: "all", index: sharedTopicCache?.index, isCurrent, cachedOnly, ...appTopicPhotos(topics) };
-		const holder = document.createElement("div");
-		holder.className = "app-interest-cards";
-		const pending = [];
-		for (const { filter, topic, story } of leads) {
-			const icon = filter.railMark ?? filter.mark;
-			const headline = topic ? topicTitle(topic.label) : story?.title || "";
-			const card = document.createElement("button");
-			card.type = "button";
-			card.className = "app-interest-card";
-			card.setAttribute("aria-label", filter.label);
-			let hue = 0;
-			for (const letter of topicFilterKey(filter.label)) hue = (hue * 31 + letter.codePointAt(0)) % 360;
-			card.style.setProperty("--interest-hue", hue);
-			if (headline) card.setAttribute("aria-description", headline);
-			const art = document.createElement("span");
-			art.className = "app-interest-art";
-			art.setAttribute("aria-hidden", "true");
-			art.innerHTML = icon;
-			card.append(art);
-			if (topic) {
-				const media = appTopicPicture(topic, selection);
-				card.append(media);
-				pending.push({ group: topic, media });
-			}
-			card.insertAdjacentHTML("beforeend", `<span class="app-interest-scrim" aria-hidden="true"></span><span class="app-interest-overlay" aria-hidden="true"><span class="app-interest-eyebrow">${icon}<span>${escapeHTML(filter.label)}</span></span>${headline ? `<span class="app-interest-headline">${escapeHTML(headline)}</span>` : ""}</span>`);
-			card.onclick = () => onOpen(filter.view);
-			holder.append(card);
+	function paintTimelinePages(list, topics, links, selection, appendLink) {
+		const count = topics.length + links.length;
+		const render = (holder, start, end) => {
+			if (start < topics.length) appendAppTopicCards(holder, topics.slice(start, end), selection);
+			for (let i = Math.max(start, topics.length); i < end; i++) appendLink(holder, links[i - topics.length]);
+		};
+		const size = TIMELINE_PAGE_SIZE;
+		if (!appIsPhone() || count <= size * 2 || typeof IntersectionObserver !== "function") {
+			render(list, 0, count);
+			return;
 		}
-		hydrateAppTopicPhotos(pending, selection).catch(console.error);
-		return holder;
+
+		const pages = [];
+		const mount = (index) => {
+			const page = pages[index];
+			if (!page || page.hasChildNodes()) return;
+			page.style.height = "";
+			render(page, index * size, Math.min(count, (index + 1) * size));
+		};
+		const observer = new IntersectionObserver((entries) => {
+			if (appState.timelinePages?.observer !== observer || !list.getClientRects().length) return;
+			for (const { target, isIntersecting, boundingClientRect } of entries) {
+				if (isIntersecting || !target.childElementCount || !boundingClientRect.height ||
+					target.contains(list.getRootNode().activeElement) || target.querySelector(".is-open, [aria-current]")) continue;
+				target.style.height = boundingClientRect.height + "px";
+				target.replaceChildren();
+			}
+			for (const { target, isIntersecting } of entries) {
+				if (!isIntersecting || target.childElementCount) continue;
+				mount(Number(target.dataset.timelinePage));
+				decorateAppRows(target);
+			}
+		}, { rootMargin: "900px 0px" });
+		appState.timelinePages = { observer, links };
+		for (let start = 0; start < count; start += size) {
+			const page = document.createElement("div");
+			page.dataset.timelinePage = pages.length;
+			page.style.height = Math.min(size, count - start) * 104 + "px";
+			pages.push(page);
+			list.append(page);
+			observer.observe(page);
+		}
+		mount(0);
 	}
 
 	function decorateAppRows(list) {
@@ -58300,7 +59140,7 @@ ${frontPageChooserHTML()}
 		state.seen = (await load(STORAGE.seen, previous)) || {};
 		const unreadOnly = appUnreadOnly(state, state.view);
 		if (unreadOnly && state.topicsMode && !state.listTopic &&
-			(returnedToList && state.open || state.rows.some((row) => rowIsUnread(row, previous) !== rowIsUnread(row, state.seen)))) {
+			(returnedToList || state.rows.some((row) => rowIsUnread(row, previous) !== rowIsUnread(row, state.seen)))) {
 			renderAppList().catch(console.error);
 			return;
 		}
@@ -58343,7 +59183,7 @@ ${frontPageChooserHTML()}
 			const unread = rowIsUnread(row, state.seen);
 
 			element.classList.toggle("is-unread", unread);
-			mark.textContent = unread ? "●" : "";
+			mark.textContent = unread ? "\u25cf" : "";
 			mark.title = unread ? "Unread" : "";
 
 			if (removing.has(element)) {
@@ -58361,7 +59201,15 @@ ${frontPageChooserHTML()}
 			}
 		}
 
-		if (removing.size && !state.topicsMode && !list.querySelector(".app-row, .browse-feed-status")) {
+		if (state.timelinePages && unreadOnly && !state.listTopic) {
+			state.timelinePages.links = state.timelinePages.links.filter(row =>
+				rowIsUnread(row, state.seen) || openKey && normalizeURL(row.story.url) === openKey);
+			if (state.timelinePages.links.length <= TIMELINE_PAGE_SIZE * 2 && removing.size) {
+				await renderAppList({ cachedOnly: true });
+				return;
+			}
+		}
+		if (removing.size && !state.timelinePages && !state.topicsMode && !list.querySelector(".app-row, .browse-feed-status")) {
 			renderAppListMessage("All caught up.");
 			paintAppTopicTabs(false);
 		}
@@ -58370,7 +59218,7 @@ ${frontPageChooserHTML()}
 			return;
 		}
 		if (removing.size && state.listTopicGroups && !state.topicsMode) {
-			const remaining = elements.filter((item) => !removing.has(item)).map((item) => state.rowsByURL.get(item.dataset.appKey)).filter(Boolean);
+			const remaining = state.timelinePages?.links || elements.filter((item) => !removing.has(item)).map((item) => state.rowsByURL.get(item.dataset.appKey)).filter(Boolean);
 			paintAppTopicTabs(Boolean(appTopicProjection(remaining, state.listTopicGroups).topics.length));
 		}
 		if (removing.size) paintAppSelectLinks(state.ui.shadow);
@@ -58397,7 +59245,8 @@ ${frontPageChooserHTML()}
 		}
 		let rows = appViewRows(state.rows, view, state.seen);
 		if (scoped) {
-			const visible = new Set([...list.querySelectorAll(".app-row")].map((row) => row.dataset.appKey));
+			const visible = new Set(state.timelinePages ? state.timelinePages.links.map(({ story }) => normalizeURL(story.url))
+				: [...list.querySelectorAll(".app-row")].map((row) => row.dataset.appKey));
 			rows = rows.filter(({ story }) => visible.has(normalizeURL(story.url) || story.url));
 		}
 		await markAppRowsRead(rows);
@@ -58450,7 +59299,7 @@ ${frontPageChooserHTML()}
 
 		if (!focus && state.open?.key === key && renderedFor === key && state.ui.body.querySelector(".top-level-comments")) {
 			if (appIsPhone()) setAppStage("article");
-			return runSync((releaseRead, redditReady) => syncDiscussions(state.ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit: true });
+			return runSync((releaseRead, redditReady) => syncDiscussions(state.ui, renderedDiscussions, releaseRead, { redditReady }), { overlapReddit: true, discussionOnly: true });
 		}
 
 		const opened = { url, key, row: entry, restoring };
@@ -58469,7 +59318,10 @@ ${frontPageChooserHTML()}
 		rememberReaderSelection(address && !address.username && !address.password ? {
 			url, title: String(story.title || "").slice(0, 512),
 			threads: [entry.story, ...(entry.also || [])].filter(item => item?.id && item.source && (!item.kind || item.kind === "discussion"))
-				.map(({ source, id, descendants, time }) => ({ source, id, descendants, time })),
+				.map(({ source, id, descendants, time, permalink, site }) => {
+					const path = source === "reddit" && redditThreadPaths(String(id), permalink, site)?.permalink;
+					return { source, id, descendants, time, ...(path ? { permalink: "https://www.reddit.com" + path } : {}) };
+				}),
 		} : null);
 		markCollectedArrival(url)
 			.then((marked) => {
@@ -58489,7 +59341,7 @@ ${frontPageChooserHTML()}
 
 		const headline = timelineHeadline(story, entry.also) || "";
 		setAppSubject({ url, title: headline });
-		state.openTotal = 0;
+		state.openTotal = timelineLinkComments(entry);
 		clearAppDiscussion();
 		prepareAppDiscussion(entry, opened).catch(console.error);
 		decorateAppRows(state.ui.shadow.querySelector("#app-list-body"));
@@ -58513,8 +59365,8 @@ ${frontPageChooserHTML()}
 			if (!marked && state.open === opened) return refreshNextUp(state.ui.shadow);
 		}).catch(console.error);
 
-		const liveReddit = usesRedditReadWindow() && redditReadNoticeAccepted && redditReadSourceOn && !freshRedditPage(key) &&
-			Boolean(navigator.userActivation?.isActive);
+		const liveReddit = usesRedditReadWindow() && redditReadNoticeAccepted && redditReadSourceOn && !freshRedditPage(key);
+		opened.pendingReddit = liveReddit && restoring && appIsPhone();
 		const keys = rowReadKeys(entry);
 		const previousSeen = Object.fromEntries(keys.map(key => [key, state.seen[key] || 0]));
 		state.openSeen = previousSeen;
@@ -58522,8 +59374,27 @@ ${frontPageChooserHTML()}
 			if (appState === state) return refreshAppSeen();
 		}).catch(error => console.warn("Could not save Reader read state", error));
 
-		if (!liveReddit) return openAppDiscussion(entry, { focus, previousSeen, force: !restoring });
+		if (!liveReddit || opened.pendingReddit || !navigator.userActivation?.isActive) {
+			return openAppDiscussion(entry, { focus, previousSeen, force: !restoring });
+		}
+		return openAppLiveDiscussion(entry, focus, previousSeen, !restoring);
+	}
 
+	function resumePhoneReddit(state) {
+		if (!navigator.userActivation?.isActive) return;
+		const opened = state.open;
+		opened.pendingReddit = false;
+		const now = Date.now();
+		if (!redditReadSourceOn || !redditReadNoticeAccepted || redditReadWaitUntil > now) return;
+		const missing = [opened.row.story, ...(opened.row.also || [])].some(item =>
+			item.source === "reddit" && item.id && !cachedThread(threadCache, sourceKey("reddit", item.id), now));
+		if (!missing) return;
+		cancelDiscussionOperations(opened.key);
+		if (!renderedComments.length) keepDiscussionLoading(state.ui);
+		openAppLiveDiscussion(opened.row, "", state.openSeen, false).catch(console.error);
+	}
+
+	async function openAppLiveDiscussion(entry, focus, previousSeen, force) {
 		let ready, finished;
 		const redditReady = new Promise(resolve => { ready = resolve; });
 		const threadsLoaded = new Promise(resolve => { finished = resolve; });
@@ -58532,7 +59403,7 @@ ${frontPageChooserHTML()}
 			return threadsLoaded;
 		}, { reuseFresh: true, readerArticle: true }).catch(console.error).finally(ready);
 		try {
-			await openAppDiscussion(entry, { focus, previousSeen, redditReady, onThreadsLoaded: finished });
+			await openAppDiscussion(entry, { focus, previousSeen, force, redditReady, onThreadsLoaded: finished });
 		} finally {
 			finished();
 			await helper;
@@ -58561,18 +59432,14 @@ ${frontPageChooserHTML()}
 			return;
 		}
 		showDiscussionNotepad(appState.ui, false);
-		appState.ui.shadow.querySelector("#panel > .discussion-progress-strip")?.remove();
 
 		const waiting = discussionLoading();
 		const bar = appState.ui.shadow.getElementById("app-discussion-compose");
 		flushComposerDrafts(bar).catch(console.error);
 		bar.replaceChildren();
+		stopObservingNewComments();
 		body.replaceChildren(waiting);
-		const progress = startDiscussionProgress(appState.ui);
-		if (progress) {
-			progress.dataset.phase = "discovery";
-			progress.querySelector(".discussion-progress-label").textContent = "Checking sources…";
-		}
+		setDiscussionProgress(appState.ui, "Checking sources\u2026");
 		renderedDiscussions = [];
 		renderedComments = [];
 		renderedFor = "";
@@ -59021,7 +59888,7 @@ ${frontPageChooserHTML()}
 			reply.onclick = () => {
 				if (!holder) {
 					holder = appTopicArticleNode("div", "app-topic-reply");
-					holder.innerHTML = composerHTML({ label: "Post reply", placeholder: "Reply to " + (comment.author || "this comment") + "…" });
+					holder.innerHTML = composerHTML({ label: "Post reply", placeholder: "Reply to " + (comment.author || "this comment") + "\u2026" });
 					main.append(holder);
 					composer = wireComposer(holder.firstElementChild, appTopicComposeTarget(reading, entry, comment.id));
 				}
@@ -59114,7 +59981,7 @@ ${frontPageChooserHTML()}
 	function orderAppTopicComments(reading, rows) {
 		const ranked = rows.map((item, position) => {
 			const { entry, row } = item;
-			return { ...item, position, live: false, size: 0,
+			return { ...item, position, size: 0,
 				createdAt: Number(row.comment.createdAt) || 0, unread: isNewComment(row.comment, appState.seen?.[entry.discussion.key]) };
 		});
 		return sortCommentEntries(ranked, { sort: reading.settings.commentSort, unreadFirst: reading.settings.newCommentsFirst });
@@ -59124,7 +59991,7 @@ ${frontPageChooserHTML()}
 	const APP_TOPIC_COMMENT_CONTEXT_LIFT = 2;
 	const APP_TOPIC_COMMENT_UNANCHORED_WEIGHT = -5;
 	const APP_TOPIC_COMMENT_REACTION_WEIGHT = -8;
-	const APP_TOPIC_COMMENT_REACTION = /^(?:no shit(?:,? [\p{L}\d]{1,12})?|well[,\s]+duh|duh|wow|lol|lmao|thanks(?: for (?:sharing|posting))?|exactly|this|same|yep|yup)[.!?…\s]*$/iu;
+	const APP_TOPIC_COMMENT_REACTION = /^(?:no shit(?:,? [\p{L}\d]{1,12})?|well[,\s]+duh|duh|wow|lol|lmao|thanks(?: for (?:sharing|posting))?|exactly|this|same|yep|yup)[.!?\u2026\s]*$/iu;
 	const APP_TOPIC_COMMENT_HOUSEKEEPING = /^(?:comments (?:were |have been )?moved to (?:https?:\/\/|another (?:thread|discussion)\b)|(?:i |we )?had to (?:edit|shorten|mangle|trim)\b[^.!?]{0,100}\btitle\b[^.!?]{0,80}\b(?:limit|fit)\b)/i;
 	const APP_TOPIC_COMMENT_EXPLANATION = /\b(?:because|which (?:means|explains)|as a result|due to|so (?:i|we) (?:suspect|expect)|(?:found|recorded|showed?|confirms?|states?|reads|wrote|reported) that)\b/i;
 	const APP_TOPIC_COMMENT_FIRSTHAND = /\b(?:i|we) (?:personally |previously )?(?:worked (?:as|at|for|on)|(?:built|tested|measured|observed|saw|ran|inspected|audited|reproduced|maintained|implemented)\b)/i;
@@ -59137,9 +60004,9 @@ ${frontPageChooserHTML()}
 		if (!signals) {
 			const html = comment.bodyHTML || "";
 			const text = textExcerpt(html, 1800);
-			const prose = text.replace(/^["“][^"”]{1,180}["”]\s*/, "");
+			const prose = text.replace(/^["\u201c][^"\u201d]{1,180}["\u201d]\s*/, "");
 			const low = APP_TOPIC_COMMENT_REACTION.test(prose) || APP_TOPIC_COMMENT_HOUSEKEEPING.test(text);
-			const quote = /["“][^"”]{60,}["”]/.test(text) || /<blockquote\b[^>]*>[\s\S]{60,}<\/blockquote>/i.test(html);
+			const quote = /["\u201c][^"\u201d]{60,}["\u201d]/.test(text) || /<blockquote\b[^>]*>[\s\S]{60,}<\/blockquote>/i.test(html);
 			const link = /<a\b[^>]*\bhref\s*=\s*["']https?:\/\//i.test(html);
 			const measurement = APP_TOPIC_COMMENT_MEASUREMENT.test(text);
 			const explanation = APP_TOPIC_COMMENT_EXPLANATION.test(text);
@@ -59365,7 +60232,7 @@ ${frontPageChooserHTML()}
 			observeDiscussionSize(panel.list);
 			panel.list.setAttribute("role", "list");
 			panel.list.setAttribute("aria-label", "Comments across discussions");
-			panel.status = appTopicArticleNode("p", "app-topic-feed-status");
+			panel.status = appTopicArticleNode("div", "app-topic-feed-status");
 			panel.status.setAttribute("role", "status");
 			panel.end = appTopicFeedEnd(reading, feed);
 			panel.compose = appTopicComposer(reading);
@@ -59468,10 +60335,13 @@ ${frontPageChooserHTML()}
 		const more = best ? rows.some(({ row }) => !panel.bestFeed.visible.has(row.comment.key)) : rows.length > panel.target;
 		const short = (best ? visible.length : rows.length) < panel.target;
 		const gathering = best && waiting && short;
-		panel.status.textContent =
-			!threads.length && panel.filter ? "No discussions selected." :
-			visible.length ? gathering ? "Loading more comments…" : "" : waiting ? "Loading comments…" :
-			untried || expandable ? "No replies found in the discussions checked." : failed ? "Comments couldn’t be loaded." : restricted ? "No comments available here." : "No comments yet.";
+		if (waiting && !visible.length && (threads.length || !panel.filter)) {
+			if (!panel.status.firstElementChild) panel.status.replaceChildren(discussionLoading());
+		} else {
+			panel.status.textContent = !threads.length && panel.filter ? "No discussions selected." :
+				visible.length ? "" : untried || expandable ? "No replies found in the discussions checked." :
+				failed ? "Comments couldn\u2019t be loaded." : restricted ? "No comments available here." : "No comments yet.";
+		}
 		panel.status.hidden = !panel.status.textContent;
 		panel.end.hidden = gathering || !(more || untried || expandable) || (short && panel.active.size > 0);
 	}
@@ -59629,7 +60499,8 @@ ${frontPageChooserHTML()}
 			event.stopPropagation();
 		};
 		const content = appTopicArticleNode("div", "app-topic-thread-content");
-		const status = appTopicArticleNode("span", "", "Loading comments…");
+		const status = appTopicArticleNode("div", "app-topic-feed-status");
+		status.append(discussionLoading());
 		const list = appTopicArticleNode("ol", "app-topic-comments");
 		observeDiscussionSize(list);
 		list.hidden = true;
@@ -59764,7 +60635,7 @@ ${frontPageChooserHTML()}
 			graph = appTopicCommentGraph(rows);
 			panel.paintDetailRows = () => paintRows(collapsed);
 			panel.paintDetailRows();
-			status.textContent = rows.length || data?.more ? "" : data?.restricted ? "No comments available here." : data ? "No comments yet." : "Comments couldn’t be loaded.";
+			status.textContent = rows.length || data?.more ? "" : data?.restricted ? "No comments available here." : data ? "No comments yet." : "Comments couldn\u2019t be loaded.";
 			more.hidden = !data?.more;
 			if (!more.hidden && !more.isConnected) content.append(more);
 			more.textContent = "Show more replies";
@@ -59865,6 +60736,7 @@ ${frontPageChooserHTML()}
 			if (menu.popover && menu.matches(":popover-open")) menu.hidePopover();
 			sourceButton.setAttribute("aria-expanded", "false");
 			menu.replaceChildren();
+			delete menu.dataset.current;
 			if (focus) sourceButton.focus({ preventScroll: true });
 		};
 		const fit = () => fitSourceMenuToRoom(menu, panel.scroller, close);
@@ -59873,12 +60745,22 @@ ${frontPageChooserHTML()}
 		});
 		panel.controller.signal.addEventListener("abort", () => close(), { once: true });
 		let signature;
+		let refreshing = false;
 		const update = () => {
 			sort.paint(reading.settings.commentSort, reading.settings.newCommentsFirst);
 			sourceButton.classList.toggle("is-filtered", Boolean(panel.filter));
-			if (menu.classList.contains("hidden")) return;
 			const stories = panel.ranked.map(({ discussion, thread }) => ({ ...discussion, title: thread.title || discussion.title, label: thread.title,
 				permalink: thread.url, commentCount: Math.max(thread.comments || 0, panel.results.get(discussion.key)?.data?.comments.length || 0) }));
+			const total = stories.reduce((sum, story) => sum + story.commentCount, 0) || reading.group.counts?.comments || 0;
+			if (appState.topicArticle === reading && appState.openTotal !== total) {
+				appState.openTotal = total;
+				paintAppChrome();
+			}
+			const busy = Boolean(panel.active.size || panel.detail?.querySelector('[aria-busy="true"]'));
+			const comments = panel.detail || panel.list;
+			if (!busy) refreshing = false;
+			showSourceActivity(sourceButton, refreshing || (busy || reading.pending) && comments?.querySelector("[data-comment-key]"));
+			if (menu.classList.contains("hidden")) return;
 			const missing = new Set(stories.filter(story => {
 				const result = panel.results.get(story.key);
 				return (result?.failed || result?.data?.restricted) && !result?.data?.comments.length;
@@ -59889,11 +60771,15 @@ ${frontPageChooserHTML()}
 				const focusId = menu.contains(focused) ? focused.id : "";
 				if (menu.firstChild) menuScroll = menu.scrollTop;
 				const choices = appTopicArticleNode("div");
-				choices.innerHTML = sourceMenuHTML(stories, sourceState, { id: menu.id, missing });
+				const nested = appIsPhone();
+				choices.innerHTML = sourceMenuHTML(stories, sourceState, { id: menu.id, missing, sidebar: nested });
+				menu.classList.toggle("sidebar-sources", nested);
 				menu.replaceChildren(...choices.firstElementChild.children);
+				showSourceLevel(menu, nested ? menu.dataset.current : "", false);
 				appendSourceActions(menu, () => {
 					const selected = panel.entries.get(panel.selected);
 					close(true);
+					refreshing = true;
 					refreshAppTopicThreads(reading, selected ? [selected] : appTopicFilteredThreads(panel));
 				});
 				signature = next;
@@ -59903,7 +60789,6 @@ ${frontPageChooserHTML()}
 			}
 			syncSourceMenuState(menu, panel.filter || null);
 			const sync = menu.querySelector(".app-sources-sync");
-			const busy = Boolean(panel.active.size || panel.detail?.querySelector('[aria-busy="true"]'));
 			sync.disabled = busy || !appTopicFilteredThreads(panel).length;
 			sync.classList.toggle("is-syncing", busy);
 			sync.setAttribute("aria-busy", String(busy));
@@ -59945,7 +60830,14 @@ ${frontPageChooserHTML()}
 			if (event.relatedTarget && !menu.classList.contains("hidden") && !menu.contains(event.relatedTarget) && event.relatedTarget !== sourceButton) close();
 		});
 		controls.addEventListener("keydown", (event) => {
-			if (event.key !== "Escape" || menu.classList.contains("hidden")) return;
+			if (menu.classList.contains("hidden")) return;
+			if (event.key === "ArrowLeft" && menu.dataset.current) {
+				event.preventDefault();
+				event.stopPropagation();
+				menu.querySelector(".source-level:not([hidden]) .menu-back")?.click();
+				return;
+			}
+			if (event.key !== "Escape") return;
 			event.preventDefault();
 			event.stopPropagation();
 			close(true);
@@ -60249,8 +61141,8 @@ ${frontPageChooserHTML()}
 		const url = state.open?.url;
 		++sidebarGeneration;
 		const opened = state.open;
-		const current = () => appState === state && state.open === opened;
 		const operation = beginSyncOperation("discussion", { redditReady });
+		const current = () => appState === state && state.open === opened && operation.operation.status !== "cancelled";
 
 		clearArticleAnnotations();
 		stopObservingNewComments();
@@ -60271,7 +61163,10 @@ ${frontPageChooserHTML()}
 			const threads = appRowThreads(row, settings);
 			if (force) forgetSyncedItems([...(discussionViewCache.get(openPageKey()) || []), ...threads.filter((story) => story.source === "hn").map(hnDiscussion)]);
 			const stream = createDiscussionStream(ui, { arrival: !opened.restoring, onThreadsLoaded, settings, refresh: force, operation });
-			const found = await discoverAll(pageAddresses(), settings, { force, known: threads, saved: discussionViewCache.get(openPageKey()) || [], onPartial: stream.offer, operation });
+			const found = await discoverAll(pageAddresses(), settings, {
+				force, known: threads, saved: discussionViewCache.get(openPageKey()) || [], operation,
+				onPartial: stream.offer, waitForThread: redditReady && stream.waitForThread,
+			});
 			const loaded = await resolveDiscussions(found);
 
 			if (!current() || !stream.current()) {
@@ -60283,7 +61178,7 @@ ${frontPageChooserHTML()}
 				sidebarHasDiscussion = false;
 				renderedDiscussions = [];
 				state.discussionSync = null;
-				state.openTotal = 0;
+				state.openTotal = timelineLinkComments(row);
 				ui.shadow.querySelector("#app-discussion-meta")?.replaceChildren();
 				ui.shadow.querySelector("#app-discussion-sort")?.replaceChildren();
 				paintAppChrome();
@@ -60304,11 +61199,7 @@ ${frontPageChooserHTML()}
 			console.error(error);
 		} finally {
 			operation.finish();
-			if (current()) {
-				const progress = ui.shadow.querySelector('#panel > .discussion-progress-strip[data-phase="discovery"]');
-				finishDiscussionProgress(progress);
-				clearSidebarStage(ui);
-			}
+			if (current()) clearSidebarStage(ui);
 		}
 	}
 
@@ -60437,6 +61328,7 @@ ${frontPageChooserHTML()}
 		}
 
 		if (show) {
+			appState.closeCrashNote?.();
 			paintReaderMenu();
 			[...menu.querySelectorAll("button, input, a")].find((element) => !element.disabled && element.getClientRects().length)?.focus({ preventScroll: true });
 		} else if (restoreFocus) toggle.focus({ preventScroll: true });
@@ -60516,6 +61408,8 @@ ${frontPageChooserHTML()}
 
 		if (appState) {
 			appState.article = null;
+			appState.closeCrashNote?.();
+			markOriginalPage();
 			appReaderElement()?.remove();
 
 			if (activeDocumentSource === READER_DOCUMENT_SOURCE) {
@@ -60537,7 +61431,7 @@ ${frontPageChooserHTML()}
 		}
 	}
 
-	function loadAppArticle(url, title = "") {
+	function loadAppArticle(url, title = "", { unreadable = false } = {}) {
 		const state = appState;
 		const pane = state.ui.shadow.querySelector("#app-article-body");
 
@@ -60568,6 +61462,9 @@ ${frontPageChooserHTML()}
 			frame: null,
 			mode: "wait",
 			dead: false,
+			readerView: !unreadable && state.readerViews.has(normalizeURL(url) || url),
+			reading: false,
+			unreadable,
 			helloTimer: 0,
 			graceTimer: 0,
 			capTimer: 0,
@@ -60585,7 +61482,7 @@ ${frontPageChooserHTML()}
 		pane.dataset.mode = "wait";
 		paintReaderMenu();
 
-		if (http) {
+		if (http || article.readerView) {
 			runAppArticleProbe(article).catch(console.error);
 			return;
 		}
@@ -60629,6 +61526,7 @@ ${frontPageChooserHTML()}
 		frame.src = url;
 		article.frame = frame;
 		pane.appendChild(frame);
+		markOriginalPage();
 		startAppHello(article);
 		article.capTimer = setTimeout(() => tickAppArticle(article), APP_FRAME_CAP_MS);
 	}
@@ -60732,13 +61630,13 @@ ${frontPageChooserHTML()}
 	}
 
 	function tickAppArticle(article) {
-		if (article.dead || article !== appState?.article) {
+		if (article.dead || article !== appState?.article || article.mode === "reader") {
 			return;
 		}
 
 		const now = performance.now();
 		const plan = articleLoadPlan({
-			http: article.http,
+			http: article.http || (article.readerView && !article.frame),
 			reply: article.reply,
 			loaded: article.loadedAt !== null,
 			sinceLoad: article.loadedAt === null ? 0 : now - article.loadedAt,
@@ -60755,6 +61653,11 @@ ${frontPageChooserHTML()}
 				runAppArticleProbe(article).catch(console.error);
 			}
 
+			return;
+		}
+
+		if (plan === "card" && article.readerView && !article.frame && !article.http && !appCrashed(article)) {
+			loadOriginalPage(article, true);
 			return;
 		}
 
@@ -60799,7 +61702,7 @@ ${frontPageChooserHTML()}
 			readerChars: 0,
 		};
 
-		if (response.ok && !probe.pdf && (article.http || probe.refused || article.reply)) {
+		if (response.ok && !probe.pdf && (article.http || article.readerView || probe.refused || article.reply)) {
 			article.reader = extractReaderArticle(response.text, response.finalUrl || article.url);
 			rememberLookIfMissing(article.url, lookFromHTML(response.text, response.finalUrl || article.url, parseResponseHeaders(response.headers).get("content-language"), article.url)).catch(console.error);
 			probe.readerChars = article.reader?.chars || 0;
@@ -60808,6 +61711,145 @@ ${frontPageChooserHTML()}
 		article.probe = probe;
 		article.probing = false;
 		tickAppArticle(article);
+	}
+
+	function readAppFrame(article) {
+		if (!article.reply?.visible) return Promise.resolve(null);
+
+		return new Promise((resolve) => {
+			article.onRead = resolve;
+			postToFrame({ type: "read" });
+			setTimeout(resolve, APP_FRAME_READ_MS, null);
+		}).finally(() => { article.onRead = null; });
+	}
+
+	function loadOriginalPage(article, unreadable = false) {
+		loadAppArticle(article.url, article.title, { unreadable });
+		paintAppArticleCoverage(appState.open).catch(console.error);
+		refreshNextUp(appState.ui.shadow).catch(console.error);
+		resetAppArticleScroll();
+	}
+
+	async function setAppReaderView(on) {
+		const state = appState;
+		const article = state?.article;
+
+		if (!article) return;
+
+		article.readerView = on;
+		article.reading = on;
+		article.unreadable = false;
+		rememberReaderView(article.url, on);
+
+		if (!on) {
+			if (article.frame) {
+				paintReaderMenu();
+				return;
+			}
+
+			loadOriginalPage(article);
+			return;
+		}
+
+		paintReaderMenu();
+		if (!article.reader) await runAppArticleProbe(article);
+		if (!article.dead && article.reading && (article.reader?.chars || 0) < READER_MIN_CHARS) article.reader = await readAppFrame(article);
+		if (article.dead || !article.reading) return;
+		article.reading = false;
+
+		if ((article.reader?.chars || 0) < READER_MIN_CHARS) {
+			article.readerView = false;
+			article.unreadable = true;
+			rememberReaderView(article.url, false);
+			paintReaderMenu();
+			return;
+		}
+
+		applyAppArticleMode(article, "reader");
+		resetAppArticleScroll();
+	}
+
+	function resetAppArticleScroll() {
+		appState.scrolls.article = 0;
+		if (appIsPhone() && appState.ui.shadow.getElementById("app").dataset.stage === "article") window.scrollTo(0, 0);
+	}
+
+	function appCrashed(article) {
+		return Boolean(appState.crashed) && appState.crashed === (normalizeURL(article.url) || article.url);
+	}
+
+	function showCrashNote() {
+		const state = appState;
+		const shadow = state.ui.shadow;
+		const expand = shadow.getElementById("app-bar-expand");
+		const pane = shadow.getElementById("app-article");
+		const bar = shadow.getElementById("app-bar");
+		const controls = shadow.getElementById("app-article-controls");
+		const tip = document.createElement("div");
+		const title = document.createElement("b");
+		const line = document.createElement("span");
+		let target = null;
+		let timer = 0;
+
+		const place = async () => {
+			const phone = appIsPhone();
+			const group = phone ? bar : controls;
+
+			await Promise.all(group.getAnimations().map((motion) => motion.finished.catch(() => {})));
+			if (state.closeCrashNote !== close || !group.offsetWidth) return;
+
+			const button = phone && expand.getAttribute("aria-expanded") !== "true" ? expand : appViewMenuToggle(shadow);
+			const at = button.getBoundingClientRect();
+			const above = phone || controls.classList.contains("is-narrow");
+
+			tip.className = `app-tip crash-tip ${above ? "is-above" : "is-below"}`;
+			group.append(tip);
+
+			const bounds = group.getBoundingClientRect();
+			const room = pane.getBoundingClientRect();
+			const middle = at.left + at.width / 2;
+			const right = Math.max(room.left + 8 + tip.offsetWidth, Math.min(middle + 18, room.right - 8));
+
+			tip.style.left = "auto";
+			tip.style.right = `${Math.round(bounds.right - right)}px`;
+			tip.style.setProperty("--arrow", `${Math.round(right - middle - 4)}px`);
+			tip.style.top = above ? "auto" : `${Math.round(at.bottom - bounds.top + 10)}px`;
+			tip.style.bottom = above ? `${Math.round(bounds.bottom - at.top + 10)}px` : "auto";
+
+			if (button !== target) {
+				target = button;
+				clearTimeout(timer);
+				timer = setTimeout(close, CRASH_NOTE_MS);
+				window.addEventListener("pointerup", elsewhere, true);
+			}
+		};
+		const watch = new ResizeObserver(() => place().catch(console.error));
+		const elsewhere = (event) => {
+			const path = event.composedPath();
+
+			if (!path.includes(tip) && !path.includes(expand)) close();
+		};
+		const close = () => {
+			if (state.closeCrashNote === close) state.closeCrashNote = null;
+			clearTimeout(timer);
+			watch.disconnect();
+			window.removeEventListener("pointerup", elsewhere, true);
+			tip.remove();
+		};
+
+		state.crashed = "";
+		state.closeCrashNote?.();
+		state.closeCrashNote = close;
+		tip.setAttribute("role", "status");
+		title.textContent = "The original page crashed";
+		line.textContent = `This is Reader View. ${matchMedia("(pointer: coarse)").matches ? "Tap" : "Click"} here to switch back.`;
+		tip.append(title, line);
+		tip.onclick = () => {
+			if (appIsPhone()) setAppBarExpanded(expand, true);
+			setAppViewMenuOpen(true);
+		};
+		watch.observe(bar);
+		watch.observe(controls);
 	}
 
 	function applyAppArticleMode(article, mode) {
@@ -60824,10 +61866,6 @@ ${frontPageChooserHTML()}
 		paintAppBarActions();
 		paintAppPhoneCanvas();
 
-		if (mode !== "reader" && appIsPhone()) {
-			setAppViewMenuOpen(false);
-		}
-
 		clearTimeout(article.capTimer);
 
 		if (mode === "frame-agent" || mode === "frame") {
@@ -60842,12 +61880,14 @@ ${frontPageChooserHTML()}
 		clearInterval(article.helloTimer);
 		article.frame?.remove();
 		article.frame = null;
+		markOriginalPage();
 		pane.querySelector(".app-article-image")?.remove();
 		pane.querySelector(".app-article-note")?.remove();
 
 		if (mode === "reader") {
 			showAppReader(article);
 			refreshArticleAnnotations().catch(console.error);
+			if (appCrashed(article)) showCrashNote();
 		} else if (mode === "image") {
 			showAppImage(article);
 		} else {
@@ -60967,6 +62007,20 @@ ${frontPageChooserHTML()}
 		}
 
 		const reader = shadow.querySelector("#app-article-body")?.dataset.mode === "reader";
+		const article = appState.article;
+		const box = shadow.querySelector("#app-view-reader");
+		const hint = shadow.querySelector("#app-view-reader-hint");
+		const forced = reader && !article?.readerView;
+		const words = article?.reading ? "Preparing Reader View\u2026"
+			: article?.unreadable ? "Couldn\u2019t find article text on this page."
+			: forced ? "This page can only be shown in Reader View."
+			: "Show only the article\u2019s text and images.";
+
+		shadow.querySelector("#app-view-reader-field").hidden = !article || article.mode === "image" ||
+			(!article.readerView && (article.mode === "card" || article.probe?.pdf));
+		box.checked = reader || Boolean(article?.readerView);
+		box.disabled = forced;
+		if (hint.textContent !== words) hint.textContent = words;
 
 		for (const field of shadow.querySelectorAll("#app-view-page-field, #app-view-font-field")) {
 			field.hidden = !reader;
@@ -61249,7 +62303,8 @@ ${frontPageChooserHTML()}
 		title.className = "app-card-title";
 		title.textContent = article.title || hostLabel(article.url);
 		note.className = "app-card-note";
-		note.textContent = `${hostLabel(article.url)} links can't be loaded directly.`;
+		note.textContent = appCrashed(article) ? "The original page crashed, and there\u2019s no article text to show instead."
+			: `${hostLabel(article.url)} links can't be loaded directly.`;
 		actions.className = "app-card-actions";
 		open.type = "button";
 		open.className = "app-card-button is-primary app-card-open";
@@ -61432,6 +62487,34 @@ ${frontPageChooserHTML()}
 		};
 	}
 
+	function storedReader(reader) {
+		return {
+			title: reader.title,
+			byline: reader.byline,
+			html: reader.content.innerHTML,
+			chars: reader.chars,
+			authors: reader.authors,
+			published: reader.published,
+			modified: reader.modified,
+			dek: reader.dek,
+			metaLines: reader.metaLines,
+			avatar: reader.avatar,
+		};
+	}
+
+	function readLivePage(title = document.title) {
+		return readerFromFresh(() => {
+			const copy = document.cloneNode(true);
+			copy.title = title;
+
+			for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
+				own.remove();
+			}
+
+			return copy;
+		}, location.href);
+	}
+
 	async function answerReadOut() {
 		const marker = parseBridgeHash("backchannel_read_out");
 		if (!marker || window.top !== window) return;
@@ -61474,16 +62557,7 @@ ${frontPageChooserHTML()}
 					return;
 				}
 
-				const found = readerFromFresh(() => {
-					const copy = document.cloneNode(true);
-					copy.title = stopTitle.sourceTitle();
-
-					for (const own of copy.querySelectorAll(`${OWN_SURFACE_SELECTOR},#hn-collapse-button,#hn-submit-button,#${BUTTON_PENDING_ID},#backchannel-read-helper-banner`)) {
-						own.remove();
-					}
-
-					return copy;
-				}, location.href);
+				const found = readLivePage(stopTitle.sourceTitle());
 				const chars = found?.chars || 0;
 
 				if (chars >= READER_MIN_CHARS && chars === last && document.readyState === "complete") {
@@ -61500,21 +62574,7 @@ ${frontPageChooserHTML()}
 				return;
 			}
 
-			await save(STORAGE.readOut, {
-				...request,
-				article: {
-					title: reader.title,
-					byline: reader.byline,
-					html: reader.content.innerHTML,
-					chars: reader.chars,
-					authors: reader.authors,
-					published: reader.published,
-					modified: reader.modified,
-					dek: reader.dek,
-					metaLines: reader.metaLines,
-					avatar: reader.avatar,
-				},
-			});
+			await save(STORAGE.readOut, { ...request, article: storedReader(reader) });
 		} finally {
 			stopTitle();
 			if (stopTitle.helper.current()) {
@@ -61605,8 +62665,10 @@ ${frontPageChooserHTML()}
 			return;
 		}
 
-		if (data.type === "note" && article.mode === "frame-agent") {
-			openFrameNote(article, data).catch(console.error);
+		if (data.type === "read") {
+			const stored = data.article;
+
+			article.onRead?.(stored && typeof stored === "object" && String(stored.html || "").length <= READER_MAX_BYTES ? readerFromStored(stored, article.url) : null);
 			return;
 		}
 
@@ -61642,30 +62704,6 @@ ${frontPageChooserHTML()}
 			.filter((rendered) => !rendered.comment?.local && rendered.source !== "notes")
 			.map(frameCommentPayload);
 		if (comments.length) postToFrame({ type: "annotate", comments });
-	}
-
-	async function openFrameNote(article, data) {
-		if (noteComposer) return;
-		const settings = await loadSettings();
-		const exact = typeof data.exact === "string" ? data.exact.slice(0, 4000).replace(/\s+/g, " ").trim() : "";
-		const left = Number(data.left);
-		const top = Number(data.top);
-
-		if (noteComposer || appState?.article !== article || !settings.notepad || !settings.noteOnSelection || !exact || !Number.isFinite(left) || !Number.isFinite(top)) {
-			return;
-		}
-
-		const box = article.frame.getBoundingClientRect();
-
-		await openNoteComposer({
-			exact,
-			prefix: String(data.prefix || "").slice(-NOTE_CONTEXT_CHARS),
-			suffix: String(data.suffix || "").slice(0, NOTE_CONTEXT_CHARS),
-			anchorable: normalizeSearchText(exact).text.length >= QUOTE_MIN_CHARS,
-			page: data.page,
-			left: box.left + left,
-			top: box.top + top,
-		});
 	}
 
 	function frameCommentPayload(rendered) {
@@ -61913,7 +62951,7 @@ ${frontPageChooserHTML()}
 
 			return control && button ? () => submitItemAction(button).catch(console.error) : null;
 		},
-		sync: () => appShortcutPress("#app-list-sync"),
+		sync: () => appIsPhone() ? () => appState.ui.shadow.getElementById("app-list-sync").click() : appShortcutPress("#app-list-sync"),
 		next: () => () => stepAppSelection(1),
 		previous: () => () => stepAppSelection(-1),
 		"open-original": () => {
@@ -62354,7 +63392,6 @@ ${frontPageChooserHTML()}
 			if (data.type === "hello") {
 				if (!frameGreeted) {
 					watchPullDown(window, () => postToApp({ type: "collapse" }));
-					watchFrameNoteSelection();
 				}
 				frameGreeted = true;
 				postToApp({
@@ -62371,6 +63408,11 @@ ${frontPageChooserHTML()}
 
 			if (data.type === "annotate") {
 				annotateFrame(data).catch(console.error);
+				return;
+			}
+
+			if (data.type === "read") {
+				answerFrameRead();
 				return;
 			}
 
@@ -62395,6 +63437,20 @@ ${frontPageChooserHTML()}
 			},
 			true,
 		);
+	}
+
+	function answerFrameRead() {
+		let article = null;
+
+		try {
+			const reader = readLivePage();
+
+			article = reader && storedReader(reader);
+		} catch (error) {
+			console.error(error);
+		}
+
+		postToApp({ type: "read", article });
 	}
 
 	let frameComments = [];
@@ -62437,7 +63493,11 @@ ${frontPageChooserHTML()}
 	async function annotateFrame(data) {
 		clearFrameAnnotations();
 
-		frameComments = (Array.isArray(data.comments) ? data.comments : []).map(frameComment);
+		const held = new Map(frameComments.map((comment) => [comment.id, comment]));
+		frameComments = (Array.isArray(data.comments) ? data.comments : []).map((raw) => {
+			const kept = held.get(String(raw?.id || ""));
+			return kept && kept.textHTML === String(raw?.textHTML || "") && kept.author === String(raw?.author || "") && kept.time === (Number(raw?.time) || 0) ? kept : frameComment(raw);
+		});
 		activeDocumentSource = detectDocumentSource();
 
 		const index = buildArticleTextIndex();
@@ -62453,6 +63513,8 @@ ${frontPageChooserHTML()}
 	const APP_LOAD_GRACE_MS = 600;
 	const APP_HIDDEN_GRACE_MS = 2000;
 	const APP_FRAME_CAP_MS = 8000;
+	const APP_FRAME_READ_MS = 8000;
+	const CRASH_NOTE_MS = 10000;
 	const APP_READ_OUT_MS = 25000;
 	const APP_FRAME_FIT_STEPS = 4;
 	const APP_FRAME_HEIGHT_STEPS = 6;
@@ -64733,7 +65795,7 @@ ${frontPageChooserHTML()}
 	const READER_DATE_WORDS = /^(?:(?:posted|published|updated|last|written|on|at|by)(?:\s+|$))+$/i;
 
 	const READER_DATE_FILLER = new RegExp(
-		"\\b(?:posted|published|updated|last|on|at|(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?)\\b|\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:am|pm)?|[•·|–—,:-]",
+		"\\b(?:posted|published|updated|last|on|at|(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?)\\b|\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:am|pm)?|[\u2022·|\u2013\u2014,:-]",
 		"gi",
 	);
 
@@ -64791,7 +65853,7 @@ ${frontPageChooserHTML()}
 		}
 
 		if (/\bmin(?:ute)?s?\s+read\b/i.test(line) && line.length <= 60) {
-			const rest = line.replace(READER_DATE, "").replace(/\d+\s*min(?:ute)?s?\s+read/i, "").replace(/[•·|–—-]/g, "");
+			const rest = line.replace(READER_DATE, "").replace(/\d+\s*min(?:ute)?s?\s+read/i, "").replace(/[\u2022·|\u2013\u2014-]/g, "");
 
 			if (readerSquash(rest).length <= 3) {
 				return true;
@@ -65168,7 +66230,7 @@ ${frontPageChooserHTML()}
 			element.nodeName === "A" ||
 			(Boolean(element.querySelector("a")) &&
 				text(element) === readerSquash([...element.querySelectorAll("a")].map((link) => link.textContent).join(" ")));
-		const sentence = (element) => /[.!?”"]$/.test(text(element));
+		const sentence = (element) => /[.!?\u201d"]$/.test(text(element));
 		const seenBios = new Set();
 		let at = 0;
 
@@ -65231,7 +66293,7 @@ ${frontPageChooserHTML()}
 			if (nameBlock) {
 				const line = text(nameBlock).replace(/^by\s+/i, "");
 				const index = line.toLowerCase().indexOf(lowName);
-				const rest = readerSquash(line.slice(0, index) + " " + line.slice(index + name.length)).replace(/^[,|–—-]\s*/, "");
+				const rest = readerSquash(line.slice(0, index) + " " + line.slice(index + name.length)).replace(/^[,|\u2013\u2014-]\s*/, "");
 
 				if (index >= 0 && rest.length <= 60) {
 					role = rest;
@@ -65876,7 +66938,6 @@ ${frontPageChooserHTML()}
 
 		await ensurePdfReader(settings);
 		await loadPdfTitle(pdfViewerApp());
-		watchNoteSelection(settings);
 
 		const clickedThrough = Boolean(storedLast && sameURL(storedLast.url, pageAddress()) && Date.now() - storedLast.timestamp < 300000);
 		if (!clickedThrough && !arrivedFromSourceId && window.name !== "backchannel-article" && looksLikeSignInOrApp()) {

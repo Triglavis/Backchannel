@@ -47,6 +47,7 @@ test("Sidebar Clear read removes only read Queue links and keeps private titles 
 	page.setDefaultTimeout(6000);
 	async function openQueue() {
 		await page.goto(publisher);
+		await page.locator("#sidebar-more").click();
 		await page.locator("#sidebar-library").click();
 		await page.getByRole("tab", { name: "Queue", exact: true }).click();
 		assert(await waitFor(() => page.frame("backchannel-saved-list")));

@@ -22,8 +22,17 @@ const reply = record("reddit", "comment", "ghi", {
   threadId: "abc", permalink: "https://www.reddit.com/comments/abc/_/ghi/", parentId: "def", body: "Indexed reply",
 });
 
-async function readerFixture(answer, storage = new Map()) {
-  const script = await readFile(new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+const shipped = () => readFile(new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+
+async function withIndex() {
+  const script = await shipped();
+  const off = "const DISCUSSION_INDEX_ORIGIN = null;";
+  assert.equal(script.split(off).length, 2, "the script ships with the index off");
+  return script.replace(off, `const DISCUSSION_INDEX_ORIGIN = ${JSON.stringify(origin)};`);
+}
+
+async function readerFixture(answer, storage = new Map(), script = null) {
+  script ??= await withIndex();
   const entry = script.lastIndexOf("\n\tif (isSidebarSettingsPage) {");
   assert.ok(entry > 0);
   const requests = [];
@@ -56,6 +65,17 @@ async function readerFixture(answer, storage = new Map()) {
   })();`, context);
   return { ...sources, requests };
 }
+
+test("the shipped Reader looks for Reddit and X discussions without asking an index", async () => {
+  const { reddit, x, topic, requests } = await readerFixture((url) => url.hostname === "www.reddit.com" && !url.pathname.includes("/comments/")
+    ? { status: 200, data: { data: { children: [] } } } : { status: 503 }, new Map(), await shipped());
+  await reddit.discover(article);
+  await reddit.loadThread({ id: "abc", key: "reddit:abc", commentCount: 1 }).catch(() => {});
+  await x.discover(article);
+  await topic({ source: "x", id: "42", key: "x:42", articleURL: article, commentCount: 2 }, true);
+  assert.ok(requests.some(({ url }) => url.hostname === "www.reddit.com"), "the live sources are still asked");
+  assert.deepEqual(requests.filter(({ url }) => url.hostname.endsWith("backchnnl.app")).map(({ url }) => url.href), []);
+});
 
 test("the Reader resolves both sources in the shared v1 discussion contract", async () => {
   const examples = JSON.parse(await readFile(new URL("../../contracts/v1/discussions.json", import.meta.url)));
@@ -163,6 +183,7 @@ test("the web Reader displays indexed Reddit and X replies together", { timeout:
   const xReply = record("x", "comment", "1043", { threadId: "1042", permalink: "https://x.com/bob/status/1043",
     parentId: "1042", body: "Indexed X reply" });
   const app = await launchApp({
+    source: await withIndex(),
     handler: "Tampermonkey", settings: { sources: { hn: true, reddit: true, x: true }, updateCheck: false },
     responses: [
       { match: (url) => url.startsWith(origin + "/v1/discussions") && new URL(url).searchParams.get("source") === "reddit",

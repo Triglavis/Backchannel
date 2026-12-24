@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { frontPageHTML, launchApp, openFrontPages, showAllFrontPages, waitFor } from "./harness.mjs";
+import { frontPageHTML, launchApp, openFrontPages, openSettings, showAllFrontPages, waitFor } from "./harness.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
 
 const catalogURL = "https://topics.backchnnl.app/api/topics";
@@ -370,7 +370,7 @@ test("specific story cards show an icon when the only artwork is generic or brok
 	}
 });
 
-test("Reader asks Wikipedia for photos as wide as the widest card its screen can show, and asks again when a saved photo is narrower", async () => {
+test("Reader asks Wikipedia for photos as wide as a topic's cover on its screen, and asks again when a saved photo is narrower", async () => {
 	const url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/Flag_of_Iran_%28official%29.svg/960px-Flag_of_Iran_%28official%29.svg.png";
 	const file = "File:Flag of Iran (official).svg";
 	const stories = [
@@ -401,15 +401,19 @@ test("Reader asks Wikipedia for photos as wide as the widest card its screen can
 			...(saved && { "HNewhere:wikipedia_topic_images": saved }),
 		} });
 		try {
-			await app.context.route(url, (route) => route.fulfill({ contentType: "image/png", body: previewPNG }));
+			await app.context.route(url, (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="731"><path fill="#239f40" d="M0 0h1280v731H0z"/></svg>' }));
 			await app.page.goto("https://backchnnl.app/");
-			if (options.phone) {
-				await app.page.locator("#app-rail-interests").click();
-				await app.page.locator("#app-list-body .app-interest-card").first().waitFor({ timeout: 5000 });
-			}
 			await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().waitFor({ timeout: 5000 });
 			await app.page.waitForTimeout(300);
-			const box = await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().evaluate((image) => image.closest(".app-topic-media").getBoundingClientRect().width);
+			let box = 0;
+			if (options.phone) {
+				await app.page.locator("#app-list-body .app-topic-row").first().tap();
+				const cover = app.page.locator("#app-article-body .app-topic-illustration img").first();
+				await cover.waitFor({ timeout: 5000 });
+				await app.page.locator('#app[data-stage="article"]:not([data-moving])').waitFor({ timeout: 5000 });
+				assert.equal(await cover.getAttribute("src"), url, "the cover reuses the list's photo");
+				box = (await cover.boundingBox()).width;
+			}
 			return { box, widths: app.requests.filter(({ url: value }) => isQuery(value, "commons.wikimedia.org", file)).map(({ url: value }) => new URL(value).searchParams.get("iiurlwidth")),
 				saved: app.store.get("HNewhere:wikipedia_topic_images") };
 		} finally {
@@ -417,7 +421,7 @@ test("Reader asks Wikipedia for photos as wide as the widest card its screen can
 		}
 	};
 	const phone = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true });
-	assert.equal(Math.round(phone.box), 358);
+	assert(phone.box > 330 && phone.box <= 390, "the cover fills the phone's column: " + phone.box);
 	assert.deepEqual(phone.widths, ["1280"], "a 390-point screen at 3x needs 1170 pixels: Wikimedia's next size is 1280");
 	const desktop = await open({ viewport: { width: 1280, height: 800 } }, phone.saved);
 	assert.deepEqual(desktop.widths, [], "a saved photo at least as wide as this screen needs is used as is");
@@ -751,7 +755,7 @@ test("Clear cache removes the Reader's topic index, including from the Sidebar o
 		await page.goto(guide.url);
 		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 10000 });
 		const clearedAt = Date.now();
-		await page.locator("#settings-toggle").click();
+		await openSettings(page);
 		await clearCache();
 		await page.goto("https://backchnnl.app/");
 		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
@@ -829,7 +833,7 @@ test("The daily cleanup removes a topic index an earlier release saved, on any s
 });
 
 async function openTopicFilters(page) {
-	await page.locator("#settings-toggle").click();
+	await openSettings(page);
 	await page.getByRole("button", { name: "Content", exact: true }).click();
 	return page.getByRole("dialog", { name: "Settings" });
 }
@@ -927,7 +931,7 @@ test("Content manages hidden links alongside sources and Settings search opens t
 		await links.getByText(guide.title, { exact: true }).click();
 		assert.equal(await page.locator("#app-settings-modal").getAttribute("data-section"), "content");
 		const filters = settings.locator("#settings-topic-filters");
-		assert.match(await filters.locator("#settings-topic-hint").getAttribute("class"), /\bsettings-section-hint\b/);
+		assert.match(await filters.locator("#settings-topic-hint").getAttribute("class"), /\bsources-subhint\b/);
 		assert.equal(await filters.getByRole("group", { name: "Filters", exact: true }).locator("#settings-topic-hint").textContent(), "Choose which topics and links to hide from Front\u00a0Pages.");
 		assert.equal(await pane.getAttribute("aria-label"), "Content");
 		assert.equal(await filters.getByRole("heading", { name: "Filters", exact: true })
@@ -1367,20 +1371,16 @@ for (const surface of ["phone", "Sidebar"]) {
 			const list = page.locator("#app-list-body");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const cards = list;
-			const openInterests = () => page.locator("#app-rail-interests").click();
-			const interestButton = (name) => cards.getByRole("button", { name, exact: true });
+			const interests = page.locator("#app-rail-sources .rail-button");
 			const pick = async (name) => {
-				await openInterests();
-				await interestButton(name).click();
+				await page.locator("#app-show-sidebar").click();
+				await interests.and(page.getByRole("button", { name, exact: true })).click();
+				await page.locator("#app-rail").waitFor({ state: "hidden" });
 			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			await openInterests();
-			await interestButton("Headlines").waitFor();
-			const names = await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")));
-			assert.equal(names[0], "Headlines");
-			assert.equal(await rail(page, "top-stories").isVisible(), false);
+			await page.locator("#app-show-sidebar").click();
+			assert.equal(await interests.first().getAttribute("aria-label"), "Headlines");
 			await page.locator('#app-rail [data-app-view="all"]').click();
 			await generalLink.waitFor();
 			await pick("Technology");
@@ -1390,7 +1390,7 @@ for (const surface of ["phone", "Sidebar"]) {
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
 			assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
-			assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
+			assert.equal(await rail(page, "top-stories").getAttribute("aria-pressed"), "true");
 			assert.equal(app.store.get("HNewhere:settings").frontPageMode, "topics");
 			assert.equal(app.store.get("HNewhere:settings").frontPageIncludeTopLinks, true);
 			assert.deepEqual(app.errors, []);
@@ -2324,6 +2324,7 @@ test("right-clicking a link in a topic reports the link and the displayed assign
 		await list.getByRole("link", { name: guide.title, exact: true }).waitFor();
 		assert(await row.locator(".browse-title-link").evaluate((button) => button.getRootNode().activeElement === button));
 
+		await page.locator("#app-show-sidebar").click();
 		await rail(page, "collection").click();
 		await list.locator(".browse-row").filter({ hasText: privateVariant.title }).click({ button: "right" });
 		await menu.waitFor();
@@ -2635,14 +2636,14 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		await showAllFrontPages(page);
-		const pick = async (name) => {
-			await page.locator("#app-rail-interests").tap();
-			await page.locator("#app-list-body .app-interest-card").filter({ has: page.locator(".app-interest-eyebrow", { hasText: name }) }).tap();
+		const pick = async (view) => {
+			await page.locator("#app-show-sidebar").tap();
+			await page.locator(`#app-rail-sources [data-app-view="${view}"]`).tap();
 		};
-		await pick("Lemmy");
+		await pick("source:lemmy");
 		const list = page.locator("#app-list-body");
 		await list.locator(".browse-empty").waitFor();
-		await pick(/Hacker.News/);
+		await pick("source:hn");
 		await list.getByRole("link", { name: guide.title }).waitFor();
 		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		await list.getByRole("link", { name: guide.title, exact: true }).tap();

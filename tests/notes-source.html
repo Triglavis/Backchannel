@@ -31,8 +31,8 @@ const EXPORTS = [
 	"noteDocumentRef", "noteStorageKey", "keptNotes", "noteTextHTML", "noteBodyHTML",
 	"noteComment", "notesCollective",
 	"extractQuotedTextCandidates", "normalizeURL", "NOTES_PREFIX",
-	"noteSelection", "QUOTE_MIN_CHARS", "normalizeSearchText", "keptNotes",
-	"notesSection", "rangeTextWelded", "selectedQuoteText", "inlineNoteEditor",
+	"QUOTE_MIN_CHARS", "normalizeSearchText", "keptNotes",
+	"notesSection", "inlineNoteEditor",
 	"noteAsText", "noteFromText", "editedNote", "anchorNoteQuote", "reanchoredNote",
 	"noteSeconds", "notesThread", "settleNotepad",
 	"buildArticleTextIndex",
@@ -575,92 +575,6 @@ test("editing a note happens in place, prefilled and parsed back", () => {
 	assertEqual(closed, true, "cancel closes it:");
 });
 
-// The selector a note stores is built from a live selection, so these run against
-// real prose in this document rather than a fixture.
-const prose = document.createElement("p");
-prose.textContent = "The quick brown fox jumps over the lazy dog while the attention mechanism draws global dependencies between input and output.";
-document.body.appendChild(prose);
-
-function select(from, to) {
-	const range = document.createRange();
-	range.setStart(prose.firstChild, from);
-	range.setEnd(prose.firstChild, to);
-	const selection = window.getSelection();
-	selection.removeAllRanges();
-	selection.addRange(range);
-	return H.noteSelection();
-}
-
-test("a selection becomes a selector the matcher will take", () => {
-	const chosen = select(51, 110);
-
-	assert(chosen, "a selection is captured");
-	assertEqual(chosen.anchorable, true, "long enough to highlight:");
-	assert(chosen.prefix.length > 0, "context before it is captured:");
-	assert(chosen.suffix.length > 0, "context after it is captured:");
-	assert(
-		H.extractQuotedTextCandidates(
-			H.noteBodyHTML({ id: "x", text: "a note", exact: chosen.exact, prefix: chosen.prefix, suffix: chosen.suffix }),
-		).some((candidate) => candidate && candidate.exact),
-		"and the matcher accepts what would be stored",
-	);
-});
-
-test("context is capped, so a note does not carry the whole page", () => {
-	const chosen = select(51, 110);
-
-	assert(chosen.prefix.length <= 32, "prefix capped, got " + chosen.prefix.length);
-	assert(chosen.suffix.length <= 32, "suffix capped, got " + chosen.suffix.length);
-});
-
-test("a selection too short to anchor is flagged before it is saved", () => {
-	const chosen = select(4, 15);
-
-	assert(chosen, "still captured, because the note is still worth keeping");
-	assertEqual(chosen.anchorable, false, "but it cannot be highlighted:");
-	assert(
-		H.normalizeSearchText(chosen.exact).text.length < H.QUOTE_MIN_CHARS,
-		"which agrees with the matcher's floor",
-	);
-});
-
-// pdf.js puts a <br> at every line end, so a selection read as rendered text has
-// a space where the document text has nothing. Reading the text nodes welds it the
-// same way, which is what lets a multi-line quote anchor whole.
-test("a text-layer selection is welded, an ordinary one is not", () => {
-	const layer = document.createElement("div");
-	layer.className = "textLayer";
-	layer.innerHTML = "<span>complex recurrent or</span><br><span>convolutional networks</span>";
-	document.body.appendChild(layer);
-
-	const range = document.createRange();
-	range.setStart(layer.querySelector("span").firstChild, 0);
-	range.setEnd(layer.querySelectorAll("span")[1].firstChild, 22);
-	const selection = window.getSelection();
-	selection.removeAllRanges();
-	selection.addRange(range);
-
-	const welded = H.selectedQuoteText(range, selection);
-
-	assert(!/or convolutional/.test(welded), "no space at the line end: " + welded);
-	assert(/orconvolutional/.test(welded), "welded instead: " + welded);
-	assertEqual(H.rangeTextWelded(range).includes("\n"), false, "and no newline survives:");
-
-	layer.remove();
-	selection.removeAllRanges();
-});
-
-test("a collapsed selection offers nothing", () => {
-	const range = document.createRange();
-	range.setStart(prose.firstChild, 10);
-	range.setEnd(prose.firstChild, 10);
-	const selection = window.getSelection();
-	selection.removeAllRanges();
-	selection.addRange(range);
-
-	assertEqual(H.noteSelection(), null);
-});
-
 // The export walks NOTES_INDEX_KEY, which is the only record of which documents
 // hold notes -- a note's own key is derived from the document, so nothing else
 // can enumerate them.
@@ -809,7 +723,6 @@ test("index: a pdf is told apart from a url with the same id", () => {
 	assertEqual(H.notedIndexEntry(pdf, notes, null, { kind: "url", id: "abc" }, page, 1).url, "");
 });
 
-prose.remove();
 window.getSelection().removeAllRanges();
 
 document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;

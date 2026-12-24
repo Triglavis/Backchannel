@@ -99,6 +99,41 @@ for(const phase of ['discovery','thread']) test(`Reader displays healthy comment
   } finally{await app.browser.close()}
 });
 
+for(const phone of [false,true]) test(`a better comment from a late source lands just below the ${phone?'phone':'desktop'} screen and moves nothing on it`,{timeout:30000},async t=>{
+  const app=await launchApp({source:instrument(`{
+    let release;const held=new Promise(resolve=>release=resolve);window.__releaseSlow=release;
+    const slow=getSource('bsky');
+    slow.discover=async target=>{window.__slowStarted=true;await held;return [{source:'bsky',id:'fixture',key:'bsky:fixture',label:'Bluesky fixture',title:'Late discussion',articleURL:target,commentCount:2,collective:true,rootKeys:['bsky:brief','bsky:full'],rootTimes:[1,1]}]};
+    slow.loadThread=async()=>({rootKeys:['bsky:brief','bsky:full'],rootTimes:new Map([['bsky:brief',1],['bsky:full',1]]),getComment:async key=>({key,source:'bsky',id:key,author:'fixture',createdAt:1,replyKeys:[],
+      bodyHTML:key==='bsky:brief'?'<p>Wow.</p>':'<p>The inspectors measured the clearance twice in 2019, and their second reading explains why the crew moved the berth before the storm arrived. The survey is at <a href="https://surveys.example.org/clearance">surveys.example.org</a>.</p>'})});
+  }`),sharedStore:true,...(phone&&{viewport:{width:390,height:844},hasTouch:true}),settings:{sources:{hn:true,bsky:true},frontPageMode:'sources',updateCheck:false}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link',{hasText:STORIES[0].title}).first().click();
+  await page.waitForFunction(()=>window.__slowStarted);
+  const roots=page.locator('#comments-content .top-level-comments > .comment[data-comment-id]');
+  if(phone)await page.locator('#app-bar-discussion').click();
+  assert(await waitFor(async()=>await roots.count()===30,10000));
+  await page.locator('#comments').evaluate(async node=>{node.scrollTop=260;await new Promise(resolve=>setTimeout(resolve,400))});
+  const read=()=>page.locator('#comments').evaluate(node=>{
+    const bottom=Math.min(node.getBoundingClientRect().bottom,innerHeight),top=node.getBoundingClientRect().top;
+    const rows=[...node.querySelectorAll('.top-level-comments > .comment[data-comment-id]')].map(row=>({id:row.dataset.commentId,rect:row.getBoundingClientRect()}));
+    return {seen:rows.filter(({rect})=>rect.top<bottom&&rect.bottom>top).map(({id,rect})=>[id,Math.round(rect.top)]),order:rows.map(({id})=>id),below:rows.filter(({rect})=>rect.top>=bottom).map(({id})=>id)};
+  });
+  const before=await read();
+  assert(before.seen.length>=2&&before.below.length>=5,JSON.stringify(before));
+  await page.evaluate(()=>window.__releaseSlow());
+  assert(await waitFor(async()=>await roots.count()===32,10000));
+  await page.waitForTimeout(300);
+  const after=await read();
+  assert.deepEqual(after.seen,before.seen,'nothing on screen moved');
+  assert.equal(after.below[0],'bsky:full','the better comment is the next one down');
+  assert(after.order.indexOf('bsky:brief')>after.order.indexOf('bsky:full')+3,'a passing remark is ranked further down');
+  assert.deepEqual(after.order.filter(id=>id.startsWith('hn:')),before.order,'comments already in the list keep their order');
+  assert.deepEqual(app.errors,[]);
+});
+
 test('stalled article and image manager requests finish without blocking queued resources',{timeout:15000},async()=>{
   const source=original.replace('const RESOURCE_REQUEST_TIMEOUT_MS = 15000;','const RESOURCE_REQUEST_TIMEOUT_MS = 100;')
     .replace(seam,'window.__resources={requestPage,requestCardImage};');

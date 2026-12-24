@@ -6,6 +6,38 @@ import { discussionFixture } from "./fixtures.mjs";
 
 const url = STORIES[0].url;
 
+test("phone Reader keeps long discussions searchable without mounting every comment menu", {timeout: 25000}, async t => {
+  const fixture = discussionFixture(url, {rootCount: 100, replyRoots: 100, repliesPerRoot: 4});
+  const app = await launchApp({
+    viewport: {width:393, height:695}, isMobile:true, hasTouch:true, sharedStore:true, handler:"Tampermonkey",
+    settings: {sources:{hn:true,reddit:true}, frontPageMode:"sources", updateCheck:false},
+    values: {"HNewhere:reddit_tier":{tier:"archive",timestamp:Date.now()}, "HNewhere:reddit_read_window_notice":2},
+    responses: fixture.responses,
+  });
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(6000);
+  await page.goto("https://backchnnl.app/");
+  await page.locator("#app-list-body .browse-title-link", {hasText:STORIES[0].title}).first().tap();
+  await page.locator("#app[data-stage=article]:not([data-moving]) #app-bar-discussion").tap();
+  const content = page.locator("#comments-content");
+  const replies = content.locator(".comment[data-comment-id] .text");
+  const menus = content.locator(".comment-more");
+  await menus.first().waitFor();
+  assert(await waitFor(async () => await replies.count() >= 500, 12000));
+  assert(await menus.count() < 100, "offscreen controls must not scale with thread length");
+  const last = content.locator('.comment[data-comment-id$="reply99x3"]');
+  await last.evaluate(el => el.scrollIntoView({block:"center"}));
+  await last.locator(".comment-more").tap();
+  const menu = page.locator("#app-row-menu");
+  await menu.getByText("Collapse", {exact:true}).tap();
+  assert(await last.locator(".text").isHidden());
+  await last.locator(".comment-more").tap();
+  await menu.getByText("Expand", {exact:true}).tap();
+  assert.match(await last.locator(".text").innerText(), /Reply 99:3/);
+  assert.deepEqual(app.errors, []);
+});
+
 for (const mode of ["partial", "empty", "rate-limit"]) {
   test(`${mode} archive responses preserve available discussions without load diagnostics`, { timeout: 45000 }, async () => {
     const fixture = discussionFixture(url);
@@ -26,13 +58,14 @@ for (const mode of ["partial", "empty", "rate-limit"]) {
     try {
       await app.page.goto(url);
       const disclosure = app.page.locator('#sidebar-discussion-meta .page-header-disclosure');
-      assert(await waitFor(async () => await disclosure.count() > 0 && await app.page.locator('#comments-content .discussion-loading').count() === 0, 15000), "missing sources menu after loading");
+      await app.page.locator('#source-menu .app-sources-sync:not([aria-busy="true"])').waitFor({state:"attached", timeout:15000});
+      await app.page.locator('#comments-content .discussion-loading').waitFor({state:"detached", timeout:5000});
       assert.equal(await app.page.locator("#comments-content .discussion-load-warning").count(), 0, "load errors should not cover the discussion");
       assert.match(await disclosure.getAttribute('title'), /6 discussions/, "the discussion count has no failure marker");
       assert.doesNotMatch(await disclosure.getAttribute('aria-label') || '', /could not be loaded/i, "internal load diagnostics are not announced to screen readers");
       await disclosure.click();
       const sources = app.page.locator('#source-menu');
-      assert.equal(Math.round((await sources.boundingBox()).width), 280, 'the Sources menu is 280px wide in Sidebar');
+      assert.equal(Math.round((await sources.boundingBox()).width), 208, 'the Sidebar uses the compact Sources menu');
       assert(await waitFor(async () => {
         const menu = await sources.boundingBox();
         const panel = await app.page.locator('#panel').boundingBox();
@@ -51,6 +84,28 @@ for (const mode of ["partial", "empty", "rate-limit"]) {
     }
   });
 }
+
+test("Sidebar reports an unavailable thread even when the post lists comments", async t => {
+  const {posts} = discussionFixture(url);
+  const app = await launchApp({
+    appHost:new URL(url).hostname, sharedStore:true, handler:"Userscripts",
+    settings:{sources:{hn:false, reddit:true}, autoOpenSidebar:true, updateCheck:false},
+    values:{"HNewhere:reddit_read_window_notice":2},
+    responses:[
+      {match:path => path.includes("/api/posts/search"), json:{data:[posts[0]]}},
+      {match:path => path.includes("/api/comments/"), status:503, json:{}},
+    ],
+  });
+  t.after(() => app.browser.close());
+  await app.page.goto(url);
+  const content = app.page.locator('#comments-content');
+  await content.locator('.app-discussion-empty[role=status]').waitFor({timeout:8000});
+  await content.locator('.discussion-loading').waitFor({state:'detached',timeout:3000});
+  assert.match(await content.innerText(), /Reddit comments couldn’t be loaded/);
+  assert.equal(await content.locator('.comment').count(), 0);
+  assert(await app.page.locator('#sidebar-discussion-meta .page-header-disclosure').isVisible());
+  assert.deepEqual(app.errors, []);
+});
 
 test("Reader keeps available comments without badging Sources for an unavailable discussion", { timeout: 45000 }, async () => {
   const fixture = discussionFixture(url);
@@ -76,6 +131,17 @@ test("Reader keeps available comments without badging Sources for an unavailable
     const failed = app.page.locator('#app-discussion-meta .source-menu-entry').filter({ has: app.page.locator('[data-discussion-key="reddit:fixture0"]') });
     assert.equal(await failed.count(), 1);
     assert.equal(await app.page.locator('#app-discussion-meta .discussion-source-status').count(), 0);
+    const empty = app.page.locator('#comments-content .app-discussion-empty');
+    assert.equal(await empty.count(), 0, 'a failure does not cover readable comments');
+    const menu = app.page.locator('#app-discussion-meta .source-menu');
+    await menu.locator('[data-discussion-key="hn:9001"] input').uncheck();
+    await menu.locator('[data-source-group] input').uncheck();
+    await menu.getByRole('button',{name:/Reddit discussions/i}).click();
+    await failed.locator('input').check();
+    assert(await waitFor(async () => /Reddit comments couldn’t be loaded/.test(await empty.innerText({timeout:300})), 3000));
+    await menu.getByRole('button',{name:'Show all discussions'}).click();
+    await empty.waitFor({state:'detached',timeout:3000});
+    assert(await app.page.locator('#comments-content [data-comment-id^="hn:"]').first().isVisible());
     assert.deepEqual(app.errors, []);
   } finally {
     await app.browser.close();
@@ -89,7 +155,7 @@ test("the bird loader reports completed discussions while slower sources are pen
     sharedStore: true,
     handler: "Userscripts",
     settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: true, updateCheck: false },
-    values: { "HNewhere:reddit_read_window_notice": 2 },
+    values: { "HNewhere:source_account:reddit": "signed-in", "HNewhere:reddit_read_window_notice": 2 },
     responses: [
       ...fixture.posts.map((post) => ({
         match: (path) => path.includes("/api/comments/tree") && new URL(path).searchParams.get("link_id") === `t3_${post.id}`,
@@ -288,7 +354,7 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     }, first.id);
     await story.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-loading .discussion-bird').count() > 0, 3000), "the bird loader appears during discovery");
-    assert.match(await app.page.locator('#panel.app-docked > .discussion-progress-strip').textContent(), /checking sources/i, 'the loading hint appears during discovery');
+    assert.match(await app.page.locator('#comments-content .discussion-progress-label').textContent(), /checking sources/i, 'the loading hint appears during discovery');
     assert(await app.page.locator('#panel > header #app-bar-compose').isVisible(), 'the composer toggle is available while discovery is still pending');
     const sources = app.page.locator('#app-discussion-meta .page-header-disclosure');
     assert(await sources.isVisible(), 'the Sources control is visible while discovery is still pending');
@@ -301,28 +367,24 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     assert(await app.page.locator('#app-discussion-compose .compose-send-comment').isDisabled(), 'submitting remains disabled while discovering discussions');
     await fillComposer(app.page.locator('.compose-box .composer-text'), 'Reader draft while loading');
     assert.doesNotMatch(await app.page.locator('#comments-content').textContent(), /Finding what people said/);
-    const strip = app.page.locator('#panel.app-docked > .discussion-progress-strip');
-    assert(await waitFor(async () => await strip.count() === 1, 10000), "progress appears directly below the Discussion header");
-    assert(await waitFor(async () => (await strip.boundingBox())?.height >= 35, 3000));
-    const head = await app.page.locator('#panel.app-docked > header').boundingBox();
-    const progress = await strip.boundingBox();
-    assert.equal(progress.height, 36, "progress stays one line tall below the two-row header");
-    assert(Math.abs(progress.y - (head.y + head.height)) <= 2, "progress is attached to the header");
-    const font = await strip.evaluate((element) => getComputedStyle(element).fontSize);
-    assert.equal(font, '11px', "the hint uses the smaller hint text size");
-    assert.equal(await strip.locator('.discussion-progress-track, [role="progressbar"]').count(), 0, "there is no visual progress bar");
-    const hintOffset = await strip.evaluate((element) => {
-      const title = element.getBoundingClientRect();
-      const label = element.querySelector('.discussion-progress-label').getBoundingClientRect();
-      return Math.abs(title.x + 12 - label.x);
-    });
-    assert(hintOffset <= 2, "the hint aligns with the header controls");
-    assert.notEqual(await strip.locator('.discussion-progress-label').evaluate((element) => getComputedStyle(element).animationName), 'none', 'the Reader loading hint glimmers');
+    const caption = app.page.locator('#comments-content .discussion-loading .discussion-progress-label');
+    const birds = await app.page.locator('#comments-content .discussion-birds').boundingBox();
+    const hint = await caption.boundingBox();
+    assert(hint.y >= birds.y + birds.height / 2 + 34, 'the hint sits below the bird art');
+    assert(Math.abs(hint.x + hint.width / 2 - birds.x - birds.width / 2) < 1, 'the hint is centered with the birds');
+    assert.equal(await app.page.locator('.discussion-progress-strip').count(), 0);
+    assert.notEqual(await caption.evaluate(element => getComputedStyle(element).animationName), 'none');
+    assert.notEqual(await sources.getAttribute('aria-busy'), 'true', 'initial loading has one indicator');
     const composer = app.page.locator('#panel .compose-box');
     assert.equal(await composer.count(), 1);
     assert.equal(await composer.locator('.composer-text').innerText(), 'Reader draft while loading', 'the early draft is kept when discovered sources arrive');
     await app.page.evaluate(() => window.__releaseFixtureHN());
     assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').count()>0,10000),'a ready discussion appears before slower sources finish');
+    assert(await waitFor(async () => await caption.count() === 0 && await sources.getAttribute('aria-busy') === 'true', 3000), 'loading moves into Sources while other comments remain readable');
+    assert.equal(await sources.evaluate(element => getComputedStyle(element, '::after').animationName), 'sync-ring');
+    await sources.click();
+    await menu.waitFor();
+    await sources.click();
     assert(!(await composer.locator('.compose-send-note').isDisabled()),'notes become available with the ready discussion');
     assert(!(await composer.locator('.compose-send-comment').isDisabled()),'a slow source does not prevent replying to an available source');
     await app.page.evaluate(() => window.__releaseFixtureReddit());
@@ -331,7 +393,7 @@ test("Reader shows the bird loader and aligned loading hint without a progress b
     assert(await waitFor(async () => await loading.count() === 0, 20000), 'Reader removes the initial loader while ready comments remain visible');
     assert(await app.page.locator('#comments-content .comment[data-comment-id] .text').first().textContent(), 'the real comment text remains available');
     assert.equal(await app.page.locator('#comments-content .discussion-matrix-reveal').count(), 0, 'Reader uses no scrambled visual copies');
-    assert(await waitFor(async () => await strip.count() === 0, 20000), "progress slides away when requests finish");
+    assert(await waitFor(async () => await sources.getAttribute("aria-busy") !== "true", 20000), "Sources returns to its regular icon when requests finish");
     assert(await waitFor(async () => !(await composer.locator('.compose-send-comment').isDisabled()), 15000));
     assert.equal(await composer.locator('.composer-text').innerText(), 'Reader draft while loading');
     assert.deepEqual(app.errors, []);
@@ -367,6 +429,52 @@ test("Reader keeps saved comments available while checking revisited articles", 
   } finally {
     await app.browser.close();
   }
+});
+
+test("phone Refresh discussions shows a centered Sources spinner even before the first comment", async t => {
+  const story = {...STORIES[0], type:"story", source:"hn", descendants:1, kids:[]};
+  const app = await launchApp({
+    viewport:{width:393,height:695}, hasTouch:true, isMobile:true, sharedStore:true,
+    settings:{sources:{hn:true}, frontPageMode:"sources", sourceRefreshMinutes:0, updateCheck:false},
+    values:{"HNewhere:frontpage_feed:/hn/front/":{timestamp:Date.now(),stories:[story],status:"ok"}},
+    responses:[
+      {match:path => path.includes("/v0/item/" + story.id + ".json"), json:story},
+    ],
+  });
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await page.goto("https://backchnnl.app/");
+  await page.locator("#app-list-body .browse-title-link", {hasText:story.title}).first().tap();
+  await page.locator("#app[data-stage=article]:not([data-moving]) #app-bar-discussion").tap();
+  const sources = page.locator("#app-discussion-meta .page-header-disclosure");
+  await page.locator("#source-menu-sync:enabled").waitFor({state:"attached"});
+  assert.equal(await page.locator("#comments-content .comment[data-comment-id]").count(), 0);
+  await page.evaluate(() => {
+    const request = window.__gmXHR;
+    const gate = new Promise(resolve => window.finishRefresh = resolve);
+    window.__gmXHR = async options => {
+      if (/hn.algolia.com|hacker-news.firebaseio.com/.test(options.url)) await gate;
+      return request(options);
+    };
+  });
+  await sources.tap();
+  await page.locator("#source-menu-sync").tap();
+  assert.equal(await sources.getAttribute("aria-busy"), "true");
+  const ring = () => sources.evaluate(node => {
+    const style = getComputedStyle(node, "::after");
+    return {animation:style.animationName, turn:style.transform, icon:getComputedStyle(node.querySelector("svg")).visibility};
+  });
+  const first = await ring();
+  assert.equal(first.animation, "sync-ring");
+  assert.equal(first.icon, "visible", "the Sources icon stays visible inside its ring");
+  assert(await waitFor(async () => (await ring()).turn !== first.turn, 2000));
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert(await waitFor(async () => (await ring()).animation === "none"));
+  await page.evaluate(() => window.finishRefresh());
+  assert(await waitFor(async () => await sources.getAttribute("aria-busy") !== "true", 5000));
+  assert.deepEqual(app.errors, []);
 });
 
 test("mobile Reader can sync an article with no discussions", { timeout: 45000 }, async () => {
@@ -407,7 +515,7 @@ test("Reader clears provisional controls and its loading hint when discovery fin
     assert(await waitFor(async () => await app.page.locator('#comments-content .no-discussion').count() === 1, 10000));
     assert.equal(await app.page.locator('#app-discussion-meta .page-header-disclosure').count(), 0, 'unconfirmed source controls are removed');
     assert(await app.page.locator('#app-discussion-compose').isHidden());
-    assert(await waitFor(async () => await app.page.locator('#panel.app-docked > .discussion-progress-strip').count() === 0, 3000), 'the loading hint is dismissed');
+    assert(await waitFor(async () => await app.page.locator('#comments-content .discussion-progress-label').count() === 0, 3000), 'the loading hint is dismissed');
     assert.deepEqual(app.errors, []);
   } finally {
     await app.browser.close();
@@ -535,6 +643,7 @@ test("syncing a discussion restores its article highlights and finishes the head
       });
       observer.observe(element, { attributes: true, attributeFilter: ['class'], childList: true, characterData: true, subtree: true });
     });
+    await app.page.locator("#sidebar-more").click();
     const button = app.page.locator('#browse-home-sync');
     await button.click();
     assert(await waitFor(() => app.page.evaluate(() => window.__sawAnimatedSourceCheck), 6000), "source discovery reports its loading animation while active");
@@ -582,10 +691,12 @@ test("queued discussions get their own timeout instead of expiring before the re
 });
 
 test("a Sidebar discussion load keeps one loader running instead of restarting it", async () => {
+	let release;
+	const gate = new Promise(resolve => { release = resolve; });
 	const app = await launchApp({
 		topHosts: [new URL(STORIES[0].url).hostname], sharedStore: true,
 		settings: { autoOpenSidebar: true, updateCheck: false, sources: { hn: true, lemmy: true } },
-		responses: [{ match: (url) => /lemmy|\/api\/v3\//.test(url), delay: 1500, json: { posts: [] } }],
+		responses: [{ match: (url) => /lemmy|\/api\/v3\//.test(url), gate, json: { posts: [] } }],
 	});
 	try {
 		const { page } = app;
@@ -605,9 +716,16 @@ test("a Sidebar discussion load keeps one loader running instead of restarting i
 		});
 		await page.goto(STORIES[0].url);
 		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 15000 });
+		const sources = page.locator('#sidebar-discussion-meta .page-header-disclosure');
+		assert(await waitFor(async () => await sources.getAttribute('aria-busy') === 'true' &&
+			await page.locator('.discussion-loading').count() === 0, 4000));
+		assert(await sources.isEnabled());
 		assert.equal(await page.evaluate(() => window.loaderInsertions), 1);
+		release();
+		assert(await waitFor(async () => await sources.getAttribute('aria-busy') !== 'true', 5000));
 		assert.deepEqual(app.errors, []);
 	} finally {
+		release();
 		await app.browser.close();
 	}
 });

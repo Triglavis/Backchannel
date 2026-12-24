@@ -429,7 +429,7 @@ export async function launchApp({
 		await route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body: `<!doctype html><html><head><meta charset="utf-8"><title>${story?.title || "Hacker News"}</title></head><body><article><h1>${story?.title || "Hacker News"}</h1><p>${story?.text || "A thread."}</p></article></body></html>` });
 	});
 
-	const store = new Map([["HNewhere:settings", { sources: { hn: true }, annotations: true, frontPageMode: "sources", ...settings }], ["HNewhere:seeded_sources", 1], ...Object.entries(values)]);
+	const store = new Map([["HNewhere:settings", { sources: { hn: true }, annotations: true, frontPageMode: "sources", ...settings }], ["HNewhere:seeded_sources", 1], ...(settings.sources?.x ? [["HNewhere:source_account:x", "signed-in"], ["HNewhere:x_account_notice", true]] : []), ...Object.entries(values)]);
 
 	await context.exposeFunction("__gmStore", async (op, key, value) => {
 		if (op === "get") {
@@ -516,7 +516,10 @@ export async function waitFor(fn, timeout = 8000) {
 }
 
 export async function showAllFrontPages(page, unread = false) {
-	await page.locator('#app-rail [data-app-view="all"]').click();
+	const all = page.locator('#app-rail [data-app-view="all"]');
+	await all.waitFor({state:"attached"});
+	if (await page.locator("#app-show-sidebar").isVisible() && !await all.isVisible()) await page.locator("#app-show-sidebar").click();
+	await all.click();
 	const filter = page.getByRole("button", { name: "Filter and sort", exact: true });
 	if (await filter.getAttribute("data-unread") !== String(unread)) {
 		await filter.click();
@@ -547,8 +550,19 @@ export async function discussionRowMetrics(node) {
 	});
 }
 
+export async function openSettings(page) {
+	const trigger = page.locator("#sidebar-more, #settings-toggle").first();
+	await trigger.waitFor({state:"attached"});
+	if (await page.locator("#app-show-sidebar").isVisible() && !await trigger.isVisible()) await page.locator("#app-show-sidebar").click();
+	await trigger.waitFor();
+	if (await trigger.getAttribute("id") === "sidebar-more") {
+		await trigger.click();
+		await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+	} else await trigger.click();
+}
+
 export async function openComposer(page) {
-	const reader = page.locator("#app-bar-compose:visible");
+	const reader = page.locator("#app-bar-compose:visible, #sidebar-compose-toggle:visible");
 	if (await reader.count()) {
 		if (await reader.getAttribute("aria-expanded") === "false") await reader.click();
 		const id = await reader.getAttribute("aria-controls");
@@ -564,7 +578,7 @@ export async function openComposer(page) {
 }
 
 export async function sidebarComposer(page) {
-	await waitFor(() => page.locator("#sidebar-compose-toggle").isVisible().catch(() => false), 3000);
+	await page.locator("#sidebar-compose-area[data-open], #sidebar-compose-toggle:visible").first().waitFor({ state: "attached", timeout: 5000 });
 	await openComposer(page);
 	const frame = () => page.frame("backchannel-sidebar-composer");
 	if (!await waitFor(frame)) throw new Error("The Sidebar composer frame did not load");
@@ -581,6 +595,7 @@ export async function fillComposer(field, text) {
 
 // Follow the actual Sidebar link so these tests also exercise the web fallback.
 export async function openFrontPages(publisher) {
+	if (await publisher.locator("#sidebar-more-menu").isHidden()) await publisher.locator("#sidebar-more").click();
 	const [reader] = await Promise.all([
 		publisher.context().waitForEvent("page", { timeout: 6000 }),
 		publisher.locator("#browse-toggle").click({ timeout: 6000 }),

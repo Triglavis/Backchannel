@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {launchApp, STORIES, waitFor} from './harness.mjs';
 
 async function redditTransport(reply) {
-  const full=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
+  const full=await readFile(process.env.BC_SCRIPT||new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   const boot=full.lastIndexOf('\n\tif (isSidebarSettingsPage) {');
   assert(boot>0);
   const source = full.slice(0, boot) + `
@@ -30,7 +30,7 @@ async function redditTransport(reply) {
     fixtureRequest(address){const url=new URL(address);requests.push(url);return reply(url);},
   });
   vm.runInContext('window=top=self=globalThis',context);
-  return {...vm.runInContext(source,context),requests};
+  return {...vm.runInContext(source,context),requests,store:storage};
 }
 
 test('the Cyberattacks citation finds the Reddit thread with an HTML-escaped AP address', async () => {
@@ -86,6 +86,125 @@ test('Reddit distinguishes two empty URL lookups from a denied URL lookup', asyn
     else await assert.rejects(lookup, /403/);
     assert.equal(count, denyAt);
   }
+});
+
+const blockPage={ok:false,status:403,contentType:'text/html',json:null};
+
+test('blocked Reddit lookups are skipped while comments keep loading', async()=>{
+  const article='https://journal.example.org/article';
+  const comment={kind:'t1',data:{id:'reply1',body:'Still readable',author:'reader',parent_id:'t3_known1',link_id:'t3_known1'}};
+  const {reddit,requests}=await redditTransport(url=>url.pathname.includes('/comments/')
+    ? {ok:true,status:200,json:[{data:{children:[]}},{data:{children:[comment]}}]} : blockPage);
+  await assert.rejects(reddit.discover(article),error=>error.readStatus==='blocked'&&error.feedAttempted===true);
+  assert.deepEqual(requests.map(url=>url.pathname),['/api/info.json','/search.json','/search/'],'each lookup is tried once');
+  await assert.rejects(reddit.discover(article+'-two'),error=>error.readStatus==='blocked'&&error.feedAttempted===false);
+  assert.equal(requests.length,3,'a blocked lookup is not sent again');
+  const known=await reddit.recover({id:'known1',url:article,permalink:'https://www.reddit.com/r/news/comments/known1/article/',descendants:1,site:'r/news'},{fallback:false});
+  assert.equal(known[0]?.key,'reddit:known1','the thread from the feed is kept');
+  const thread=await reddit.loadThread(known[0]);
+  assert.deepEqual(Array.from(thread.rootKeys),['reddit:reply1']);
+  assert.equal(requests.length,4);
+});
+
+test('a working Reddit search still finds threads while the other lookup is blocked', async()=>{
+  const article='https://journal.example.org/article';
+  const post={id:'found1',title:'Article',subreddit:'news',num_comments:8,url:article,permalink:'/r/news/comments/found1/article/'};
+  const {reddit}=await redditTransport(url=>url.pathname==='/search.json'
+    ? {ok:true,status:200,json:{data:{children:[{kind:'t3',data:post}]}}} : blockPage);
+  assert.deepEqual(Array.from(await reddit.discover(article),hit=>hit.key),['reddit:found1']);
+});
+
+const listing=(...posts)=>({data:{children:posts.map(post=>({kind:'t3',data:post}))}});
+const answer=json=>({ok:true,status:200,contentType:'application/json',json});
+const found=(...ids)=>answer(listing(...ids.map(id=>({id}))));
+const redditPost=(id,url,more={})=>({id,url,title:'Article',subreddit:'news',num_comments:8,permalink:`/r/${more.subreddit||'news'}/comments/${id}/article/`,...more});
+
+test('Reddit search results find every thread for the article when the lookups are blocked', async()=>{
+  const article='https://www.journal.example.org/article';
+  const {reddit,requests}=await redditTransport(url=>{
+    if(url.pathname==='/search/')return found('other1','match1','match2');
+    if(url.pathname==='/duplicates/other1.json')return answer([listing(redditPost('other1',article+'-other')),listing()]);
+    if(url.pathname==='/duplicates/match1.json')return answer([listing(redditPost('match1',article+'/')),listing(
+      redditPost('match2',article+'?utm_source=feed&amp;utm_medium=rss',{subreddit:'science'}),
+      redditPost('unlisted1',article,{subreddit:'space'}),
+      redditPost('mirror1',article,{subreddit:'hackernews'}),
+      redditPost('empty1',article,{num_comments:0}),
+      redditPost('removed1',article,{removed_by_category:'moderator'}))]);
+    return blockPage;
+  });
+  const partial=[];
+  const hits=await reddit.discover(article+'/?utm_source=app#top',{onPartial:rows=>partial.push(Array.from(rows,row=>row.key))});
+  assert.deepEqual(Array.from(hits,hit=>hit.key),['reddit:match1','reddit:match2','reddit:unlisted1']);
+  assert.deepEqual(partial.at(-1),['reddit:match1','reddit:match2','reddit:unlisted1']);
+  const search=requests.filter(url=>url.pathname==='/search/');
+  assert.equal(search.length,1);
+  assert.deepEqual([...search[0].searchParams],[['type','posts'],['q','url:www.journal.example.org/article']]);
+  assert.equal(requests.filter(url=>url.pathname.startsWith('/duplicates/')).length,2,'a candidate already seen is not read again');
+  requests.length=0;
+  await reddit.discover(article);
+  assert.deepEqual(requests.map(url=>url.pathname),['/search/','/duplicates/other1.json','/duplicates/match1.json'],'blocked lookups are skipped');
+});
+
+test('Reddit search keeps meaningful query values and the host the page uses', async()=>{
+  const {reddit,requests}=await redditTransport(url=>url.pathname==='/search/'?found():blockPage);
+  await reddit.discover('https://www.youtube.com/watch?v=abc123&utm_source=feed');
+  await reddit.discover('http://x.com/writer/status/123');
+  assert.deepEqual(requests.filter(url=>url.pathname==='/search/').map(url=>url.searchParams.get('q')),
+    ['url:www.youtube.com/watch?v=abc123','url:x.com/writer/status/123']);
+});
+
+test('Reddit search tells no thread, a blocked search, and a failed search apart', async()=>{
+  const article='https://journal.example.org/article';
+  const unrelated=id=>answer([listing(redditPost(id,article+'-'+id)),listing()]);
+  const outcome=async(search,duplicates=()=>blockPage)=>{
+    const {reddit,requests}=await redditTransport(url=>url.pathname==='/search/'?search:url.pathname.startsWith('/duplicates/')?duplicates(url.pathname.slice(12,-5)):blockPage);
+    const result=await reddit.discover(article).then(hits=>hits.length?'found':'none',error=>error.readStatus||'failed');
+    return [result,requests.filter(url=>url.pathname.startsWith('/duplicates/')).length];
+  };
+  const failed={ok:false,status:503,contentType:'text/html',json:null};
+  assert.deepEqual(await outcome(found()),['none',0],'Reddit says there are no results');
+  assert.deepEqual(await outcome(found('a1','b2'),unrelated),['none',2],'every result is for another page');
+  assert.deepEqual(await outcome(blockPage),['blocked',0]);
+  assert.deepEqual(await outcome({ok:false,status:200,contentType:'text/html',json:null}),['blocked',0],'a page without results is not an answer');
+  assert.deepEqual(await outcome(found('a1')),['blocked',1],'an unconfirmed result is not an answer');
+  assert.deepEqual(await outcome(found('a1','b2','c3','d4','e5','f6'),unrelated),['blocked',4],'unchecked results are not an answer');
+  assert.deepEqual(await outcome(failed),['failed',0]);
+  assert.deepEqual(await outcome(found('a1'),()=>failed),['failed',1]);
+  assert.deepEqual(await outcome(found('a1','b2'),id=>id==='a1'?unrelated(id):failed),['failed',2],'one failed check is not an answer');
+  assert.deepEqual(await outcome(found('a1','b2'),id=>id==='a1'?answer([listing(redditPost('a1',article)),listing()]):failed),['found',2],'a confirmed thread is kept');
+});
+
+test('Reddit search is not used while a lookup still works', async()=>{
+  const {reddit,requests}=await redditTransport(url=>url.pathname==='/search.json'?answer(listing()):blockPage);
+  await reddit.discover('https://journal.example.org/article').catch(()=>{});
+  assert.equal(requests.some(url=>url.pathname==='/search/'),false);
+});
+
+test('an empty archive reply does not remove a known Reddit thread or call it empty', async()=>{
+  const {reddit,store}=await redditTransport(()=>({ok:true,status:200,json:{data:[]}}));
+  store.set('HNewhere:reddit_tier',{tier:'archive',timestamp:Date.now()});
+  const story={id:'known1',url:'https://journal.example.org/article',permalink:'https://www.reddit.com/r/news/comments/known1/article/',descendants:42,site:'r/news'};
+  const known=await reddit.recover(story,{fallback:false});
+  assert.equal(known[0]?.key,'reddit:known1');
+  assert.equal((await reddit.loadThread(known[0])).readStatus,'unavailable');
+  assert.equal((await reddit.loadThread({...known[0],commentCount:0})).readStatus,'empty');
+});
+
+test('one dropped Reddit connection does not pause Reddit but a second in a row does', async()=>{
+  let dropped=true;
+  const {reddit,requests,store}=await redditTransport(()=>dropped?{ok:false,status:0,json:null}:{ok:true,status:200,json:[{data:{children:[]}},{data:{children:[]}}]});
+  const thread={id:'known1',key:'reddit:known1',commentCount:0};
+  const paused=()=>Number(store.get('HNewhere:reddit_poll')?.until)>Date.now();
+  await reddit.loadThread(thread);
+  assert.equal(paused(),false);
+  dropped=false;
+  assert.equal((await reddit.loadThread(thread)).readStatus,'empty','the next read goes through');
+  dropped=true;
+  await reddit.loadThread(thread);
+  assert.equal(paused(),false,'a success resets the count');
+  await reddit.loadThread(thread);
+  assert.equal(paused(),true);
+  assert.equal(requests.length,4);
 });
 
 test('Reddit refuses a known thread without an alternate content request', async()=>{
@@ -470,3 +589,149 @@ for (const refused of [0,403,503]) test(`Sync on a discussion checks Reddit agai
     assert.deepEqual(app.errors,[]);
   } finally {await app.browser.close()}
 });
+
+async function openPhoneRedditDiscussion(t, response, values = {}) {
+  const id = '1yqieu4', url = 'https://streamin.link/v/c814e164';
+  const title = 'Alysson red card overturned after VAR review';
+  const post = {id, url, title, subreddit:'soccer', subreddit_name_prefixed:'r/soccer', num_comments:730,
+    author:'fan', score:100, created_utc:Math.floor(Date.now()/1000)-2400,
+    permalink:`/r/soccer/comments/${id}/alysson_red_card_overturned_after_var_review/`};
+  const story = {source:'reddit', id, url, title, by:post.author, score:post.score, time:post.created_utc,
+    descendants:post.num_comments, site:post.subreddit_name_prefixed, permalink:'https://www.reddit.com'+post.permalink};
+  const timestamp = Date.now();
+  const app = await launchApp({
+    sharedStore:true, isMobile:true, hasTouch:true, viewport:{width:393,height:695},
+    handler:'Userscripts', tabs:true, topHosts:['www.reddit.com'],
+    settings:{sources:{hn:true,reddit:true},frontPageMode:'sources',sourceRefreshMinutes:0,updateCheck:false},
+    values:{
+      'HNewhere:reddit_read_window_notice':2, 'HNewhere:source_account:reddit':'signed-in',
+      'HNewhere:frontpage_feed:/reddit/front/':{timestamp,stories:[story]},
+      'HNewhere:frontpage_cache:hn,reddit':{timestamp,rows:[{story,also:[]}],sources:['hn','reddit'],topics:[]},
+      ...values,
+    },
+    pages:{[url]:{html:'<!doctype html><title>Clip</title><main>Video</main>'}},
+  });
+  t.after(() => app.browser.close());
+  const paths = [];
+  const listing = (...children) => ({kind:'Listing',data:{children}});
+  const thread = listing({kind:'t3',data:post});
+  const reply = {kind:'t1',data:{id:'r0',link_id:'t3_'+id,parent_id:'t3_'+id,body:'Live comment',author:'fan',created_utc:post.created_utc+20,score:10,replies:''}};
+  await app.context.route('https://www.reddit.com/**', route => {
+    const request = new URL(route.request().url());
+    const path = request.pathname;
+    if (path === '/') return route.fulfill({contentType:'text/html',body:'<title>Reddit</title>'});
+    if (path === '/api/me.json') return route.fulfill({json:{data:{name:'fixture'}}});
+    paths.push(request.searchParams.get('id') || path);
+    const mode = response();
+    if (mode === 'limited-search' && path === '/search.json') return route.fulfill({status:429,headers:{'Retry-After':'45'},json:{error:429}});
+    if (!path.includes('/comments/')) return route.fulfill({json:thread});
+    if (typeof mode === 'number') return route.fulfill({status:mode,json:{error:mode}});
+    if (mode === 'malformed') return route.fulfill({json:{}});
+    return route.fulfill({json:[thread, mode === 'empty' ? listing() : listing(reply)]});
+  });
+  const {page} = app;
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link',{hasText:title}).first().tap();
+  await page.locator('#app[data-stage="article"]:not([data-moving]) #app-bar-discussion').tap();
+  return {app, page, paths, id};
+}
+
+for (const age of [60000, 360000]) {
+  test('phone Reddit cooldown respects the lifetime of saved comments at ' + age + 'ms', async t => {
+    const at = Date.now() - age;
+    const key = 'reddit:r0';
+    const discussionKey = 'reddit:1yqieu4';
+    const comment = {key, id:'r0', discussionKey, source:'reddit', parentKey:null, replyKeys:[], bodyHTML:'Saved comment', author:'fan', createdAt:Math.floor(at/1000)};
+    const snapshot = {version:1, at, rootKeys:[key], rootTimes:[[key,comment.createdAt]], comments:{[key]:comment}};
+    const {app, page, paths} = await openPhoneRedditDiscussion(t, () => 'success', {
+      'HNewhere:reddit_poll':{until:Date.now()+60000,status:'limited',httpStatus:429},
+      ['HNewhere:thread_cache:'+discussionKey]:snapshot,
+    });
+    const content = page.locator('#comments-content');
+    await content.locator('.top-level-comments').waitFor({state:'attached',timeout:7000});
+    await content.locator('.discussion-loading').waitFor({state:'detached',timeout:7000});
+    assert.deepEqual(paths, []);
+    if (age < 300000) {
+      assert.match(await content.innerText(), /Saved comment/);
+      assert.equal(await content.locator('.app-discussion-empty').count(), 0);
+      assert.equal(app.store.get('HNewhere:thread_cache:'+discussionKey).at, at);
+    } else {
+      assert.match(await content.innerText(), /Reddit is limiting requests/);
+      assert.equal(await content.locator('.comment').count(), 0);
+    }
+    assert.deepEqual(app.errors, []);
+  });
+}
+
+test('phone Reddit discussion on a restored article uses the first tap to load the thread once', {timeout:30000}, async t => {
+  let mode = 403;
+  const {app, page, paths, id} = await openPhoneRedditDiscussion(t, () => mode);
+  page.setDefaultTimeout(6500);
+  const body = page.locator('#comments-content');
+  await body.locator('.app-discussion-empty[role=status]').waitFor();
+  await page.locator('#source-menu-sync:enabled').waitFor({state:'attached'});
+  mode = 'success';
+  paths.length = 0;
+  await page.addInitScript(() => {
+    const activation = {isActive:false};
+    Object.defineProperty(navigator, 'userActivation', {value:activation});
+    addEventListener('pointerdown', () => { activation.isActive = true; }, {once:true, capture:true});
+  });
+  await page.reload();
+  const show = page.locator('#app[data-stage="article"]:not([data-moving]) #app-bar-discussion');
+  await show.waitFor();
+  await body.locator('.discussion-loading').waitFor({state:'detached'});
+  assert.deepEqual(paths, [], 'restoring the page does not launch a Reddit tab');
+  await show.tap();
+  await body.locator('[data-comment-id="reddit:r0"]').waitFor();
+  assert.deepEqual(paths.slice(0,2), ['t3_'+id, `/r/soccer/comments/${id}.json`]);
+  await page.locator('#source-menu-sync:enabled').waitFor({state:'attached'});
+  const reads = paths.length;
+  await page.locator('#panel .app-discussion-close').tap();
+  await show.tap();
+  await body.locator('[data-comment-id="reddit:r0"]').waitFor();
+  assert.equal(paths.length, reads);
+  assert.deepEqual(app.errors, []);
+});
+
+test('phone Userscripts loads the verified Reddit thread before a rate-limited search for other posts', {timeout:30000}, async t => {
+  const {app, page, paths, id} = await openPhoneRedditDiscussion(t, () => 'limited-search');
+  assert(await waitFor(() => app.store.get('HNewhere:reddit_poll')?.until > Date.now(), 15000), 'the search cooldown is honored');
+  assert.deepEqual(paths.slice(0,2), ['t3_'+id, `/r/soccer/comments/${id}.json`]);
+  assert.equal(paths.at(-1), '/search.json');
+  await page.locator('#comments-content [data-comment-id="reddit:r0"]').waitFor({timeout:5000});
+  assert.deepEqual(app.errors, []);
+});
+
+for (const result of [403, 503, 'empty', 'malformed']) {
+  test('phone Reddit discussion displays a message after ' + result, {timeout:30000}, async t => {
+    let mode = result;
+    const {app, page, paths, id} = await openPhoneRedditDiscussion(t, () => mode);
+    page.setDefaultTimeout(7500);
+    const content = page.locator('#comments-content');
+    await page.locator('#app[data-stage="discussion"]:not([data-moving])').waitFor();
+    await content.locator('.top-level-comments').waitFor({state:'attached'});
+    await content.locator('.discussion-loading').waitFor({state:'detached'});
+    await page.locator('#source-menu-sync:enabled').waitFor({state:'attached'});
+    assert.equal(await content.locator('.comment').count(), 0);
+    assert.match(await content.innerText(), result === 'empty' ? /No comments available/ : /Reddit comments couldn’t be loaded/);
+    const message = content.locator('.app-discussion-empty[role=status]');
+    assert(await message.isVisible());
+    assert(await message.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    }));
+    assert(await page.locator('#app-discussion-sort').isHidden());
+    if (result === 403) {
+      mode = 'limited-search';
+      paths.length = 0;
+      await page.locator('#app-discussion-meta .page-header-disclosure').tap();
+      await page.locator('#source-menu-sync').tap();
+      await content.locator('[data-comment-id="reddit:r0"]').waitFor();
+      assert.equal(paths[0], '/r/soccer/comments/' + id + '.json');
+      assert(!paths.some(path => path.endsWith('popular.json')), 'refreshing discussions must not fetch a front page');
+      assert.equal(await message.count(), 0);
+    }
+    assert.deepEqual(app.errors, []);
+  });
+}

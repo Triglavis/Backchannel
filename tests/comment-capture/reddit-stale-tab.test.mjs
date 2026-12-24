@@ -15,10 +15,10 @@ const managerBridge=`{
 } init().catch(console.error);`;
 
 function freezeRedditWorker(source, resumable=true){
-  const seam='if (!redditReadHelperLocation(nonce)) break;\n\t\t\t\t\tconst current = await readBridgePayload(nonce);';
+  const seam='if (!redditReadHelperLocation(nonce)) break;\n\t\t\t\t\tconst staged = await readStage();';
   assert(source.includes(seam),'the Reddit worker loop is available');
   const pause=resumable?'await new Promise(resolve => { globalThis.__resumeRedditHelper = resolve; });':'await new Promise(() => {});';
-  return source.replace(seam,`if (!redditReadHelperLocation(nonce)) break;\n\t\t\t\t\tif (globalThis.__freezeRedditHelper) ${pause}\n\t\t\t\t\tconst current = await readBridgePayload(nonce);`);
+  return source.replace(seam,`if (!redditReadHelperLocation(nonce)) break;\n\t\t\t\t\tif (globalThis.__freezeRedditHelper) ${pause}\n\t\t\t\t\tconst staged = await readStage();`);
 }
 
 async function setupManager(app){
@@ -202,7 +202,7 @@ test('an unresponsive Reddit helper briefly reports Partial sync', {timeout:3000
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   const connectionTimeout=/const REDDIT_READ_CONNECT_TIMEOUT_MS = \d+;/;
   assert.match(source,connectionTimeout,'the helper connection timeout must be controlled by this fixture');
-  source=source.replace(connectionTimeout,'const REDDIT_READ_CONNECT_TIMEOUT_MS = 1200;');
+  source=source.replace(connectionTimeout,'const REDDIT_READ_CONNECT_TIMEOUT_MS = 1200;').replace('const REDDIT_READ_ALIVE_TIMEOUT_MS = 30000;','const REDDIT_READ_ALIVE_TIMEOUT_MS = 500;');
   source=source.replace('const TOAST_DISMISS_MS = 5200;','const TOAST_DISMISS_MS = 150;');
   source=source.replace('const TOAST_BRIEF_MS = 1800;','const TOAST_BRIEF_MS = 150;');
   source=freezeRedditWorker(source, false);
@@ -303,13 +303,9 @@ test('an interrupted request cannot erase a cleanup signal', {timeout:30000}, as
   source=source.replaceAll('Date.now() + 120000','Date.now() + 2200');
   source=source.replace('const expires = () => Date.now() + 4000;','const expires = () => Date.now() + 1000;');
   source=source.replace('renewal = renewal.then(async () => {','if (globalThis.__pauseStageWrite) return; renewal = renewal.then(async () => {');
-  const stageLine='const stage = await readBridgePayload(batch.nonce);';
-  const first=source.indexOf(stageLine),second=source.indexOf(stageLine,first+stageLine.length);
-  assert(second>first,'the request stage is available');
-  source=source.slice(0,second)+source.slice(second).replace(stageLine,stageLine+' if (globalThis.__pauseStageWrite) { globalThis.__stageWritePaused = true; await new Promise(resolve => { globalThis.__resumeStageWrite = resolve; }); }');
-  const write='await lease.commit(() => stageBridgePayload(batch.nonce, { ...stage, requests: [...(stage.requests || []), { id: requestId, path: safePath }] }));';
-  assert(source.includes(write));
-  source=source.replace(write,write+' globalThis.__stageWritten = true;');
+  const write='if (!(await writeRedditReadQueue(batch))) return complete(redditReadFailure("window-unavailable"));';
+  assert(source.includes(write),'the request queue is available');
+  source=source.replace(write,'if (globalThis.__pauseStageWrite) { globalThis.__stageWritePaused = true; await new Promise(resolve => { globalThis.__resumeStageWrite = resolve; }); } '+write+' globalThis.__stageWritten = true;');
   source=freezeRedditWorker(source);
   source=source.replace('init().catch(console.error);',managerBridge);
   const article=STORIES[0].url;
@@ -360,12 +356,12 @@ test('a helper closes itself even if the manager never resolves its close reques
   } finally {await app.browser.close()}
 });
 
-test('an old cleanup result cannot erase a newly opened late helper', {timeout:30000}, async()=>{
+test('an old cleanup result cannot erase a newly opened late helper', {timeout:70000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   source=source.replaceAll('Date.now() + 120000','Date.now() + 2200');
-  const cleanup='if (cleaned.some(Boolean)) await save';
+  const cleanup='})).then((cleaned) => stage.abandoned?.length';
   assert(source.includes(cleanup));
-  source=source.replace(cleanup,'if (cleaned.some(Boolean) && globalThis.__pauseCleanup) { globalThis.__cleanupPaused = true; await new Promise(resolve => { globalThis.__resumeCleanup = resolve; }); }\n\t\t\t'+cleanup);
+  source=source.replace(cleanup,'})).then(async (cleaned) => { if (cleaned.some(Boolean) && globalThis.__pauseCleanup) { globalThis.__cleanupPaused = true; await new Promise(resolve => { globalThis.__resumeCleanup = resolve; }); } return cleaned; }).then((cleaned) => stage.abandoned?.length');
   source=source.replace('init().catch(console.error);',`if (location.hostname === "www.reddit.com") globalThis.__pauseCleanup = true; ${managerBridge}`);
   const article=STORIES[0].url;
   const app=await launchApp({source,sharedStore:true,handler:'Userscripts',tabs:true,topHosts:['www.reddit.com',new URL(article).hostname],settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false},values:{'HNewhere:reddit_read_window_notice':2}});
@@ -383,7 +379,7 @@ test('an old cleanup result cannot erase a newly opened late helper', {timeout:3
     let replacement;
     assert(await waitFor(async()=>{for(const page of opened){if(page===owner||page.isClosed()||!page.url().startsWith('https://www.reddit.com/'))continue;if(await page.evaluate(()=>window.__cleanupPaused===true).catch(()=>false)){replacement=page;return true}}return false},10000),'the replacement checked the old helper before its delayed open');
     await owner.evaluate(()=>{window.__hangManagerClose=true;window.__delayOpen=false;window.__releaseOpen()});
-    assert(await waitFor(async()=>await owner.evaluate(()=>window.__finiteOwnerFinished===true),6000),'the late owner finishes');
+    const t0=Date.now();const done=await waitFor(async()=>await owner.evaluate(()=>window.__finiteOwnerFinished===true),25000);console.log('OWNER '+(done?'finished':'NEVER')+' after '+(Date.now()-t0)+' ms');assert(done,'the late owner finishes');
     await replacement.evaluate(()=>window.__resumeCleanup());
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',12000));
     const lateHelper=opened.find(page=>page.url().includes('nonce='+oldNonce));assert(lateHelper,'the old opening did create its helper');

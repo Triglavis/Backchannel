@@ -253,7 +253,7 @@ function onAccountSettingsPage() { return location.href === START_PAGE_ORIGIN + 
 	}
 
 	function friendlyAccountError(error, fallback) {
-		if (error.name === "OperationError") return fallback ?? "This recovery key couldn’t unlock the account. Check the key and try again.";
+		if (error.name === "OperationError") return fallback ?? "This recovery key couldn\u2019t unlock the account. Check the key and try again.";
 		if (error.status === 429) {
 			const minutes = Math.max(1, Math.ceil((error.retryAfter || 60) / 60));
 			if (error.remainingResends === 0) {
@@ -266,30 +266,30 @@ function onAccountSettingsPage() { return location.href === START_PAGE_ORIGIN + 
 			"sign-in-required": "Sign in with your passkey to continue syncing.",
 			"invalid-recovery-key": "Enter the 43-character recovery key from your connected device.",
 			"incorrect-recovery-key": "That recovery key is incorrect. Check the key and try again.",
-			"passkey-sync-required": "This passkey provider can’t unlock sync. Use a passkey provider that supports encrypted sync.",
-			"passkey-sync-unavailable": "This passkey couldn’t unlock sync. Try again with the passkey you set up for Backchannel.",
+			"passkey-sync-required": "This passkey provider can\u2019t unlock sync. Use a passkey provider that supports encrypted sync.",
+			"passkey-sync-unavailable": "This passkey couldn\u2019t unlock sync. Try again with the passkey you set up for Backchannel.",
 			"account-signing-unsupported": "Update your browser to use this Backchannel\u00a0account.",
 			"retry-sign-in": "Sign-in could not finish. Try again.",
 			"signup-expired": "This sign-up expired. Verify your email to start again.",
 			"recovery-save-blocked": "Allow pop-ups to save your recovery key.",
 			"invalid-email": "Enter a valid email address.",
 			"invalid-email-code": "This verification code is incorrect or expired. Request a new code.",
-			"invalid-origin": "Backchannel couldn’t verify this page. Reload Reader and try again.",
+			"invalid-origin": "Backchannel couldn\u2019t verify this page. Reload Reader and try again.",
 			"email-unavailable": "Email verification is unavailable right now.",
 			"email-required": "Verify your email address in Account to continue syncing.",
 			"email-in-use": "This email address already belongs to a Backchannel\u00a0account. Sign in or recover that account.",
-			"invalid-credential": "Backchannel couldn’t verify the passkey. Try again.",
+			"invalid-credential": "Backchannel couldn\u2019t verify the passkey. Try again.",
 			"unknown-passkey": "This passkey is no longer linked to Backchannel. Use your email to continue.",
 			"passkey-timeout": "Passkey confirmation timed out. Try again.",
 			"expired-ceremony": "Passkey confirmation expired. Try again.",
-			"retry-account-deletion": "Account deletion couldn’t finish. Try again.",
+			"retry-account-deletion": "Account deletion couldn\u2019t finish. Try again.",
 			"snapshot-too-large": "This Collection is too large to sync.",
 			"too-many-notes": "A page has more than 200 notes across your devices. Remove a few notes from that page before syncing.",
-			"invalid-snapshot": "The account snapshot couldn’t be read. Your local data is still here.",
+			"invalid-snapshot": "The account snapshot couldn\u2019t be read. Your local data is still here.",
 			"snapshot-proof-required": "Update Backchannel to continue syncing your changes.",
 			"snapshot-proof-invalid": "Sign in again to continue syncing your changes.",
 			"snapshot-restore-changed": "The account changed. Select Sync now to check the latest version.",
 			"sync-busy": "Another sync or local edit is in progress. Try Sync now again.",
-		}[error.message] || fallback || "Account\u00a0sync couldn’t finish. Try again shortly.";
+		}[error.message] || fallback || "Account\u00a0sync couldn\u2019t finish. Try again shortly.";
 	}
 export {accountAuthenticate, accountRecoveryChallenge, accountPasskeyProof, accountBase64, accountUnbase64, friendlyAccountError};
