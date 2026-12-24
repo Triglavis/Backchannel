@@ -52,6 +52,8 @@ for (const sidebar of [false, true]) {
 		const card = list.locator(".app-topic-row").filter({ hasText: topic.label });
 		await card.waitFor();
 		assert.match(await card.textContent(), /4 comments/);
+		const previewed = ({ url }) => app.requests.some((request) => request.url === url);
+		assert(await waitFor(() => previewed(stories[0]) && previewed(stories[2])));
 		async function settings() {
 			await page.locator("#settings-toggle").click();
 			await page.locator('[data-settings-section="content"]').click();
