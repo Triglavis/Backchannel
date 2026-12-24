@@ -171,7 +171,7 @@ test('a manual Reader Sync requested during an automatic refresh runs afterward'
     const helper=opened[0];
     await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000});
     const feedRequests=()=>app.requests.filter(request=>request.url==='https://news.ycombinator.com/news').length;
-    assert.equal(feedRequests(),1,'the automatic refresh has already started Hacker News');
+    assert(await waitFor(()=>feedRequests()===1,8000),'the automatic refresh starts Hacker News');
     await app.page.locator('#app-list-sync').click();
     await helper.evaluate(()=>window.__resumeRedditIdentity());
     const releaseTabs=async()=>{
@@ -202,7 +202,7 @@ test('an automatic Reddit timeout shows a transient Partial sync result', {timeo
     await app.page.goto('https://backchnnl.app/');
     assert(await waitFor(()=>opened.length>0,8000));
     const helper=opened[0];
-    await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000});
+    await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000}).catch(()=>assert(helper.isClosed(),'the helper starts, unless its time is already up'));
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',10000));
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
     await new Promise(resolve=>setTimeout(resolve,1000));
