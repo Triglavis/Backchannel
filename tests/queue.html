@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere reading queue tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"addToQueue",
+	"queueKey",
+	"removeFromQueue",
+	"serializeMutations",
+	"sortQueue",
+	"markQueueRead",
+	"clearReadFromQueue",
+	"nextUnreadInQueue",
+	"unreadQueueCount",
+	"migrateQueueKeys",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertOrder(entries, ids, message) {
+	const got = entries.map((e) => e.id).join(",");
+	if (got !== ids.join(",")) {
+		throw new Error(`${message || ""} expected [${ids}], got [${got}]`);
+	}
+}
+
+// Exact string equality stands in for sameURL. What is under test here is the
+// queue's rules; normalizeURL is exercised by the code that uses it and by the
+// suites that cover it.
+const exact = (a, b) => a === b;
+
+// `key` is what normalizeURL would return for the url, supplied here rather than
+// computed because the queue transforms are pure and take it already applied.
+const story = (id, extra = {}) => ({
+	id,
+	key: `example.com/${id}`,
+	source: "hn",
+	permalink: `https://news.ycombinator.com/item?id=${id}`,
+	url: `https://example.com/${id}`,
+	title: `Story ${id}`,
+	...extra,
+});
+
+const entry = (id, addedAt, readAt = null) => ({
+	id,
+	key: `example.com/${id}`,
+	source: "hn",
+	url: `https://example.com/${id}`,
+	title: `Story ${id}`,
+	addedAt,
+	readAt,
+});
+
+// Stands in for normalizeURL, which lives outside the pure region migrateQueueKeys
+// is written to be testable inside. Only ever handed the fixtures' own urls.
+const fakeNormalize = (url) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+
+// --- adding ---
+
+test("add: an empty queue takes the first entry", () => {
+	const q = H.addToQueue([], story(1), 1000);
+	assertEqual(q.length, 1);
+	assertEqual(q[0].readAt, null);
+	assertEqual(q[0].addedAt, 1000);
+});
+
+test("add: saving the same story twice keeps one copy", () => {
+	const once = H.addToQueue([], story(1), 1000);
+	assertEqual(H.addToQueue(once, story(1), 2000).length, 1);
+});
+
+// The place in the line is the point of the line. Re-saving must not act as a
+// bump to the front, or a reader who double-taps reorders their own queue.
+test("add: saving again does not move it or restamp it", () => {
+	const q = H.addToQueue(H.addToQueue([], story(1), 1000), story(1), 9999);
+	assertEqual(q[0].addedAt, 1000);
+});
+
+test("add: a null or malformed queue is treated as empty", () => {
+	assertEqual(H.addToQueue(null, story(1), 1000).length, 1);
+	assertEqual(H.addToQueue(undefined, story(1), 1000).length, 1);
+});
+
+test("add: a story carrying readAt enters the queue already read", () => {
+	const q = H.addToQueue([], { ...story(1), readAt: 4000 }, 1000);
+	assertEqual(q[0].readAt, 4000);
+});
+
+test("add: a story without readAt enters the queue unread", () => {
+	assertEqual(H.addToQueue([], story(1), 1000)[0].readAt, null);
+});
+
+// What parseFrontPageRow actually returns. It names no key, and every other
+// fixture here does, which is why a queue that could only ever hold one
+// front-page story read as green.
+const frontPageStory = (id, slug) => ({
+	id,
+	title: `Story ${id}`,
+	url: `https://example.com/${slug}`,
+	by: "someone",
+	score: 1,
+	time: 1,
+	descendants: 2,
+	site: "example.com",
+});
+
+test("add: a story that names no key is still queued", () => {
+	assertEqual(H.addToQueue([], frontPageStory(1, "a"), 1000).length, 1);
+});
+
+// The bug. Two stories that both name no key are not the same story, but
+// comparing the keys they do not have said they were, and the second was
+// dropped without a word.
+test("add: two stories that name no key are two stories", () => {
+	let q = H.addToQueue([], frontPageStory(1, "a"), 1000);
+	q = H.addToQueue(q, frontPageStory(2, "b"), 2000);
+	q = H.addToQueue(q, frontPageStory(3, "c"), 3000);
+
+	assertEqual(q.length, 3, q.map((e) => e.title).join(","));
+});
+
+test("add: a keyless story is still only queued once", () => {
+	const once = H.addToQueue([], frontPageStory(1, "a"), 1000);
+
+	assertEqual(H.addToQueue(once, frontPageStory(1, "a"), 2000).length, 1);
+});
+
+// Every queued entry has to carry the key the rest of the queue reads it by,
+// or it cannot be found, removed, or matched against a watch.
+test("add: a queued entry carries a usable key", () => {
+	const q = H.addToQueue([], frontPageStory(1, "a"), 1000);
+
+	assertEqual(q[0].key, "example.com/a");
+});
+
+// startWatching queues the page it starts watching. Queueing that same page by
+// hand afterwards is the same page, so it stays one row.
+// An entry written by a build whose addToQueue stored no key. migrateQueue
+// runs once and sets a flag, so an install that has already migrated will
+// never backfill these -- every reader of the queue has to cope with them.
+const keyless = (id, slug) => ({
+	id,
+	source: "hn",
+	url: `https://example.com/${slug}`,
+	title: `Story ${id}`,
+	addedAt: 1000,
+	readAt: null,
+});
+
+test("remove: an entry written without a key is still removable", () => {
+	const q = [keyless(1, "a"), keyless(2, "b")];
+	const left = H.removeFromQueue(q, H.queueKey(q[0]));
+
+	assertEqual(left.length, 1, left.map((e) => e.title).join(","));
+	assertEqual(left[0].title, "Story 2");
+});
+
+test("remove: a keyed entry is still removable by its key", () => {
+	assertEqual(H.removeFromQueue([entry(1, 1000)], "example.com/1").length, 0);
+});
+
+// clear read keeps whatever is being watched. A keyless entry compared against
+// the watch keys never matched, so a watched page was cleared with the rest.
+test("clear read: a watched entry written without a key is kept", () => {
+	const read = { ...keyless(1, "a"), readAt: 2000 };
+	const keep = new Set(["example.com/a"]);
+
+	assertEqual(H.clearReadFromQueue([read], keep).length, 1);
+});
+
+test("clear read: an unwatched entry without a key still clears", () => {
+	const read = { ...keyless(1, "a"), readAt: 2000 };
+
+	assertEqual(H.clearReadFromQueue([read], new Set(["example.com/z"])).length, 0);
+});
+
+test("add: a page the watch list queued is not queued twice", () => {
+	const watched = {
+		id: "example.com/a",
+		key: "example.com/a",
+		source: "",
+		url: "https://example.com/a",
+		title: "A page",
+	};
+
+	assertEqual(H.addToQueue([watched], frontPageStory(1, "a"), 2000).length, 1);
+});
+
+// --- ordering ---
+
+test("sort: unread come out oldest first", () => {
+	assertOrder(H.sortQueue([entry(3, 300), entry(1, 100), entry(2, 200)]), [1, 2, 3]);
+});
+
+test("sort: read entries sink below every unread one", () => {
+	assertOrder(
+		H.sortQueue([entry(1, 100, 500), entry(2, 200), entry(3, 300)]),
+		[2, 3, 1],
+	);
+});
+
+test("sort: among read entries the most recently read is first", () => {
+	assertOrder(
+		H.sortQueue([entry(1, 100, 500), entry(2, 200, 900), entry(3, 300, 700)]),
+		[2, 3, 1],
+	);
+});
+
+test("sort: does not mutate what it was given", () => {
+	const original = [entry(3, 300), entry(1, 100)];
+	H.sortQueue(original);
+	assertOrder(original, [3, 1]);
+});
+
+// --- reading ---
+
+test("read: arriving at a queued url stamps it", () => {
+	const q = H.markQueueRead([entry(1, 100)], "https://example.com/1", 555, exact);
+	assertEqual(q[0].readAt, 555);
+});
+
+// The whole reason readAt exists rather than a delete: a URL match can be wrong,
+// and a wrong one has to be visible and undoable.
+test("read: nothing is removed, only stamped", () => {
+	assertEqual(H.markQueueRead([entry(1, 100)], "https://example.com/1", 555, exact).length, 1);
+});
+
+test("read: an unrelated url leaves the queue alone", () => {
+	const q = H.markQueueRead([entry(1, 100)], "https://elsewhere.test/x", 555, exact);
+	assertEqual(q[0].readAt, null);
+});
+
+test("read: an already-read entry keeps its first timestamp", () => {
+	const q = H.markQueueRead([entry(1, 100, 400)], "https://example.com/1", 999, exact);
+	assertEqual(q[0].readAt, 400);
+});
+
+test("read: clearing read entries leaves the unread untouched", () => {
+	assertOrder(
+		H.clearReadFromQueue([entry(1, 100, 400), entry(2, 200), entry(3, 300, 800)]),
+		[2],
+	);
+});
+
+// A watched page lives in the queue until the reader stops watching it, so
+// clearing read entries must step around it or the watch is orphaned.
+
+test("read: a kept key survives clearing even when read", () => {
+	const entries = [entry(1, 100, 400), entry(2, 200), entry(3, 300, 800)];
+	const keep = new Set([entries[0].key]);
+	assertOrder(H.clearReadFromQueue(entries, keep), [1, 2]);
+});
+
+test("read: keeping does not resurrect an unrelated read entry", () => {
+	const entries = [entry(1, 100, 400), entry(3, 300, 800)];
+	const keep = new Set([entries[0].key]);
+	assertOrder(H.clearReadFromQueue(entries, keep), [1]);
+});
+
+test("read: no keep set behaves exactly as before", () => {
+	const entries = [entry(1, 100, 400), entry(2, 200)];
+	assertOrder(H.clearReadFromQueue(entries, undefined), [2]);
+	assertOrder(H.clearReadFromQueue(entries, new Set()), [2]);
+});
+
+// --- what gets offered next ---
+
+test("next: the oldest unread is what comes next", () => {
+	assertEqual(H.nextUnreadInQueue([entry(3, 300), entry(1, 100), entry(2, 200)]).id, 1);
+});
+
+test("next: read entries are never offered, however old", () => {
+	assertEqual(H.nextUnreadInQueue([entry(1, 100, 400), entry(2, 200)]).id, 2);
+});
+
+test("next: an all-read queue offers nothing rather than throwing", () => {
+	assertEqual(H.nextUnreadInQueue([entry(1, 100, 400)]), null);
+	assertEqual(H.nextUnreadInQueue([]), null);
+});
+
+test("count: only unread entries are counted", () => {
+	assertEqual(H.unreadQueueCount([entry(1, 100, 400), entry(2, 200), entry(3, 300)]), 2);
+	assertEqual(H.unreadQueueCount([]), 0);
+});
+
+// --- removing ---
+
+test("remove: takes out exactly the one named", () => {
+	assertOrder(H.removeFromQueue([entry(1, 100), entry(2, 200)], "example.com/1"), [2]);
+});
+
+test("remove: a key that is not there changes nothing", () => {
+	assertOrder(H.removeFromQueue([entry(1, 100)], "example.com/99"), [1]);
+});
+
+// --- identity ---
+
+// The reason identity moved off the item id: one page, two submissions of it, and
+// a reading list that should hold it once.
+test("identity: the same article from two sources queues once", () => {
+	const hn = story(1, { source: "hn", id: 44821003 });
+	const lobsters = story(1, { source: "lobsters", id: "97laur" });
+
+	assertEqual(H.addToQueue(H.addToQueue([], hn, 1000), lobsters, 2000).length, 1);
+});
+
+test("identity: different articles from one source both queue", () => {
+	assertEqual(H.addToQueue(H.addToQueue([], story(1), 1000), story(2), 2000).length, 2);
+});
+
+test("identity: the source and permalink are kept, not just the id", () => {
+	const q = H.addToQueue([], story(1, { source: "lobsters", permalink: "https://lobste.rs/s/97laur" }), 1000);
+	assertEqual(q[0].source, "lobsters");
+	assertEqual(q[0].permalink, "https://lobste.rs/s/97laur");
+});
+
+// --- migration ---
+
+test("migrate: an entry with no key gets one from its stored url", () => {
+	const [migrated] = H.migrateQueueKeys([{ id: 42, url: "https://example.com/a/" }], fakeNormalize);
+	assertEqual(migrated.key, "example.com/a");
+});
+
+// Everything already in a queue got there from Hacker News, because nothing else
+// could put it there.
+test("migrate: an entry with no source becomes an HN one", () => {
+	const [migrated] = H.migrateQueueKeys([{ id: 42, url: "https://example.com/a" }], fakeNormalize);
+	assertEqual(migrated.source, "hn");
+	assertEqual(migrated.permalink, "https://news.ycombinator.com/item?id=42");
+});
+
+// Idempotent, because a flag write can fail after the queue write succeeds and
+// the next session will run it again.
+test("migrate: an already-keyed entry is returned untouched", () => {
+	const already = entry(1, 100);
+	assertEqual(H.migrateQueueKeys([already], fakeNormalize)[0], already);
+});
+
+test("migrate: a null or malformed queue is treated as empty", () => {
+	assertEqual(H.migrateQueueKeys(null, fakeNormalize).length, 0);
+	assertEqual(H.migrateQueueKeys(undefined, fakeNormalize).length, 0);
+});
+
+// --- serialized writes ---
+
+// Every queue write is a read-modify-write against one stored list. Two in
+// flight at once each read the list the other is about to replace, and the
+// slower save wins with the faster one's entry gone. Clicking queue down the
+// HN front page is exactly that shape (#116), so writes have to take turns.
+
+async function testAsync(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+// GM storage with its round trip: each read and write arrives a tick later,
+// which is the window the lost updates happened in.
+const slowStore = () => {
+	let stored = [];
+
+	return {
+		load: () => new Promise((r) => setTimeout(() => r(stored.slice()), 2)),
+		save: (next) => new Promise((r) => setTimeout(() => { stored = next; r(next); }, 2)),
+		read: () => stored,
+	};
+};
+
+await testAsync("writes: thirty concurrent adds all land", async () => {
+	const store = slowStore();
+	const mutate = H.serializeMutations(store.load, store.save);
+
+	await Promise.all(
+		Array.from({ length: 30 }, (_, i) =>
+			mutate((entries) => H.addToQueue(entries, story(i + 1), i + 1)),
+		),
+	);
+
+	assertEqual(store.read().length, 30);
+});
+
+await testAsync("writes: each call resolves to the list it saved", async () => {
+	const store = slowStore();
+	const mutate = H.serializeMutations(store.load, store.save);
+
+	const first = mutate((entries) => H.addToQueue(entries, story(1), 1));
+	const second = mutate((entries) => H.addToQueue(entries, story(2), 2));
+
+	assertEqual((await first).length, 1);
+	assertEqual((await second).length, 2);
+});
+
+await testAsync("writes: returning nothing writes nothing", async () => {
+	const store = slowStore();
+	const mutate = H.serializeMutations(store.load, store.save);
+
+	await mutate((entries) => H.addToQueue(entries, story(1), 1));
+	const before = store.read();
+	await mutate(() => undefined);
+
+	assertEqual(store.read(), before);
+});
+
+await testAsync("writes: a failed mutation does not jam the ones behind it", async () => {
+	const store = slowStore();
+	const mutate = H.serializeMutations(store.load, store.save);
+
+	const boom = mutate(() => { throw new Error("boom"); });
+	await mutate((entries) => H.addToQueue(entries, story(1), 1));
+
+	assertEqual(store.read().length, 1);
+	assertEqual(await boom.then(() => "resolved", () => "rejected"), "rejected");
+});
+
+test("a queue entry that was a watch placeholder renders as a plain entry", () => {
+	const entries = [{ ...story(1), watchPlaceholder: true, readAt: 5 }];
+	assertEqual(H.sortQueue(entries).length, 1);
+	assertEqual(H.unreadQueueCount(entries), 0);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

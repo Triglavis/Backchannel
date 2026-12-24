@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel source pill test</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+:root { --muted:#888; --accent:#f60; --surface:#fff; --surface-text:#111; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 62ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Extracts the real pill CSS, <code>sourcePoints</code> and
+<code>syncSourceHint</code> from the file: the front-page (⧉) pill is hidden
+until the source is enabled and its tip reveals on focus (which a mobile tap
+triggers); a slower source says so as its last point, with no marker beside its
+name. Lemmy is the row under test.
+</div>
+<pre id="out"></pre>
+<div id="panel">
+<label class="settings-option"><input data-source="lemmy" type="checkbox"><span>Lemmy <span class="op-pill">BETA</span> <span class="op-pill op-pill-front" tabindex="0" role="note" aria-label="Contributes to the front page">⧉<span class="op-pill-tip" aria-hidden="true">Contributes to the front page</span></span></span></label>
+<div class="settings-option-hint">Will send each page you visit to lemmy.world.<p class="settings-option-hint-slow">This source takes longer to fetch comments, so they may take a moment to appear.</p></div>
+</div>
+<script type="module">
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+function grab(re) { const m = src.match(re); if (!m) throw new Error("not found: " + re); return m[0]; }
+// Each pill has its own rules, so each rule is grabbed by its own selector,
+// anchored at the start of a line, and not by one nested inside another.
+const css = [
+	grab(/^\.op-pill \{[\s\S]*?\}/m),
+	grab(/^\.op-pill-front \{[\s\S]*?\}/m),
+	grab(/^\.settings-option-on \.op-pill-front \{[\s\S]*?\}/m),
+	grab(/^\.op-pill-tip \{[\s\S]*?\}/m),
+	grab(/^\.op-pill-(?:front|slow):hover \.op-pill-tip,[\s\S]*?\{[\s\S]*?\}/m),
+].join("\n");
+const style = document.createElement("style");
+style.textContent = css;
+document.head.appendChild(style);
+
+const syncSourceHint = new Function(
+	grab(/function syncSourceHint\(input\) \{[\s\S]*?\n\t\}/) + "\nreturn syncSourceHint;",
+)();
+
+const panel = document.getElementById("panel");
+const box = panel.querySelector('input[data-source="lemmy"]');
+const frontPill = panel.querySelector(".op-pill-front");
+const frontTip = frontPill.querySelector(".op-pill-tip");
+const option = panel.querySelector(".settings-option");
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let passed = 0, failed = 0;
+const lines = [];
+function test(name, fn) {
+	try { fn(); passed++; lines.push(`<span class="pass">PASS</span>  ${name}`); }
+	catch (e) { failed++; lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${e.message}`); }
+}
+function assertEqual(a, e, m) { if (a !== e) throw new Error(`${m||""} expected ${JSON.stringify(e)}, got ${JSON.stringify(a)}`); }
+
+const sourcePoints = new Function(
+	grab(/function sourcePoints\(source\) \{[\s\S]*?\n\t\}/) + "\nreturn sourcePoints;",
+)();
+
+test("a slower source says so as its last point", () => {
+	assertEqual(JSON.stringify(sourcePoints({ points: ["Federated communities"], slow: true })), JSON.stringify(["Federated communities", "Slower comment fetch source"]), "points:");
+	assertEqual(JSON.stringify(sourcePoints({ points: ["Tech, startups and science"] })), JSON.stringify(["Tech, startups and science"]), "a quick source:");
+});
+
+test("no source wears a slower-fetch marker any more", () => {
+	assertEqual(src.includes("op-pill-slow"), false, "marker in the file:");
+});
+
+test("front-page pill is hidden while the source is off", () => {
+	assertEqual(getComputedStyle(frontPill).display, "none", "display:");
+});
+
+box.checked = true;
+syncSourceHint(box);
+test("enabling the source marks its row on (settings-option-on)", () => {
+	assertEqual(option.classList.contains("settings-option-on"), true, "class:");
+});
+
+test("enabling the source reveals the front-page pill", () => {
+	assertEqual(getComputedStyle(frontPill).display, "inline-block", "display:");
+	assertEqual(frontPill.textContent.startsWith("⧉"), true, "glyph:");
+});
+
+test("the tip is hidden until hover/focus", () => {
+	assertEqual(getComputedStyle(frontTip).opacity, "0", "front opacity:");
+});
+
+frontPill.focus();
+await wait(300);
+test("focusing the front-page pill shows its tip", () => {
+	assertEqual(getComputedStyle(frontTip).opacity, "1", "opacity:");
+	assertEqual(frontPill.getAttribute("aria-label"), "Contributes to the front page", "aria-label:");
+});
+
+box.checked = false;
+syncSourceHint(box);
+test("disabling hides the front-page pill again", () => {
+	assertEqual(option.classList.contains("settings-option-on"), false, "class:");
+	assertEqual(getComputedStyle(frontPill).display, "none", "front display:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

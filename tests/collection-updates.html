@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel collection update tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"addToCollected",
+	"removeFromCollected",
+	"probeMarkChanged",
+	"collectedDue",
+	"collectedIsFresh",
+	"freshCollectedCount",
+	"arriveAtCollected",
+	"markCollectedSeen",
+	"migrateCollectedEntries",
+	"withoutLegacyPlaceholders",
+	"adoptCollectedDocuments",
+	"COLLECTED_MISS_CEILING",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const HOUR = 3600000;
+
+const page = (name) => ({
+	key: `example.com/${name}`,
+	url: `https://example.com/${name}`,
+	title: name,
+	site: "example.com",
+});
+
+const entry = (extra = {}) => ({
+	key: "example.com/a",
+	url: "https://example.com/a",
+	title: "a",
+	site: "example.com",
+	addedAt: 1000,
+	checkedAt: 0,
+	marks: {},
+	misses: 0,
+	foundAt: null,
+	seenAt: null,
+	viewedAt: null,
+	lastViewedAt: null,
+	...extra,
+});
+
+// ---- adding and removing ----
+test("collecting a page starts it unchecked, unfound and not yet viewed", () => {
+	const [added] = H.addToCollected([], page("a"), 5000);
+	assertEqual(added.key, "example.com/a");
+	assertEqual(added.addedAt, 5000);
+	assertEqual(added.checkedAt, 0);
+	assertEqual(added.foundAt, null);
+	assertEqual(added.viewedAt, null);
+	assertEqual(added.lastViewedAt, null);
+	assertEqual("unwatched" in added, false);
+});
+
+test("collecting the page that is open counts as viewing it", () => {
+	const [added] = H.addToCollected([], page("a"), 5000, { viewed: true });
+	assertEqual(added.viewedAt, 5000);
+	assertEqual(added.lastViewedAt, 5000);
+});
+
+test("collecting the same page twice is a no-op", () => {
+	const once = H.addToCollected([], page("a"), 1);
+	assertEqual(H.addToCollected(once, page("a"), 2), once);
+});
+
+test("removing drops the page and nothing else", () => {
+	const list = H.addToCollected(H.addToCollected([], page("a"), 1), page("b"), 2);
+	assertEqual(H.removeFromCollected(list, "example.com/a").map((each) => each.key).join(), "example.com/b");
+	assertEqual(H.removeFromCollected(null, "x").length, 0);
+});
+
+// ---- probe marks ----
+test("a probe mark changes only between two real values", () => {
+	assertEqual(H.probeMarkChanged(null, 3), false);
+	assertEqual(H.probeMarkChanged(3, null), false);
+	assertEqual(H.probeMarkChanged(3, 3), false);
+	assertEqual(H.probeMarkChanged(3, 4), true);
+	assertEqual(H.probeMarkChanged(0, 1), true);
+	assertEqual(H.probeMarkChanged("a", "b"), true);
+});
+
+// ---- freshness ----
+test("fresh means found after the last time it was seen", () => {
+	assertEqual(H.collectedIsFresh(entry({ foundAt: 10 })), true);
+	assertEqual(H.collectedIsFresh(entry({ foundAt: 10, seenAt: 20 })), false);
+	assertEqual(H.collectedIsFresh(entry({ foundAt: 30, seenAt: 20 })), true);
+	assertEqual(H.collectedIsFresh(entry()), false);
+	assertEqual(H.collectedIsFresh(null), false);
+});
+
+test("a saved page with the old Unwatch flag still shows new discussions", () => {
+	assertEqual(H.collectedIsFresh(entry({ foundAt: 10, unwatched: true })), true);
+	assertEqual(H.freshCollectedCount([entry({ foundAt: 10 }), entry({ key: "b", foundAt: 10, unwatched: true }), entry({ key: "c" })]), 2);
+});
+
+// ---- checks ----
+test("a never-checked page is due, and one checked within the interval is not", () => {
+	assertEqual(H.collectedDue([entry()], 10 * HOUR, HOUR).length, 1);
+	assertEqual(H.collectedDue([entry({ checkedAt: 9.5 * HOUR })], 10 * HOUR, HOUR).length, 0);
+	assertEqual(H.collectedDue([entry({ checkedAt: 9 * HOUR })], 10 * HOUR, HOUR).length, 1);
+});
+
+test("a page with an update waiting is not checked again until it is seen", () => {
+	assertEqual(H.collectedDue([entry({ foundAt: 5 })], 10 * HOUR, HOUR).length, 0);
+	assertEqual(H.collectedDue([entry({ foundAt: 5, seenAt: 6 })], 10 * HOUR, HOUR).length, 1);
+});
+
+test("imported and previously unwatched pages are checked, oldest check first", () => {
+	const due = H.collectedDue([
+		entry({ key: "recent", checkedAt: 8 * HOUR }),
+		entry({ key: "legacy", unwatched: true, checkedAt: 2 * HOUR }),
+		entry({ key: "imported", previewOnOpen: true }),
+	], 10 * HOUR, HOUR);
+	assertEqual(due.map(({ key }) => key).join(), "imported,legacy,recent");
+});
+
+test("a page that stopped answering is left alone at the ceiling", () => {
+	assertEqual(H.collectedDue([entry({ misses: H.COLLECTED_MISS_CEILING })], 10 * HOUR, HOUR).length, 0);
+	assertEqual(H.collectedDue([entry({ misses: H.COLLECTED_MISS_CEILING - 1 })], 10 * HOUR, HOUR).length, 1);
+	assertEqual(H.collectedDue(null, 1, 1).length, 0);
+});
+
+// ---- arrival ----
+test("arriving records the first view once and the last view every time", () => {
+	const first = H.arriveAtCollected([entry()], "https://example.com/a", 7000);
+	assertEqual(first.before.viewedAt, null);
+	assertEqual(first.entries[0].viewedAt, 7000);
+	assertEqual(first.entries[0].lastViewedAt, 7000);
+	const again = H.arriveAtCollected(first.entries, "https://example.com/a", 9000);
+	assertEqual(again.before.lastViewedAt, 7000);
+	assertEqual(again.entries[0].viewedAt, 7000);
+	assertEqual(again.entries[0].lastViewedAt, 9000);
+});
+
+test("a first view that was never recorded stays unknown", () => {
+	const arrived = H.arriveAtCollected([entry({ viewedAt: 0 })], "https://example.com/a", 7000);
+	assertEqual(arrived.entries[0].viewedAt, 0);
+	assertEqual(arrived.entries[0].lastViewedAt, 7000);
+});
+
+test("arriving marks a waiting update seen, and nothing else", () => {
+	const arrived = H.arriveAtCollected([entry({ foundAt: 5 }), entry({ key: "example.com/b", url: "https://example.com/b", foundAt: 5 })], "https://example.com/a/", 7000);
+	assertEqual(arrived.entries[0].seenAt, 7000);
+	assertEqual(arrived.entries[1].seenAt, null);
+	assertEqual(H.collectedIsFresh(arrived.entries[0]), false);
+});
+
+test("arriving on a page that is not collected changes nothing", () => {
+	const list = [entry()];
+	const arrived = H.arriveAtCollected(list, "https://elsewhere.test/", 7000);
+	assertEqual(arrived.entries, list);
+	assertEqual(arrived.before, null);
+});
+
+test("arriving under any address a folder goes by marks that folder viewed", () => {
+	const list = [{ key: "example.com/a", url: "https://example.com/a", addresses: ["example.com/a", "www.example.com/a"], viewedAt: null, lastViewedAt: null, foundAt: null, seenAt: null, addedAt: 1 }];
+	const arrived = H.arriveAtCollected(list, ["https://www.example.com/a"], 7000);
+	assertEqual(arrived.before?.key, "example.com/a");
+	assertEqual(arrived.entries[0].lastViewedAt, 7000);
+});
+
+// ---- mark as seen ----
+test("marking seen clears the update without counting as a view", () => {
+	const marked = H.markCollectedSeen([entry({ foundAt: 5 })], "example.com/a", 8000);
+	assertEqual(marked[0].seenAt, 8000);
+	assertEqual(marked[0].lastViewedAt, null);
+	const list = [entry()];
+	assertEqual(H.markCollectedSeen(list, "example.com/a", 8000)[0], list[0]);
+});
+
+// ---- the old store ----
+test("entries from the old store come over with their first view unknown", () => {
+	const migrated = H.migrateCollectedEntries([
+		{ key: "example.com/a", url: "https://example.com/a", addedAt: 1, checkedAt: 2, marks: { hn: 3 }, misses: 0, foundAt: 4, seenAt: 5, count: 6 },
+		null,
+		{ url: "no key" },
+	]);
+	assertEqual(migrated.length, 1);
+	assertEqual(migrated[0].viewedAt, 0);
+	assertEqual(migrated[0].lastViewedAt, 5);
+	assertEqual(migrated[0].foundAt, 4);
+	assertEqual(migrated[0].marks.hn, 3);
+	assertEqual(H.migrateCollectedEntries(null).length, 0);
+	assertEqual(H.migrateCollectedEntries({}).length, 0);
+});
+
+test("pages kept before Collection entries existed are collected, first view unknown", () => {
+	const adopted = H.adoptCollectedDocuments(
+		[{ key: "example.com/a", url: "https://example.com/a", addedAt: 9, viewedAt: 4 }],
+		[
+			{ key: "hn:1", url: "https://example.com/a", kind: "discussion", title: "A", addedAt: 5 },
+			{ key: "hn:2", url: "https://example.com/b?utm_source=x", kind: "discussion", title: "B", addedAt: 7 },
+			{ key: "hn:201", url: "https://example.com/b", kind: "comment", title: "a quote", context: "B", addedAt: 3 },
+			{ key: "x", url: "" },
+		],
+		[{ key: "HNewhere:notes:url:example.com/c", kind: "url", id: "example.com/c", url: "https://example.com/c", title: "C", updated: 11 }, { key: "HNewhere:notes:pdf:f", kind: "pdf", id: "f" }],
+		100,
+	);
+	assertEqual(adopted.map((entry) => entry.key).join(), "example.com/a,example.com/b,example.com/c");
+	assertEqual(adopted[0].viewedAt, 4);
+	const b = adopted[1];
+	assertEqual(b.addedAt, 3);
+	assertEqual(b.title, "B");
+	assertEqual(b.viewedAt, 0);
+	assertEqual(b.foundAt, null);
+	assertEqual(adopted[2].addedAt, 11);
+	assertEqual(H.adoptCollectedDocuments(null, null, null, 1).length, 0);
+});
+
+test("queue entries the old watch list made are dropped; queued ones stay", () => {
+	const kept = H.withoutLegacyPlaceholders([{ key: "a", watchPlaceholder: true }, { key: "b" }, null]);
+	assertEqual(kept.map((each) => each.key).join(), "b");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

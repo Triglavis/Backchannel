@@ -75,6 +75,7 @@ function rowFor(page, title) {
 }
 
 async function clickView(page, view) {
+	if (page.viewportSize().width <= 700) await page.locator("#app-show-sidebar").tap();
 	await page.locator(`#app-rail [data-app-view="${view}"]`).click();
 }
 
@@ -83,6 +84,8 @@ test("Collection labels saved articles using cached feed topics and headline ter
 	try {
 		const { page } = app;
 		await page.goto("https://backchnnl.app/");
+		assert(await waitFor(() => app.requests.some(({ url }) => url === related.url)), "Front Pages asks for the previews of its own rows first");
+		const before = app.requests.length;
 		await clickView(page, "collection");
 		const body = page.locator("#app-list-body");
 		const metadataRow = rowFor(page, metadataOnly.title);
@@ -110,8 +113,8 @@ test("Collection labels saved articles using cached feed topics and headline ter
 		assert.equal(await body.getByRole("link", { name: sports.title }).count(), 0);
 
 		assert.equal(await body.getByText("Related coverage", { exact: true }).count(), 0);
-		const requests = app.requests.map(({ url }) => url);
-		assert(!requests.some((url) => url.startsWith(original.url) || url.startsWith(related.url)), "tags use local metadata");
+		const requests = app.requests.slice(before).map(({ url }) => url);
+		assert(!requests.some((url) => url.startsWith(original.url) || url.startsWith(related.url)), "tags use local metadata: " + requests.join(" "));
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -153,7 +156,8 @@ test("Reader shows related links between an embedded article and the queue", asy
 		assert.equal(await coverage.getByRole("link", { name: related.title, exact: true }).count(), 0, "the old coverage clears when switching articles");
 
 		await clickView(page, "all");
-		await page.getByRole("button", { name: "Unread only", exact: true }).click();
+		await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+		await page.getByRole("menuitemradio", { name: "All items", exact: true }).click();
 		await story.locator(".browse-title-link").waitFor();
 		await story.locator(".browse-comments-total").click();
 		await discussion.locator('.comment[data-comment-id="hn:926000"]').getByText("Comment 1 on " + original.title).waitFor();

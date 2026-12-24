@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel reader: where the article list sits, and the split</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["appListVisible", "applyAppSplit"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { appListVisible, applyAppSplit };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+await test("desktop Timeline visibility follows the explicit choice", () => {
+	assertEqual(api.appListVisible(false, false), true);
+	assertEqual(api.appListVisible(false, true), false);
+	assertEqual(api.appListVisible(false), true);
+});
+
+await test("the phone Timeline stays available regardless of the desktop choice", () => {
+	assertEqual(api.appListVisible(true, false), true);
+	assertEqual(api.appListVisible(true, true), true);
+});
+
+const fakeApp = () => ({ style: { values: {}, setProperty(name, value) { this.values[name] = value; } } });
+
+await test("a split sets the article's share of the column, to three places", () => {
+	const app = fakeApp();
+
+	assertEqual(api.applyAppSplit(app, 0.6), 0.6);
+	assertEqual(app.style.values["--app-split"], "0.6");
+	assertEqual(api.applyAppSplit(app, 0.48456), 0.485);
+	assertEqual(app.style.values["--app-split"], "0.485");
+});
+
+await test("a split is held between a fifth and four fifths", () => {
+	const app = fakeApp();
+
+	assertEqual(api.applyAppSplit(app, 0.05), 0.2);
+	assertEqual(app.style.values["--app-split"], "0.2");
+	assertEqual(api.applyAppSplit(app, 1.4), 0.8);
+	assertEqual(app.style.values["--app-split"], "0.8");
+});
+
+await test("anything but a number leaves the split alone", () => {
+	const app = fakeApp();
+
+	for (const value of [null, undefined, "0.5", NaN, Infinity, {}]) {
+		assertEqual(api.applyAppSplit(app, value), null, `${String(value)}: `);
+	}
+
+	assertEqual(api.applyAppSplit(null, 0.5), null, "no app: ");
+	assertEqual(Object.keys(app.style.values).length, 0, "nothing set: ");
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

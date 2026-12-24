@@ -3,12 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test runner.test.mjs contracts.test.mjs && node run.mjs && node comment-capture/run.mjs",
+    "test": "npm run test:core && node comment-capture/run.mjs",
+    "test:core": "python3 ../scripts/browser-account.py --check && node --test runner.test.mjs contracts.test.mjs disclosures.test.mjs equivalency/*.test.mjs && node run.mjs",
     "test:account": "node --test contracts.test.mjs && node --test --test-name-pattern=\"Account sync uploads a private snapshot\" comment-capture/account-sync.test.mjs",
     "test:capture": "node comment-capture/run.mjs",
-    "test:slow": "node --test runner.test.mjs contracts.test.mjs && node run.mjs --all && node comment-capture/run.mjs"
+    "test:slow": "python3 ../scripts/browser-account.py --check && node --test runner.test.mjs contracts.test.mjs disclosures.test.mjs equivalency/*.test.mjs && node run.mjs --all && node comment-capture/run.mjs"
   },
   "devDependencies": {
+    "pdfjs-dist": "6.2.108",
     "playwright": "^1.62.1"
   }
 }

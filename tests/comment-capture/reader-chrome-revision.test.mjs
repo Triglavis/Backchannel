@@ -27,7 +27,7 @@ test('desktop Discussion shows the mobile total to the right and follows the sel
   });
   assert(geometry.badgeLeft>=geometry.iconRight+3,'the total sits beside the icon');
   assert(geometry.badgeRight<=geometry.buttonRight&&geometry.badgeHeight>0,'the count fits its hit target');
-  const buttons=await app.page.locator('#app-list-sync, #app-mark-read, #app-discussion-meta .page-header-disclosure').evaluateAll(nodes=>nodes.map(node=>{
+  const buttons=await app.page.locator('#app-mark-read, #app-discussion-meta .page-header-disclosure').evaluateAll(nodes=>nodes.map(node=>{
    const {width,height}=node.getBoundingClientRect(),style=getComputedStyle(node);
    const radius=style.borderTopLeftRadius;
    return{id:node.id||node.className,rounded:radius==='50%'||parseFloat(radius)>=Math.min(width,height)/2,color:style.borderTopColor,border:style.borderTopWidth};
@@ -35,7 +35,7 @@ test('desktop Discussion shows the mobile total to the right and follows the sel
   for(const button of buttons){
    assert(button.rounded,`${button.id} is circular or pill-shaped`);
    assert.equal(button.border,'1px');
-   assert.equal(button.color,'rgb(214, 214, 214)');
+   assert.equal(button.color, buttons[0].color, 'Timeline and Discussion share the glass border');
   }
   await app.page.locator('#app-list-body .browse-title-link').filter({hasText:STORIES[7].title}).first().click();
   assert(await waitFor(async()=>await desktop.textContent()==='3',4000),'the count follows the next story');
@@ -102,10 +102,10 @@ test('Next in queue scrolls into view after the full embedded article',{timeout:
  }finally{await app.browser.close()}
 });
 
-test('Aa opens the current original page without an external button in the chin',{timeout:20000},async()=>{
+test('Aa opens the current original page without an external button in the toolbar',{timeout:20000},async()=>{
  const app=await ready();
  try{
-  assert.equal(await app.page.locator('#app-chin [aria-label="Open the original page"]').count(),0,'the chin no longer has an external action');
+  assert.equal(await app.page.locator('#app-article-controls [aria-label="Open the original page"]').count(),0,'the toolbar no longer has an external action');
   await app.page.locator('#app-view-toggle').click();
   const original=app.page.locator('#app-view-menu a').filter({hasText:'Open the original page'});
   assert.equal(await original.count(),1,'Style includes an original-page link');
@@ -123,7 +123,7 @@ test('Front Pages kebab opens its own original page while another article stays 
  const app=await ready();
  try{
   const row=app.page.locator('#app-list-body .browse-row').filter({has:app.page.locator('.browse-title-link').filter({hasText:STORIES[7].title})}).first();
-  await row.locator('.browse-more').click();
+  await row.click({button:'right'});
   const original=app.page.locator('#app-row-menu a').filter({hasText:'Open in new tab'});
   assert.equal(await original.count(),1,'the row menu provides a native original-page link');
   assert.equal(await original.getAttribute('href'),STORIES[7].url);
@@ -162,8 +162,8 @@ test('keyboard users enter both article menus and return to their openers',{time
   assert(reached,'Tab reaches the original-page link through the actual Style controls');
   await app.page.keyboard.press('Escape');
   assert(await style.evaluate(node=>node.getRootNode().activeElement===node));
-  const more=app.page.locator('#app-list-body .browse-more').first();
-  await more.focus();await app.page.keyboard.press('Enter');
+  const more=app.page.locator('#app-list-body .browse-title-link').first();
+  await more.press('Shift+F10');
   const menu=app.page.locator('#app-row-menu');
   assert(await menu.evaluate(node=>node.querySelector('[role="menuitem"]')===node.getRootNode().activeElement),'the row menu starts at its first item');
   await app.page.keyboard.press('End');
@@ -180,7 +180,7 @@ test('middle-clicking a row original preserves its discussion context and dismis
  const app=await ready();
  try{
   const row=app.page.locator('#app-list-body .browse-row').filter({has:app.page.locator('.browse-title-link').filter({hasText:STORIES[7].title})}).first();
-  await row.locator('.browse-more').click();
+  await row.click({button:'right'});
   const link=app.page.locator('#app-row-menu a');
   const [tab]=await Promise.all([app.context.waitForEvent('page',{timeout:2500}),link.click({button:'middle'})]);
   await tab.waitForURL(STORIES[7].url);await tab.close();
@@ -190,23 +190,24 @@ test('middle-clicking a row original preserves its discussion context and dismis
  }finally{await app.browser.close()}
 });
 
-test('an article menu keeps a temporary Front Pages preview open until its focus leaves',{timeout:15000},async()=>{
+test('the Timeline stays visible after focus leaves an article menu',{timeout:15000},async()=>{
  const app=await launchApp({sharedStore:true,viewport:{width:1100,height:950},settings,values:{'HNewhere:app_panes':{list:false,discussion:true}}});
  try{
   await app.page.goto('https://backchnnl.app/');
   assert(await waitFor(async()=>!await app.page.locator('#app-list').isVisible(),2000),'the saved collapsed preference has loaded');
   await app.page.locator('#app-rail [data-app-view="source:hn"]').click();
-  assert(await waitFor(()=>app.page.locator('#app').evaluate(node=>!node.classList.contains('list-moving')),2000),'the rail preview finishes opening before keyboard activation');
-  const more=app.page.locator('#app-list-body .browse-more').first();
-  await more.focus();await app.page.keyboard.press('Enter');
+  assert(await waitFor(()=>app.page.locator('#app').evaluate(node=>!node.classList.contains('list-moving')),2000),'the Timeline finishes opening before keyboard activation');
+  const more=app.page.locator('#app-list-body .browse-title-link').first();
+  await more.press('Shift+F10');
   assert(await app.page.locator('#app-row-menu').evaluate(node=>node.contains(node.getRootNode().activeElement)));
   await app.page.mouse.move(1000,400);await app.page.waitForTimeout(500);
-  assert.equal(await app.page.locator('#app-list').isVisible(),true,'the associated menu holds the temporary panel open');
+  assert.equal(await app.page.locator('#app-list').isVisible(),true,'the associated menu holds the Timeline open');
   await app.page.keyboard.press('Escape');
   assert(await more.evaluate(node=>node.getRootNode().activeElement===node));
-  await app.page.locator('#app-toggle-list').focus();
-  assert(await waitFor(async()=>!await app.page.locator('#app-list').isVisible(),2000),'leaving the menu and panel lets the preview collapse');
-  assert.equal(app.store.get('HNewhere:app_panes').list,false,'using the menu does not pin the temporary panel');
+  await app.page.locator('#app-toggle-sidebar').focus();
+  await app.page.waitForTimeout(600);
+  assert(await app.page.locator('#app-list').isVisible());
+  assert.equal(app.store.get('HNewhere:app_panes').list,true);
   assert.deepEqual(app.errors,[]);
  }finally{await app.browser.close()}
 });
@@ -214,7 +215,7 @@ test('an article menu keeps a temporary Front Pages preview open until its focus
 test('a resized Discussion stays beside the article throughout Front Pages motion',{timeout:20000},async()=>{
  const app=await ready(1336);
  try{
-  await app.page.locator('#app-toggle-list').click();
+  await app.page.keyboard.press('[');
   assert(await waitFor(()=>app.page.locator('#app').evaluate(node=>!node.classList.contains('list-moving')),2000));
   const handle=await app.page.locator('#panel #resize-handle').boundingBox();
   await app.page.mouse.move(handle.x+handle.width/2,handle.y+100);await app.page.mouse.down();
@@ -224,7 +225,7 @@ test('a resized Discussion stays beside the article throughout Front Pages motio
   const frames=await app.page.locator('#app').evaluate(async node=>{
    const root=node.getRootNode(),start=performance.now(),frames=[];
    const record=()=>{const article=root.querySelector('#app-article').getBoundingClientRect(),panel=root.querySelector('#panel').getBoundingClientRect();frames.push({article:article.width,gap:panel.left-article.right})};
-   record();root.querySelector('#app-toggle-list').click();
+   record();document.dispatchEvent(new KeyboardEvent('keydown',{key:'[',code:'BracketLeft',bubbles:true,cancelable:true}));
    await new Promise(resolve=>{const tick=()=>{record();if(performance.now()-start<360)requestAnimationFrame(tick);else resolve()};requestAnimationFrame(tick)});
    return frames;
   });
@@ -238,7 +239,7 @@ test('panel reversals and concurrent toggles settle to the latest state after re
  const app=await ready();
  try{
   await app.page.locator('#app').evaluate(async node=>{
-   const root=node.getRootNode(),click=pane=>root.querySelector('#app-toggle-'+pane).click(),frame=()=>new Promise(requestAnimationFrame);
+   const root=node.getRootNode(),click=pane=>pane==='list'?document.dispatchEvent(new KeyboardEvent('keydown',{key:'[',code:'BracketLeft',bubbles:true,cancelable:true})):root.querySelector('#app-toggle-discussion').click(),frame=()=>new Promise(requestAnimationFrame);
    click('list');click('discussion');await frame();await frame();click('list');click('discussion');await frame();await frame();click('list');
   });
   await app.page.setViewportSize({width:1100,height:950});
@@ -246,7 +247,7 @@ test('panel reversals and concurrent toggles settle to the latest state after re
   assert.equal(await app.page.locator('#app-list').isVisible(),false,'the last list request remains closed');
   assert.equal(await app.page.locator('#panel').isVisible(),true,'the last discussion request remains open');
   const before=await app.page.locator('#panel').boundingBox();
-  await app.page.locator('#app-toggle-list').click();
+  await app.page.keyboard.press('[');
   assert(await waitFor(()=>app.page.locator('#app').evaluate(node=>!node.classList.contains('list-moving')),2000));
   const after=await app.page.locator('#panel').boundingBox();
   assert.equal(after.height,before.height,'the Discussion split survives list reversals and resize');
@@ -262,7 +263,7 @@ test('reduced motion changes both panel layouts immediately',{timeout:15000},asy
   const states=await app.page.locator('#app').evaluate(node=>{
    const root=node.getRootNode(),states=[];
    for(const pane of ['list','discussion'])for(const hidden of [true,false]){
-    root.querySelector('#app-toggle-'+pane).click();
+    pane==='list'?document.dispatchEvent(new KeyboardEvent('keydown',{key:'[',code:'BracketLeft',bubbles:true,cancelable:true})):root.querySelector('#app-toggle-discussion').click();
     states.push({pane,hidden:node.classList.contains(pane+'-hidden'),moving:node.classList.contains(pane+'-moving'),want:hidden});
    }
    return states;
@@ -276,7 +277,7 @@ for(const width of [1600,1100])test(`${width}px built-in Reader clips the outer 
  const app=await ready(width,STORIES[1]);
  try{
   assert(await waitFor(async()=>await app.page.locator('#app-article-body').getAttribute('data-mode')==='reader',8000));
-  await app.page.locator('#app-toggle-list').click();
+  await app.page.keyboard.press('[');
   assert(await waitFor(()=>app.page.locator('#app').evaluate(node=>node.classList.contains('list-hidden')&&!node.classList.contains('list-moving')),2000));
   const box=await app.page.locator('#app-reading').boundingBox();
   const corner=await app.page.screenshot({clip:{x:box.x,y:box.y,width:2,height:2},animations:'disabled'});
@@ -298,7 +299,7 @@ for(const width of [1600,1100])test(`${width}px panel motion keeps article layou
     const previous=new Set(paneAnimations()),frames=[];
     const record=fraction=>{const {x,width,height}=article.getBoundingClientRect();frames.push({fraction,x,width,height})};
     record(0);
-    root.querySelector('#app-toggle-'+pane).click();
+    pane==='list'?document.dispatchEvent(new KeyboardEvent('keydown',{key:'[',code:'BracketLeft',bubbles:true,cancelable:true})):root.querySelector('#app-toggle-discussion').click();
     const animations=paneAnimations().filter(animation=>!previous.has(animation));
     if(!animations.length)throw new Error(`No animation started for ${pane}`);
 

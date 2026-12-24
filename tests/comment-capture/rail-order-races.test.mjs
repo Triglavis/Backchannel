@@ -18,7 +18,7 @@ test('a delayed source refresh preserves a rail reorder completed after its sett
   try{
     await ready(app);
     await app.page.locator('#settings-toggle').click();
-    await app.page.locator('[data-settings-section="sources"]').click();
+    await app.page.locator('[data-settings-section="content"]').click();
     await app.page.evaluate(()=>{
       const get=GM.getValue;
       GM.getValue=async(...args)=>{

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hostile</title><meta http-equiv="refresh" content="0;url=javascript:window.__pwned='meta'"></head>
+<body>
+<article>
+<h1>Hostile</h1>
+<p onclick="window.__pwned='onclick'" style="background:url(javascript:alert(1))">This paragraph carries an inline handler and a hostile style, and both have to be gone before the tree ever touches the page, while the text itself survives untouched.</p>
+<img src="x" onerror="window.__pwned='onerror'">
+<img src="https://img.example.com/a.png" onload="window.__pwned='onload'" alt="kept">
+<p><a href="javascript:window.__pwned='href'">a scripted link</a> and <a href="https://example.com/ok" onmouseover="window.__pwned='hover'">a real one</a>.</p>
+<svg onload="window.__pwned='svg'"><circle r="4"></circle></svg>
+<iframe srcdoc="<script>parent.__pwned='srcdoc'</script>"></iframe>
+<form action="https://evil.example.org/"><input name="q"><button>go</button></form>
+<object data="https://evil.example.org/x.swf"></object>
+<p>Enough closing text to keep the extracted article above the reading threshold even after everything hostile has been stripped out of it.</p>
+</article>
+</body>
+</html>

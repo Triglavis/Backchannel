@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere comment quote-wrapping tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#fixture { position: absolute; left: -99999px; width: 600px; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<div id="fixture" aria-hidden="true"></div>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"normalizeSearchText",
+	"buildTextIndex",
+	"createRangeFromMatch",
+	"findNormalizedOccurrences",
+	"findRangeInRoot",
+	"wrapInlineCommentQuote",
+	"foldQuoteBlocks",
+	"readQuotationWrapper",
+	"wrapLooseCommentText",
+	"extractTextWithBreaks",
+	"decorateSidebarMatches",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+// no-store, or the browser happily serves a cached userscript and the suite
+// silently reports on code you are no longer editing.
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+// Failure messages quote comment markup, so they must be escaped or the report
+// renders the tags instead of showing them.
+function escape(text) {
+	return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${escape(name)}\n        ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message || "assertion failed");
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const host = document.getElementById("fixture");
+
+function fixtureFromHTML(html) {
+	host.innerHTML = `<div class="text">${html}</div>`;
+	return host.querySelector(".text");
+}
+
+function needleFor(text) {
+	return H.normalizeSearchText(text).text;
+}
+
+// Verbatim `text` for https://news.ycombinator.com/item?id=49114439, straight from
+// the Firebase item API. Two `>` quote lines split across HN's unclosed <p>, which
+// is the exact shape that used to come out of the sidebar shredded.
+const DEERGOMOO = `&gt; As for documentation, I&#x27;ve found this simple instruction to vastly improve LLMs&#x27; output:<p>&gt; Never write READMEs, docstrings, or comments. I will write those myself later. And yes, I really mean this.<p>This is quite validating as I came to the exact same conclusion myself.`;
+
+// Spans the <p> boundary: `>` and the paragraph break both normalize to a single
+// space, so the two quote lines look contiguous to the matcher.
+const CROSS_BLOCK_QUOTE =
+	"As for documentation, I've found this simple instruction to vastly improve LLMs' output: Never write READMEs, docstrings, or comments.";
+
+// --- smoke ---
+
+test("smoke: findRangeInRoot resolves a needle inside one paragraph", () => {
+	const root = fixtureFromHTML("<p>Alpha beta gamma.</p>");
+	const range = H.findRangeInRoot(root, needleFor("beta"), false);
+	assertEqual(range?.toString(), "beta");
+});
+
+test("smoke: wrapInlineCommentQuote wraps a single-paragraph range in a span", () => {
+	const root = fixtureFromHTML("<p>Alpha beta gamma.</p>");
+	const range = H.findRangeInRoot(root, needleFor("beta"), false);
+	const wrapper = H.wrapInlineCommentQuote(range, () => {});
+	assertEqual(wrapper?.tagName, "SPAN");
+	assertEqual(wrapper.textContent, "beta");
+	assertEqual(root.querySelectorAll("p").length, 1);
+});
+
+// --- the block-spanning bail-out ---
+
+test("a quote candidate really can span an HN paragraph break", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	assert(
+		H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false),
+		"fixture no longer produces a cross-paragraph range; the regression it guards is untestable",
+	);
+});
+
+test("bailing out of a block-spanning range leaves the comment HTML untouched", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const before = root.innerHTML;
+	const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+
+	assertEqual(H.wrapInlineCommentQuote(range, () => {}), null, "expected a bail-out;");
+	assertEqual(root.innerHTML, before, "comment markup was rewritten by the bail-out;");
+});
+
+test("bailing out does not multiply the paragraphs", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const before = root.querySelectorAll("p").length;
+	const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+
+	H.wrapInlineCommentQuote(range, () => {});
+	assertEqual(root.querySelectorAll("p").length, before, "paragraph count changed;");
+});
+
+test("bailing out never nests a paragraph inside a paragraph", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+
+	H.wrapInlineCommentQuote(range, () => {});
+	assertEqual(root.querySelectorAll("p p").length, 0, "found a nested paragraph;");
+});
+
+test("bailing out preserves the comment's text exactly", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const before = root.textContent;
+	const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+
+	H.wrapInlineCommentQuote(range, () => {});
+	assertEqual(root.textContent, before, "comment text changed;");
+});
+
+test("bailing out leaves each quote line whole rather than shredding it", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+
+	H.wrapInlineCommentQuote(range, () => {});
+
+	const second = root.querySelectorAll("p")[0];
+	assertEqual(
+		second?.textContent.trim(),
+		"> Never write READMEs, docstrings, or comments. I will write those myself later. And yes, I really mean this.",
+		"quote line was split;",
+	);
+});
+
+test("a repeated bail-out is still non-destructive", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const before = root.innerHTML;
+
+	for (let attempt = 0; attempt < 3; attempt += 1) {
+		const range = H.findRangeInRoot(root, needleFor(CROSS_BLOCK_QUOTE), false);
+		assert(range, `range vanished on attempt ${attempt + 1}`);
+		H.wrapInlineCommentQuote(range, () => {});
+	}
+
+	assertEqual(root.innerHTML, before, "markup drifted across repeated passes;");
+});
+
+// --- the wrap that should still happen ---
+
+test("an inline range inside one paragraph of a multi-paragraph comment still wraps", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const range = H.findRangeInRoot(root, needleFor("I will write those myself later"), false);
+	const wrapper = H.wrapInlineCommentQuote(range, () => {});
+
+	assertEqual(wrapper?.tagName, "SPAN");
+	assertEqual(wrapper.textContent, "I will write those myself later");
+	assertEqual(root.querySelectorAll("p").length, 2, "paragraph count changed;");
+	assertEqual(root.querySelectorAll("p p").length, 0, "found a nested paragraph;");
+});
+
+test("wrapping keeps the surrounding quote line intact", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	const range = H.findRangeInRoot(root, needleFor("I will write those myself later"), false);
+
+	H.wrapInlineCommentQuote(range, () => {});
+	assertEqual(
+		root.querySelectorAll("p")[0].textContent.trim(),
+		"> Never write READMEs, docstrings, or comments. I will write those myself later. And yes, I really mean this.",
+	);
+});
+
+test("a wrapped range is clickable", () => {
+	const root = fixtureFromHTML("<p>Alpha beta gamma.</p>");
+	const range = H.findRangeInRoot(root, needleFor("beta"), false);
+	let fired = 0;
+	const wrapper = H.wrapInlineCommentQuote(range, () => { fired += 1; });
+
+	wrapper.click();
+	assertEqual(fired, 1);
+	assertEqual(wrapper.getAttribute("role"), "button");
+	assertEqual(wrapper.tabIndex, 0);
+});
+
+// --- folding HN's `>` convention into real quote blocks ---
+
+// HN has no quote syntax: commenters prefix a line with `>` and HN renders the
+// marker literally. foldQuoteBlocks turns consecutive marked lines into one
+// <blockquote>, which is what makes them clickable and collapsible.
+function folded(html) {
+	const root = fixtureFromHTML(html);
+	H.foldQuoteBlocks(root);
+	return root;
+}
+
+test("a leading quote line becomes a blockquote", () => {
+	const root = folded("&gt; quoted line<p>a reply");
+	assertEqual(root.querySelectorAll("blockquote").length, 1);
+});
+
+test("the quote marker is stripped from the folded line", () => {
+	const root = folded("&gt; quoted line<p>a reply");
+	assertEqual(root.querySelector("blockquote").textContent.trim(), "quoted line");
+});
+
+test("text outside the quote stays outside the blockquote", () => {
+	const root = folded("&gt; quoted line<p>a reply");
+	assertEqual(root.querySelector("blockquote").textContent.includes("a reply"), false);
+	assertEqual(root.textContent.includes("a reply"), true);
+});
+
+test("consecutive quote lines merge into one blockquote", () => {
+	const root = folded("&gt; one<p>&gt; two<p>a reply");
+	assertEqual(root.querySelectorAll("blockquote").length, 1);
+});
+
+test("each quote line stays its own paragraph inside the blockquote", () => {
+	const root = folded("&gt; one<p>&gt; two<p>a reply");
+	const paragraphs = [...root.querySelector("blockquote").children];
+	assertEqual(paragraphs.length, 2);
+	assertEqual(paragraphs[0].textContent.trim(), "one");
+	assertEqual(paragraphs[1].textContent.trim(), "two");
+});
+
+test("quote runs separated by a reply become separate blockquotes", () => {
+	const root = folded("&gt; one<p>a reply<p>&gt; two<p>another reply");
+	assertEqual(root.querySelectorAll("blockquote").length, 2);
+});
+
+test("a quote in the middle of a comment folds", () => {
+	const root = folded("an intro<p>&gt; quoted<p>a reply");
+	assertEqual(root.querySelectorAll("blockquote").length, 1);
+	assertEqual(root.querySelector("blockquote").textContent.trim(), "quoted");
+	assertEqual(root.textContent.includes("an intro"), true);
+});
+
+test("a nested >> line becomes a blockquote inside the outer one", () => {
+	const root = folded("&gt; outer<p>&gt;&gt; inner<p>a reply");
+	const outer = root.querySelector("blockquote");
+	const inner = outer.querySelector("blockquote");
+	assert(inner, "no nested blockquote");
+	assertEqual(inner.textContent.trim(), "inner");
+	assertEqual(root.querySelectorAll("blockquote").length, 2);
+});
+
+test("inline markup inside a quote line is preserved", () => {
+	const root = folded('&gt; see <a href="https://example.com">this</a><p>a reply');
+	const link = root.querySelector("blockquote a");
+	assert(link, "link did not survive folding");
+	assertEqual(link.textContent, "this");
+});
+
+test("a pre block whose lines start with > is left alone", () => {
+	const root = folded("<pre><code>&gt; git status\n&gt; git diff</code></pre><p>a reply");
+	assertEqual(root.querySelectorAll("blockquote").length, 0);
+	assert(root.querySelector("pre"), "pre was destroyed");
+});
+
+test("a comment with no quote lines is left byte-identical", () => {
+	const html = "<p>plain text</p><p>more text</p>";
+	const root = fixtureFromHTML(html);
+	const before = root.innerHTML;
+	H.foldQuoteBlocks(root);
+	assertEqual(root.innerHTML, before);
+});
+
+test("an empty quote line is dropped rather than folded as a blank paragraph", () => {
+	const root = folded("&gt; one<p>&gt;<p>&gt; two");
+	assertEqual(root.querySelectorAll("blockquote").length, 1);
+	assertEqual(root.querySelector("blockquote").children.length, 2);
+});
+
+test("folding twice is the same as folding once", () => {
+	const root = fixtureFromHTML(DEERGOMOO);
+	H.foldQuoteBlocks(root);
+	const once = root.innerHTML;
+	H.foldQuoteBlocks(root);
+	assertEqual(root.innerHTML, once);
+});
+
+// Stripping the markers removes characters that were separating words by
+// accident, so folding must not leave the scorer reading "onetwo" as one term.
+test("folding keeps quote lines separate in the text the scorer reads", () => {
+	const root = fixtureFromHTML("&gt; one<p>&gt; two<p>a reply");
+	H.foldQuoteBlocks(root);
+	assertEqual(
+		H.extractTextWithBreaks(root).replace(/\s+/g, " ").trim(),
+		"one two a reply",
+	);
+});
+
+test("folding keeps the last quoted word off the first word of the reply", () => {
+	const root = folded(DEERGOMOO);
+	const text = H.extractTextWithBreaks(root).replace(/\s+/g, " ");
+	assertEqual(text.includes("mean this. This is quite validating"), true);
+});
+
+test("deergomoo's comment folds to one blockquote of two lines", () => {
+	const root = folded(DEERGOMOO);
+	const quotes = root.querySelectorAll("blockquote");
+	assertEqual(quotes.length, 1);
+	assertEqual(quotes[0].children.length, 2);
+	assertEqual(
+		quotes[0].children[1].textContent.trim(),
+		"Never write READMEs, docstrings, or comments. I will write those myself later. And yes, I really mean this.",
+	);
+});
+
+test("deergomoo's reply text stays outside the quote", () => {
+	const root = folded(DEERGOMOO);
+	assertEqual(
+		root.querySelector("blockquote").textContent.includes("This is quite validating"),
+		false,
+	);
+	assertEqual(root.textContent.includes("This is quite validating"), true);
+});
+
+// --- anchoring a discussion to the text it quotes ---
+
+// The mental model is Google Docs: a comment is anchored to the passage someone
+// selected. So the anchor should be the quoted line, and the enclosing block
+// only when the quote genuinely spans more than one line.
+function controllerFor(textElement, quotes) {
+	return {
+		focusGroup() {},
+		groups: quotes.map((quote, index) => ({
+			key: `group-${index}`,
+			comments: [
+				{
+					commentId: `comment-${index}`,
+					textElement,
+					quoteNormalized: needleFor(quote),
+				},
+			],
+		})),
+	};
+}
+
+const QUOTE_LINE_TWO =
+	"Never write READMEs, docstrings, or comments. I will write those myself later. And yes, I really mean this";
+
+const QUOTE_BOTH_LINES =
+	"As for documentation, I've found this simple instruction to vastly improve LLMs' output " +
+	QUOTE_LINE_TWO;
+
+test("a quote covering one line anchors to that line, not the whole block", () => {
+	const root = folded(DEERGOMOO);
+	H.decorateSidebarMatches(controllerFor(root, [QUOTE_LINE_TWO]));
+
+	const quote = root.querySelector("blockquote");
+	assertEqual(quote.dataset.hnewhereQuoteBlock, undefined, "block was claimed;");
+	assert(quote.querySelector("[data-hnewhere-quote-link='1']"), "no inline anchor");
+});
+
+test("the anchored line is the one that was quoted", () => {
+	const root = folded(DEERGOMOO);
+	H.decorateSidebarMatches(controllerFor(root, [QUOTE_LINE_TWO]));
+
+	const anchor = root.querySelector("[data-hnewhere-quote-link='1']");
+	assertEqual(anchor.textContent, QUOTE_LINE_TWO);
+});
+
+test("a quote spanning both lines falls back to the enclosing block", () => {
+	const root = folded(DEERGOMOO);
+	H.decorateSidebarMatches(controllerFor(root, [QUOTE_BOTH_LINES]));
+
+	const quote = root.querySelector("blockquote");
+	assertEqual(quote.dataset.hnewhereQuoteBlock, "1", "block was not claimed;");
+	assertEqual(quote.getAttribute("role"), "button");
+});
+
+test("two discussions quoting different lines get one anchor each", () => {
+	const root = folded(DEERGOMOO);
+	H.decorateSidebarMatches(
+		controllerFor(root, [
+			"As for documentation, I've found this simple instruction to vastly improve LLMs' output",
+			QUOTE_LINE_TWO,
+		]),
+	);
+
+	const anchors = [...root.querySelectorAll("[data-hnewhere-quote-link='1']")];
+	assertEqual(anchors.length, 2);
+	assertEqual(root.querySelector("blockquote").dataset.hnewhereQuoteBlock, undefined);
+});
+
+test("anchoring never rewrites the comment's markup", () => {
+	const root = folded(DEERGOMOO);
+	const before = root.textContent;
+	H.decorateSidebarMatches(controllerFor(root, [QUOTE_LINE_TWO, QUOTE_BOTH_LINES]));
+	assertEqual(root.textContent, before);
+});
+
+// --- quoting without the `>` marker ---
+//
+// HN has no quote syntax, so `>` is a convention rather than markup, and plenty of
+// commenters reach for quotation marks instead. Those arrived styled like the
+// commenter's own words. "Wholly enclosed" is the whole test, and what it has to
+// hold off is ordinary quoting inside a sentence.
+
+test("a paragraph that is entirely one quotation folds", () => {
+	const root = looseRoot("“Even thinking is a sneaky way of escaping.”<p>Profound.");
+	H.foldQuoteBlocks(root);
+	assertEqual(root.querySelector("blockquote").textContent.trim(),
+		"Even thinking is a sneaky way of escaping.", "marks should be stripped");
+});
+
+test("straight quotes and guillemets fold the same way", () => {
+	for (const [open, close] of [['"', '"'], ["«", "»"]]) {
+		const root = looseRoot(`${open}A whole quoted sentence here.${close}<p>Reply.`);
+		H.foldQuoteBlocks(root);
+		assertEqual(root.querySelector("blockquote")?.textContent.trim(),
+			"A whole quoted sentence here.", `${open}${close} did not fold`);
+	}
+});
+
+test("quoting inside a sentence is left alone", () => {
+	for (const html of [
+		"I think “move fast” is a terrible motto.<p>More.",
+		"“Move fast and break things” is a terrible motto.<p>More.",
+		"“A” and “B” are both wrong.<p>More.",
+	]) {
+		const root = looseRoot(html);
+		H.foldQuoteBlocks(root);
+		assertEqual(root.querySelector("blockquote"), null, `wrongly folded: ${html}`);
+	}
+});
+
+test("an apostrophe is not a quotation mark", () => {
+	const root = looseRoot("It isn't a quote, it's just Bob's comment.<p>More.");
+	H.foldQuoteBlocks(root);
+	assertEqual(root.querySelector("blockquote"), null);
+});
+
+test("a `>` line carrying quotation marks keeps the marks", () => {
+	// The `>` is HN's markup and comes off; the marks are the commenter's own text.
+	const root = looseRoot("&gt; “A quoted line.”<p>Reply.");
+	H.foldQuoteBlocks(root);
+	assertEqual(root.querySelector("blockquote").textContent.trim(), "“A quoted line.”");
+});
+
+test("inline tags inside a quoted paragraph survive the fold", () => {
+	const root = looseRoot('“See <a href="#">this page</a> for details.”<p>Reply.');
+	H.foldQuoteBlocks(root);
+	const bq = root.querySelector("blockquote");
+	assertEqual(bq.querySelectorAll("a").length, 1);
+	assertEqual(bq.textContent.trim(), "See this page for details.");
+});
+
+test("readQuotationWrapper reports the marks it would strip", () => {
+	const wrapper = (text) => JSON.stringify(H.readQuotationWrapper(text));
+	assertEqual(wrapper("“abcd”"), '{"prefix":1,"suffix":1}');
+	assertEqual(wrapper("  “abcd”  "), '{"prefix":3,"suffix":3}', "whitespace comes off too");
+	assertEqual(H.readQuotationWrapper("“abcd” tail"), null);
+	assertEqual(H.readQuotationWrapper("“a” and “b”"), null);
+	assertEqual(H.readQuotationWrapper("no marks at all"), null);
+	assertEqual(H.readQuotationWrapper("“”"), null, "nothing between the marks");
+	assertEqual(H.readQuotationWrapper(""), null);
+});
+
+// --- wrapLooseCommentText ---
+//
+// HN opens a comment's first paragraph without a <p> and never closes the ones that
+// follow, so the opening paragraph arrives as loose text. Loose text becomes an
+// anonymous block: no margins, and no selector can reach it. That is why a
+// single-paragraph comment sat 12px from the next comment while a multi-paragraph
+// one sat 20px, and why :first-child and :last-child rules land on the wrong
+// paragraph -- the first <p> in a comment is its *second* paragraph.
+
+function looseRoot(html) {
+	const root = document.createElement("div");
+	root.innerHTML = html;
+	return root;
+}
+
+function shapeOf(root) {
+	return [...root.childNodes]
+		.filter((n) => n.nodeType === 1 || (n.nodeType === 3 && n.textContent.trim()))
+		.map((n) => (n.nodeType === 1 ? n.tagName.toLowerCase() : "loose-text"))
+		.join(",");
+}
+
+test("the unwrapped opening paragraph becomes a real element", () => {
+	const root = looseRoot("First paragraph.<p>Second paragraph.");
+	assertEqual(shapeOf(root), "loose-text,p", "fixture should start loose");
+	H.wrapLooseCommentText(root);
+	assertEqual(shapeOf(root), "p,p");
+});
+
+test("a reply under a quote is wrapped too", () => {
+	// "> quoted line" plus an answer, after folding. This is the shape that made a
+	// last-child rule jam the reply against the quote above it.
+	const root = looseRoot("<blockquote><p>Quoted.</p></blockquote>My reply.");
+	H.wrapLooseCommentText(root);
+	assertEqual(shapeOf(root), "blockquote,p");
+});
+
+test("a paragraph broken up by inline tags stays one paragraph", () => {
+	const root = looseRoot('See <a href="#">this link</a> and <i>this</i> too.<p>Next.');
+	H.wrapLooseCommentText(root);
+	assertEqual(shapeOf(root), "p,p");
+	assertEqual(root.firstElementChild.querySelectorAll("a, i").length, 2);
+	assertEqual(root.firstElementChild.textContent, "See this link and this too.");
+});
+
+test("existing block elements are left alone", () => {
+	const root = looseRoot("<p>One.</p><blockquote><p>Q.</p></blockquote><pre>code</pre>");
+	const before = shapeOf(root);
+	H.wrapLooseCommentText(root);
+	assertEqual(shapeOf(root), before);
+});
+
+test("whitespace between blocks does not become a paragraph", () => {
+	// The comment template indents its interpolation, so the text element really does
+	// arrive with whitespace-only nodes around the comment body.
+	const root = looseRoot("\n\t<p>One.</p>\n\t<p>Two.</p>\n\t");
+	H.wrapLooseCommentText(root);
+	assertEqual(root.querySelectorAll("p").length, 2);
+	assertEqual(shapeOf(root), "p,p");
+});
+
+test("text on both sides of a quote yields a paragraph on each side", () => {
+	const root = looseRoot("Before.<blockquote><p>Q.</p></blockquote>After.");
+	H.wrapLooseCommentText(root);
+	assertEqual(shapeOf(root), "p,blockquote,p");
+});
+
+test("wrapping is idempotent", () => {
+	const root = looseRoot("First.<p>Second.");
+	H.wrapLooseCommentText(root);
+	const once = root.innerHTML;
+	H.wrapLooseCommentText(root);
+	assertEqual(root.innerHTML, once);
+});
+
+test("no text survives the wrapping", () => {
+	const root = looseRoot("First.<p>Second.<blockquote><p>Q.</p></blockquote>Third.");
+	const before = root.textContent;
+	H.wrapLooseCommentText(root);
+	assertEqual(root.textContent, before);
+});
+
+test("an empty root is left alone and does not throw", () => {
+	const root = looseRoot("");
+	H.wrapLooseCommentText(root);
+	assertEqual(root.childNodes.length, 0);
+	H.wrapLooseCommentText(null);
+});
+
+document.getElementById("out").innerHTML = lines.join("\n");
+const summary = document.getElementById("summary");
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.className = failed ? "fail" : "pass";
+</script>
+</body>
+</html>

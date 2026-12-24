@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel wordmark trail tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 68ch; }
+#stage { position: absolute; left: -10000px; top: 0; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+<code>Backchannel / Discussion</code> is a toggle, and exactly one side is lit —
+the view on screen keeps the text colour, the other dims to read as a way back.
+These mount the real stylesheet and check the lit side against the dim one, so a
+rule that greys both at once fails here rather than in the panel.
+</div>
+<div id="stage"></div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = ["setWordmarkLocation"];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+// Drop the ${...} holes with a brace-balanced scan -- a regex cannot, because the
+// expressions contain nested braces and backticked template literals of their own.
+function stripHoles(raw) {
+	let css = "";
+
+	for (let i = 0; i < raw.length; i += 1) {
+		if (raw[i] === "$" && raw[i + 1] === "{") {
+			let depth = 1;
+			i += 2;
+
+			while (i < raw.length && depth > 0) {
+				if (raw[i] === "{") depth += 1;
+				else if (raw[i] === "}") depth -= 1;
+				i += 1;
+			}
+
+			i -= 1;
+			continue;
+		}
+
+		css += raw[i];
+	}
+
+	return css;
+}
+
+function namedCSS(source, name) {
+	const marker = `const ${name} = \``;
+	const open = source.indexOf(marker);
+
+	if (open < 0) throw new Error("no " + name + " in the source");
+
+	const start = open + marker.length;
+
+	return stripHoles(source.slice(start, source.indexOf("`", start)));
+}
+
+// The wordmark rules live in CHROME_CSS and the colour tokens in THEME_CSS, so
+// mounting only the <style> block would leave every colour undefined.
+function panelCSS(source) {
+	const open = source.indexOf("<style>");
+	const close = source.indexOf("</style>", open);
+	const parts = ["THEME_CSS", "CHROME_CSS"]
+		.map((name) => namedCSS(source, name))
+		.join("\n");
+
+	return parts + "\n" + stripHoles(source.slice(open + "<style>".length, close));
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+const CSS = panelCSS(source);
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+// The label is swapped behind a 110ms fade out and back, so it is not in the DOM
+// when the call returns. The classes deciding colour are.
+function settled(where, expected, timeout = 2000) {
+	const start = Date.now();
+
+	return new Promise((resolve, reject) => {
+		const tick = () => {
+			if (where.textContent === expected) return resolve();
+			if (Date.now() - start > timeout) {
+				return reject(new Error(`label never became ${JSON.stringify(expected)}, is ${JSON.stringify(where.textContent)}`));
+			}
+			setTimeout(tick, 20);
+		};
+
+		tick();
+	});
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// The header markup the panel builds, cut to the parts the trail touches.
+function makeUI() {
+	const host = document.createElement("div");
+	document.getElementById("stage").appendChild(host);
+	const shadow = host.attachShadow({ mode: "open" });
+
+	shadow.innerHTML =
+		`<style>${CSS}</style>` +
+		`<div id="panel"><span class="header-wordmark">` +
+		`<a id="browse-toggle" class="wordmark-root"><b>Back</b>channel</a>` +
+		`<span class="wordmark-tail"><span class="wordmark-sep">/</span>` +
+		`<span class="wordmark-where"></span></span></span></div>`;
+
+	const q = (sel) => shadow.querySelector(sel);
+
+	return {
+		ui: { shadow },
+		panel: () => q("#panel"),
+		where: () => q(".wordmark-where"),
+		// Colour is animated, so read the class the rule keys on rather than racing
+		// a transition. The rules themselves are checked against the stylesheet.
+		rootLit: () => !q("#panel").matches(".has-trail:not(.trail-elsewhere)"),
+		whereLit: () => !q("#panel").classList.contains("trail-elsewhere"),
+		rootColour: () => getComputedStyle(q(".wordmark-root")).color,
+		whereColour: () => getComputedStyle(q(".wordmark-where")).color,
+		toggle: () => q("#browse-toggle"),
+	};
+}
+
+test.dim = null;
+
+await test("the stylesheet mounted, and dim is a different colour from lit", async () => {
+	const t = makeUI();
+	assert(CSS.length > 5000, "css is substantial, got " + CSS.length);
+
+	H.setWordmarkLocation(t.ui, "Discussion");
+	await settled(t.where(), "Discussion");
+	// On the discussion: the trail is lit and the wordmark is dim, so the two
+	// colours must differ or the toggle shows nothing.
+	assert(
+		t.rootColour() !== t.whereColour(),
+		`lit and dim must differ, both are ${t.rootColour()}`,
+	);
+});
+
+await test("on the discussion, the trail is lit and the wordmark is dim", async () => {
+	const t = makeUI();
+	H.setWordmarkLocation(t.ui, "Discussion");
+	await settled(t.where(), "Discussion");
+
+	assertEqual(t.whereLit(), true, "trail is lit:");
+	assertEqual(t.rootLit(), false, "wordmark is dim:");
+});
+
+// The bug this replaced: browsing dimmed the wordmark AND the trail, so nothing
+// on screen said which view the reader was looking at.
+await test("browsing lights the wordmark and dims the trail -- never both", async () => {
+	const t = makeUI();
+	H.setWordmarkLocation(t.ui, "Discussion");
+	await settled(t.where(), "Discussion");
+	H.setWordmarkLocation(t.ui, "Discussion", { elsewhere: true });
+
+	assertEqual(t.rootLit(), true, "wordmark is lit:");
+	assertEqual(t.whereLit(), false, "trail is dim:");
+	assert(t.rootColour() !== t.whereColour(), "and they are visibly different");
+});
+
+await test("exactly one side is lit in every state", async () => {
+	for (const [label, options] of [
+		["Discussion", undefined],
+		["Discussion", { elsewhere: true }],
+		["Queue", undefined],
+		["Submit", undefined],
+	]) {
+		const t = makeUI();
+		H.setWordmarkLocation(t.ui, label, options);
+		await settled(t.where(), label);
+
+		const lit = [t.rootLit(), t.whereLit()].filter(Boolean).length;
+		assertEqual(lit, 1, `${label}${options ? " (elsewhere)" : ""}: exactly one lit, got ${lit};`);
+	}
+});
+
+await test("with no trail the wordmark is lit and nothing is dimmed", () => {
+	const t = makeUI();
+	H.setWordmarkLocation(t.ui, "");
+
+	assertEqual(t.panel().classList.contains("has-trail"), false, "trail is hidden:");
+	assertEqual(t.panel().classList.contains("trail-elsewhere"), false, "nothing marked elsewhere:");
+	assertEqual(t.rootLit(), true, "wordmark is lit:");
+});
+
+// The label does not change between the two states, and the early return that
+// skips the re-render animation must not skip the state change with it.
+await test("coming back relights the trail though the label never changed", async () => {
+	const t = makeUI();
+	H.setWordmarkLocation(t.ui, "Discussion", { elsewhere: true });
+	assertEqual(t.whereLit(), false, "dim on the way out:");
+	await settled(t.where(), "Discussion");
+
+	H.setWordmarkLocation(t.ui, "Discussion");
+	assertEqual(t.whereLit(), true, "lit on the way back:");
+	assertEqual(t.rootLit(), false, "and the wordmark dims again:");
+	assertEqual(t.where().textContent, "Discussion", "label survived:");
+});
+
+await test("an empty label is never marked elsewhere", () => {
+	const t = makeUI();
+	H.setWordmarkLocation(t.ui, "", { elsewhere: true });
+	assertEqual(t.panel().classList.contains("trail-elsewhere"), false, "nothing to point at:");
+});
+
+// Browsing on its own must no longer decide the colour -- that rule is what made
+// both sides grey at once.
+await test("browsing alone no longer dims the wordmark", () => {
+	assert(
+		!/#panel\.browsing\s+\.wordmark-root\s*\{[^}]*color/.test(CSS),
+		"no rule dims the wordmark just for being in browse mode",
+	);
+});
+
+for (const safari of [false, true]) {
+	await test(`the library wordmark opens Front Pages in the ${safari ? "app" : "web Reader"} without a discussion`, () => {
+		const t = makeUI();
+		const fn = source.slice(source.indexOf("function updateSidebarAppLink"), source.indexOf("function paintBrowseHome"));
+		const update = new Function("GM", "START_PAGE_ORIGIN", "isBrowsing", fn + ";return updateSidebarAppLink;")(
+			{ info: { scriptHandler: safari ? "Backchannel Safari" : "Userscripts" } }, "https://backchnnl.app", () => true);
+		update(t.ui);
+		assertEqual(t.toggle().href, safari ? "backchannel://front-pages" : "https://backchnnl.app/?view=front-pages");
+		assertEqual(t.toggle().getAttribute("aria-label"), "Open Front Pages");
+	});
+}
+
+await test("the back chevron is gone", () => {
+	assert(!/wordmark-chevron/.test(source), "no chevron markup or rules remain");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

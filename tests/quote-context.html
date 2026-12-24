@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel quote context tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 70ch; }
+/* Laid out for real, off to the side: findBestQuoteMatch rejects a range with no
+   client rects, so the article under test has to have a box. */
+#article { position: absolute; left: -6000px; top: 0; width: 700px; font: 16px/1.5 Georgia, serif; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+A W3C TextQuoteSelector carries <code>prefix</code> and <code>suffix</code>
+alongside <code>exact</code>, and they exist to pick between repeats. These check
+that a quote appearing more than once lands on the occurrence its context names,
+rather than being refused for being ambiguous.
+</div>
+<div id="article">
+	<p>The committee met on Tuesday. A decision was reached quickly and without dissent, which surprised everyone present in the room that afternoon.</p>
+	<p>Nothing of the sort had happened before. A decision was reached quickly and without dissent, though this time the minutes record three abstentions and a formal note.</p>
+	<p>Later that year the same body considered a proposal nobody had asked for, and the chair adjourned before a vote could be taken at all.</p>
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"findBestQuoteMatch",
+	"buildTextIndex",
+	"normalizeSearchText",
+	"extractQuotedTextCandidates",
+	"hypothesisBodyHTML",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const article = document.getElementById("article");
+const index = H.buildTextIndex(article, { skipHidden: true, excludeSelectors: [] });
+
+const REPEATED = "A decision was reached quickly and without dissent";
+// Where each occurrence sits in the normalised index, so a match can be told apart.
+const FIRST = index.normalizedText.indexOf(H.normalizeSearchText(REPEATED).text);
+const SECOND = index.normalizedText.indexOf(H.normalizeSearchText(REPEATED).text, FIRST + 1);
+
+function matchedAt(hit) {
+	// startRaw is an offset into the raw text; compare against the two occurrences
+	// by asking which normalised position the hit is nearest.
+	const normalized = index.normalizedText.indexOf(hit.quoteNormalized);
+	return normalized;
+}
+
+test("the fixture really does repeat the passage twice", () => {
+	assert(FIRST >= 0, "first occurrence found");
+	assert(SECOND > FIRST, "second occurrence found at " + SECOND);
+});
+
+test("the article index has real layout, so matches can anchor", () => {
+	assert(index.normalizedText.length > 200, "index built, " + index.normalizedText.length + " chars");
+});
+
+// Today's behaviour, and the reason context is worth carrying: a repeated quote
+// under 80 characters is refused outright rather than guessed at.
+test("a repeated quote with no context is still refused", () => {
+	const hit = H.findBestQuoteMatch(index, { text: REPEATED, exact: true });
+	assertEqual(hit, null, "ambiguous and unanchored:");
+});
+
+test("a prefix picks the first occurrence", () => {
+	const hit = H.findBestQuoteMatch(index, {
+		text: REPEATED,
+		exact: true,
+		prefix: "The committee met on Tuesday. ",
+	});
+	assert(Boolean(hit), "anchored");
+	assertEqual(hit.startRaw < index.rawText.length, true, "has a raw start");
+	assert(
+		hit.contextMatched === "prefix" || hit.contextMatched === "both",
+		"matched on the prefix, got " + hit.contextMatched,
+	);
+});
+
+test("a suffix picks the second occurrence", () => {
+	const hit = H.findBestQuoteMatch(index, {
+		text: REPEATED,
+		exact: true,
+		suffix: ", though this time the minutes record three abstentions",
+	});
+	assert(Boolean(hit), "anchored");
+	assert(
+		hit.contextMatched === "suffix" || hit.contextMatched === "both",
+		"matched on the suffix, got " + hit.contextMatched,
+	);
+});
+
+test("prefix and suffix together agree on one occurrence", () => {
+	const first = H.findBestQuoteMatch(index, {
+		text: REPEATED,
+		exact: true,
+		prefix: "The committee met on Tuesday. ",
+		suffix: ", which surprised everyone present",
+	});
+	const second = H.findBestQuoteMatch(index, {
+		text: REPEATED,
+		exact: true,
+		prefix: "Nothing of the sort had happened before. ",
+		suffix: ", though this time the minutes record",
+	});
+
+	assert(Boolean(first) && Boolean(second), "both anchored");
+	assertEqual(first.contextMatched, "both", "first matched on both sides:");
+	assertEqual(second.contextMatched, "both", "second matched on both sides:");
+	assert(first.startRaw !== second.startRaw, "they anchored to different places");
+});
+
+// Context that names a passage which is not there must not drag the match onto
+// the wrong occurrence -- an anchor that is confidently wrong is worse than none.
+test("context that matches nothing does not force a pick", () => {
+	const hit = H.findBestQuoteMatch(index, {
+		text: REPEATED,
+		exact: true,
+		prefix: "A sentence that appears nowhere in this article at all. ",
+	});
+	assertEqual(hit, null, "still refused rather than guessed:");
+});
+
+test("a unique quote anchors with or without context", () => {
+	const unique = "the chair adjourned before a vote could be taken at all";
+	const bare = H.findBestQuoteMatch(index, { text: unique, exact: true });
+	const withContext = H.findBestQuoteMatch(index, {
+		text: unique,
+		exact: true,
+		prefix: "a proposal nobody had asked for, and ",
+	});
+
+	assert(Boolean(bare), "anchored without context");
+	assert(Boolean(withContext), "anchored with context");
+	assertEqual(bare.startRaw, withContext.startRaw, "same place either way:");
+});
+
+test("a plain string candidate still works, and carries no context", () => {
+	const hit = H.findBestQuoteMatch(index, "the chair adjourned before a vote could be taken at all");
+	assert(Boolean(hit), "anchored from a bare string");
+});
+
+// ------------------------------------------------ the carrier through bodyHTML
+
+test("context rides from the adapter to the matcher through bodyHTML", () => {
+	const body = H.hypothesisBodyHTML({
+		text: "worth a look",
+		target: [{
+			selector: [{
+				type: "TextQuoteSelector",
+				exact: REPEATED,
+				prefix: "The committee met on Tuesday. ",
+				suffix: ", which surprised everyone present",
+			}],
+		}],
+	});
+	const candidates = H.extractQuotedTextCandidates(body);
+	const exact = candidates.find((candidate) => candidate.exact);
+
+	assert(Boolean(exact), "an exact candidate came out");
+	assertEqual(exact.prefix, "The committee met on Tuesday.", "prefix survived:");
+	assertEqual(exact.suffix, ", which surprised everyone present", "suffix survived:");
+
+	const hit = H.findBestQuoteMatch(index, exact);
+	assert(Boolean(hit), "and it anchored the repeated quote");
+	assertEqual(hit.contextMatched, "both", "using both sides:");
+});
+
+// ------------------------------------------------ the text of a PDF
+
+// Its lines end without a space, some of them in the middle of a word.
+const sheet = article.cloneNode();
+sheet.innerHTML = [
+	"The committee met on Tuesday. A decision was", "reached quickly and without dis-", "sent, which surprised everyone",
+	"present. The next time a decision was reached quick-", "ly and without dissent as well, though the", "minutes record three abstentions.",
+].map((line) => `<span>${line}</span><br>`).join("");
+article.after(sheet);
+const printed = Object.assign(H.buildTextIndex(sheet, { weldBreaks: true, excludeSelectors: [] }), { welded: true });
+const overLines = (context) => H.findBestQuoteMatch(printed, { text: REPEATED, exact: true, ...context });
+
+test("a quote that runs over the lines of a PDF is found whole", () => {
+	const quote = "the next time a decision was reached quickly and without dissent as well, though the minutes record three abstentions";
+	const hit = H.findBestQuoteMatch(printed, quote);
+
+	assert(Boolean(hit), "anchored");
+	assertEqual(hit.range.toString(), "The next time a decision was reached quick-ly and without dissent as well, though theminutes record three abstentions");
+	assertEqual(hit.quoteNormalized, H.normalizeSearchText(quote).text, "it is still found in the comment as it was written:");
+});
+
+test("in a PDF too, context picks the occurrence, whatever line it stands on", () => {
+	const first = overLines({ prefix: "The committee met on Tuesday. ", suffix: ", which surprised everyone present. The" });
+	const second = overLines({ prefix: "surprised everyone present. The next time ", suffix: " as well, though the minutes record" });
+
+	assertEqual(first?.contextMatched, "both", "the first, on both sides:");
+	assertEqual(second?.contextMatched, "both", "the second, on both sides:");
+	assert(first.startRaw < second.startRaw, "they anchored to different places");
+	assertEqual(overLines({}), null, "without context it is refused:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

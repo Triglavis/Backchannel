@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel comment permalink tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Where a comment's timestamp links to (#146). Each expected address is the form
+measured against the live source in
+<code>docs/spikes/2026-10-05-comment-permalinks-spike.md</code>. The link in the
+rendered panel is checked by <code>check-comment-links.mjs</code>.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = ["commentPermalink", "sourceKey"];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const summary = document.getElementById("summary");
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+let H;
+
+try {
+	H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+} catch (error) {
+	summary.textContent = `0 passed, 1 failed — exports missing: ${error.message}`;
+	summary.className = "fail";
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+let firstFailure = "";
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		if (!firstFailure) firstFailure = `${name}: ${error.message}`;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message = "") {
+	if (actual !== expected) {
+		throw new Error(`${message ? message + ": " : ""}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const comment = (source, id, extra = {}) => ({ source, id, key: H.sourceKey(source, id), ...extra });
+const REDDIT = { permalink: "https://www.reddit.com/r/news/comments/1wxqpdh/researcher_at_russian_plague_laboratory_dies_of/" };
+
+test("Hacker News: the item page of the comment", () => {
+	assertEqual(H.commentPermalink(comment("hn", 49950029), {}), "https://news.ycombinator.com/item?id=49950029");
+});
+
+test("Reddit: the discussion's permalink with the comment's id", () => {
+	assertEqual(
+		H.commentPermalink(comment("reddit", "pdw0dns"), REDDIT),
+		"https://www.reddit.com/r/news/comments/1wxqpdh/researcher_at_russian_plague_laboratory_dies_of/pdw0dns/",
+	);
+});
+
+test("Reddit: a permalink saved without its trailing slash gets one", () => {
+	assertEqual(
+		H.commentPermalink(comment("reddit", "pdw0dns"), { permalink: "https://www.reddit.com/r/news/comments/1wxqpdh/slug" }),
+		"https://www.reddit.com/r/news/comments/1wxqpdh/slug/pdw0dns/",
+	);
+});
+
+test("Reddit: no link when the discussion has no thread address", () => {
+	assertEqual(H.commentPermalink(comment("reddit", "pdw0dns"), { permalink: "https://www.reddit.com" }), null);
+	assertEqual(H.commentPermalink(comment("reddit", "pdw0dns"), {}), null);
+});
+
+test("Bluesky: profile and post from the did and record key", () => {
+	assertEqual(
+		H.commentPermalink(comment("bsky", "did:plc:zn7cqxvihr7urxx2mxs7troz/3mx2bmtvxkc2z"), {}),
+		"https://bsky.app/profile/did:plc:zn7cqxvihr7urxx2mxs7troz/post/3mx2bmtvxkc2z",
+	);
+});
+
+test("Bluesky: no link from an id with no record key", () => {
+	assertEqual(H.commentPermalink(comment("bsky", "did:plc:zn7cqxvihr7urxx2mxs7troz"), {}), null);
+	assertEqual(H.commentPermalink(comment("bsky", ""), {}), null);
+});
+
+test("Lobsters: the short comment address", () => {
+	assertEqual(H.commentPermalink(comment("lobsters", "e3ebcb"), {}), "https://lobste.rs/c/e3ebcb");
+});
+
+test("Lemmy: the comment on lemmy.world, where the thread was read", () => {
+	assertEqual(H.commentPermalink(comment("lemmy", 26160428), {}), "https://lemmy.world/comment/26160428");
+});
+
+test("Hypothes.is: the annotation's own page", () => {
+	assertEqual(H.commentPermalink(comment("hypothesis", "lruLXsCmEfG1Lc8v9txNSw"), {}), "https://hypothes.is/a/lruLXsCmEfG1Lc8v9txNSw");
+});
+
+test("Wikipedia: Special:GoToComment for a talk page comment", () => {
+	assertEqual(
+		H.commentPermalink(comment("wikipedia", "c-TietoTeekkari-20260718090600-Reads_as_a_promotional_article"), {}),
+		"https://en.wikipedia.org/wiki/Special:GoToComment/c-TietoTeekkari-20260718090600-Reads_as_a_promotional_article",
+	);
+});
+
+test("Wikipedia: no link for the row that stands in for a whole page", () => {
+	assertEqual(H.commentPermalink(comment("wikipedia", 12345), {}), null);
+});
+
+test("Mastodon: the status address held in the comment's key", () => {
+	const status = {
+		source: "mastodon",
+		id: "117381119032913518",
+		key: H.sourceKey("mastodon", "https://mastodon.social/@marcoagosti/117381119032913518"),
+	};
+
+	assertEqual(H.commentPermalink(status, {}), "https://mastodon.social/@marcoagosti/117381119032913518");
+});
+
+test("Mastodon: no link when the key holds something other than a web address", () => {
+	const status = { source: "mastodon", id: "1", key: H.sourceKey("mastodon", "javascript:alert(1)") };
+
+	assertEqual(H.commentPermalink(status, {}), null);
+});
+
+test("a note of your own has no address", () => {
+	assertEqual(H.commentPermalink(comment("notes", "n1", { local: true }), {}), null);
+});
+
+test("an unknown source, or a name every object has, gives no link", () => {
+	assertEqual(H.commentPermalink(comment("nowhere", "1"), {}), null);
+	assertEqual(H.commentPermalink(comment("constructor", "1"), {}), null);
+	assertEqual(H.commentPermalink(null, {}), null);
+});
+
+test("a comment with no id gives no link", () => {
+	for (const source of ["hn", "reddit", "lobsters", "lemmy", "hypothesis"]) {
+		assertEqual(H.commentPermalink({ source, id: "", key: H.sourceKey(source, "") }, REDDIT), null, source);
+	}
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed — ${firstFailure}` : `all ${passed} passed`;
+summary.className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

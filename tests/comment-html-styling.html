@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel comment HTML styling tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 68ch; }
+#stage { position: absolute; left: -10000px; top: 0; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Sources hand the panel HTML — Hacker News, Mastodon and Hypothes.is all do. This
+mounts the real panel stylesheet in a shadow root and checks that a body made of
+markup renders like a body made of plain text, and that every tag the sanitizer
+lets through has a house style rather than the browser's default.
+</div>
+<div id="stage"></div>
+<pre id="out"></pre>
+<script type="module">
+import { sidebarFixtureCSS } from "./sidebar-fixture-css.mjs";
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+
+const css = sidebarFixtureCSS(src);
+const host = document.getElementById("stage");
+const root = host.attachShadow({ mode: "open" });
+
+root.innerHTML =
+	`<style>${css}</style>` +
+	`<div id="panel"><div id="comments">` +
+	`<div class="comment"><div class="comment-content">` +
+	`<div class="text" id="plain">A body that arrived as plain text, the way Lemmy sends one.</div>` +
+	`</div></div>` +
+	`<div class="comment"><div class="comment-content">` +
+	`<div class="text" id="rich"><p>A body that arrived as markup.</p><hr><p>After the rule.</p></div>` +
+	`</div></div>` +
+	`<div class="settings-update-notes"><section></section><section id="house"></section></div>` +
+	`</div></div>`;
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const style = (el) => getComputedStyle(el);
+const plain = root.getElementById("plain");
+const rich = root.getElementById("rich");
+const house = root.getElementById("house");
+
+test("the stylesheet really mounted", () => {
+	assert(css.length > 5000, "css is substantial, got " + css.length);
+	assertEqual(style(root.getElementById("panel")).fontSize, "13px", "panel base size:");
+});
+
+// The complaint that started this: markup bodies looked bigger than text ones.
+// They are not -- the size is inherited and identical. Pinned so it stays that way.
+test("a markup body is the same size as a plain-text body", () => {
+	assertEqual(style(rich.querySelector("p")).fontSize, style(plain).fontSize, "font size:");
+	assertEqual(style(rich.querySelector("p")).lineHeight, style(plain).lineHeight, "line height:");
+});
+
+test("a rule inside a comment matches the one the panel draws for itself", () => {
+	const inComment = style(rich.querySelector("hr"));
+	const ours = style(house);
+
+	assertEqual(inComment.borderTopWidth, ours.borderTopWidth, "border width:");
+	assertEqual(inComment.borderTopStyle, ours.borderTopStyle, "border style:");
+	assertEqual(inComment.borderTopColor, ours.borderTopColor, "border colour:");
+});
+
+// The browser default is an inset groove with a border on both edges, which is
+// heavier than any line in the panel.
+test("a rule is a hairline, not the browser's groove", () => {
+	const hr = rich.querySelector("hr");
+	const computed = style(hr);
+
+	assert(computed.borderTopStyle !== "inset", "not an inset groove: " + computed.borderTopStyle);
+	assertEqual(computed.borderBottomWidth, "0px", "no second edge:");
+	assert(hr.getBoundingClientRect().height <= 1, "one pixel tall, got " + hr.getBoundingClientRect().height);
+});
+
+// Every tag sanitizeHTML lets through renders somewhere. Most want the browser
+// default -- bold should be bold. This names the ones that must not.
+test("no allowed tag falls back to a default that clashes with the panel", () => {
+	const NEEDS_HOUSE_STYLE = ["hr"];
+
+	for (const tag of NEEDS_HOUSE_STYLE) {
+		assert(
+			new RegExp(`\\.text\\s+${tag}\\b`).test(css),
+			`the stylesheet has a .text ${tag} rule`,
+		);
+	}
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

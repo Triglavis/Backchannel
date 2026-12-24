@@ -1,0 +1,754 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel notes source tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 76ch; }
+pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Notes are a source, so a note reaches the highlight layer through the same
+<code>data-hnewhere-exact</code> blockquote a Hypothes.is annotation does. These
+cover the storage shape, the document key, and the escaping — a note is text the
+reader typed, so unlike an annotation body it can never be trusted as HTML.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"notedIndexEntry",
+	"noteStorageKey",
+	"noteDocumentRef", "noteStorageKey", "keptNotes", "noteTextHTML", "noteBodyHTML",
+	"noteComment", "notesCollective",
+	"extractQuotedTextCandidates", "normalizeURL", "NOTES_PREFIX",
+	"QUOTE_MIN_CHARS", "normalizeSearchText", "keptNotes",
+	"notesSection", "inlineNoteEditor",
+	"noteAsText", "noteFromText", "editedNote", "anchorNoteQuote", "reanchoredNote",
+	"noteSeconds", "notesThread", "settleNotepad",
+	"buildArticleTextIndex",
+	"notedDocuments", "notesExportName", "notesExportPayload",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const note = {
+	id: "n1",
+	created: 1000,
+	text: "This is the part that matters.",
+	exact: "attention mechanisms that draw global dependencies",
+	prefix: "we replace the",
+	suffix: "with a single",
+	page: 3,
+};
+
+test("a PDF is keyed by its fingerprint, a page by its normalised URL", () => {
+	assertEqual(H.noteDocumentRef("abc123").kind, "pdf");
+	assertEqual(H.noteDocumentRef("abc123").id, "abc123");
+	assertEqual(H.noteDocumentRef().kind, "url");
+	assertEqual(H.noteDocumentRef().id, H.normalizeURL(location.href) || location.href);
+});
+
+test("the storage key names the kind, so the two spaces cannot collide", () => {
+	assertEqual(H.noteStorageKey({ kind: "pdf", id: "x" }), H.NOTES_PREFIX + "pdf:x");
+	assertEqual(H.noteStorageKey({ kind: "url", id: "x" }), H.NOTES_PREFIX + "url:x");
+	assertEqual(
+		H.noteStorageKey({ key: H.NOTES_PREFIX + "url:stored", kind: "url", id: "drifted" }),
+		H.NOTES_PREFIX + "url:stored",
+		"a ref carrying its stored key keeps writing to it:",
+	);
+});
+
+test("stored junk is dropped rather than rendered", () => {
+	const kept = H.keptNotes({
+		notes: [
+			note,
+			{ id: "", text: "no id" },
+			{ id: "n2" },
+			{ id: "n3", text: "   " },
+			null,
+		],
+	});
+
+	assertEqual(kept.length, 1, "only the real note survives:");
+	assertEqual(kept[0].id, "n1");
+});
+
+test("notes come back oldest first", () => {
+	const kept = H.keptNotes({
+		notes: [
+			{ id: "b", text: "second", created: 20 },
+			{ id: "a", text: "first", created: 10 },
+		],
+	});
+
+	assertEqual(kept.map((n) => n.id).join(","), "a,b");
+});
+
+// A note is text the reader typed. An annotation body arrives as HTML from an
+// API and is passed through; this must never be.
+test("a note that looks like HTML is escaped, not passed through", () => {
+	const html = H.noteTextHTML('<img src=x onerror="alert(1)"> and <b>bold</b>');
+
+	assert(!/<img/.test(html), "no img element survives: " + html);
+	assert(!/<b>/.test(html), "no b element survives: " + html);
+	assert(html.includes("&lt;img"), "it is escaped instead: " + html);
+});
+
+test("native Markdown notes retain formatted blocks, safe links and quoted Markdown through a Sidebar edit", () => {
+	const source = { id: "backchannel-notepad", text: "# Heading", rich: "<div data-backchannel-markdown><h1>Heading</h1></div>" };
+	let parsed;
+	const editor = H.inlineNoteEditor(source, { onSave(value) { parsed = value; }, onClose() {} });
+	editor.field.value = "> Passage\n\n# Heading\n- Item\n[Source](https://example.com)";
+	editor.editor.querySelector(".note-editor-save").click();
+	assertEqual(parsed.exact, "");
+	const edited = H.editedNote(source, parsed);
+	assert(edited.rich.startsWith("<div data-backchannel-markdown>"), "keeps its Markdown source");
+	const host = document.createElement("div");
+	host.innerHTML = H.noteBodyHTML(edited);
+	assertEqual(host.querySelector("h1").textContent, "Heading");
+	assertEqual(host.querySelector("a").href, "https://example.com/");
+	assertEqual(host.querySelector("li").textContent, "Item");
+	assertEqual(host.querySelector("blockquote").textContent, "Passage");
+	const html = H.noteBodyHTML({ id: "legacy", rich: '<h1 onclick="bad()">Title</h1><a href="file:///private">Local</a><img src="x">' });
+	assertEqual(html, "<h1>Title</h1>Local");
+});
+
+test("paragraphs and single breaks both survive escaping", () => {
+	const html = H.noteTextHTML("one\ntwo\n\nthree");
+
+	assertEqual(html, "<p>one<br>two</p><p>three</p>");
+});
+
+test("the quote rides in the same blockquote the anchoring layer reads", () => {
+	const html = H.noteBodyHTML(note);
+
+	assert(html.includes('data-hnewhere-exact="1"'), "carries the exact marker:");
+	assert(html.includes('data-hnewhere-prefix="we replace the"'), "carries the prefix:");
+	assert(html.includes('data-hnewhere-suffix="with a single"'), "carries the suffix:");
+	assert(html.includes("attention mechanisms that draw"), "carries the quoted text:");
+});
+
+test("the matcher finds that blockquote as a pre-anchored candidate", () => {
+	const candidates = H.extractQuotedTextCandidates(H.noteBodyHTML(note));
+	const exact = candidates.find((candidate) => candidate && candidate.exact);
+
+	assert(exact, "an exact candidate is produced");
+	assertEqual(exact.text.trim(), "attention mechanisms that draw global dependencies");
+	assertEqual(exact.prefix, "we replace the");
+	assertEqual(exact.suffix, "with a single");
+});
+
+test("a selection too short to anchor is refused by the matcher", () => {
+	const short = H.noteBodyHTML({ id: "s", text: "note", exact: "too short" });
+	const candidates = H.extractQuotedTextCandidates(short);
+
+	assertEqual(
+		candidates.filter((c) => c && c.exact).length,
+		0,
+		"under 24 normalised characters the matcher will not take it, so the composer must refuse it first:",
+	);
+});
+
+test("a note with no quote is still a comment, just unanchored", () => {
+	const html = H.noteBodyHTML({ id: "n", text: "a thought about the whole page" });
+
+	assert(!html.includes("blockquote"), "no blockquote:");
+	assert(html.includes("a thought about the whole page"), "the note is there:");
+});
+
+// timeAgo works in seconds. Notes were written in milliseconds, so every one of
+// them read as the future and rendered as "just now" forever.
+test("a note's time is in seconds, and stored milliseconds are converted", () => {
+	assertEqual(H.noteSeconds(1771000000), 1771000000, "seconds pass through:");
+	assertEqual(H.noteSeconds(1771000000000), 1771000000, "milliseconds are converted:");
+	assertEqual(H.noteSeconds(0), 0);
+
+	const kept = H.keptNotes({
+		notes: [{ id: "a", text: "written in ms", created: 1771000000000 }],
+	});
+
+	assertEqual(kept[0].created, 1771000000, "on the way out of storage too:");
+	assert(
+		Math.abs(Date.now() / 1000 - kept[0].created) < 1e9,
+		"which puts it in the past rather than the future",
+	);
+});
+
+test("notes are threaded without a source behind them", () => {
+	const collective = H.notesCollective(
+		[{ id: "n1", text: "one", created: 10 }, { id: "n2", text: "two", created: 20 }],
+		"https://example.com",
+	);
+	const thread = H.notesThread(collective);
+
+	assertEqual(thread.rootKeys.length, 2, "both notes are roots:");
+	assert(typeof thread.getComment === "function", "and it reads like any thread");
+});
+
+test("a note comment is marked local, not identified by a registered source", () => {
+	const comment = H.noteComment({ id: "n1", text: "t", created: 10 }, { key: "notes" });
+
+	assertEqual(comment.local, true, "so nothing has to look it up in the registry:");
+});
+
+test("a note becomes a comment the panel can render", () => {
+	const comment = H.noteComment(note, { key: "notes:notes" });
+
+	assertEqual(comment.source, "notes");
+	assertEqual(comment.authorName, "You");
+	assertEqual(comment.createdAt, 1000);
+	assertEqual(comment.parentKey, null, "notes are flat:");
+	assertEqual(comment.replyKeys.length, 0);
+});
+
+test("no notes means no discussion at all", () => {
+	assertEqual(H.notesCollective([], "https://example.com"), null);
+});
+
+test("the collective counts the notes and takes the newest time", () => {
+	const collective = H.notesCollective(
+		[note, { id: "n2", text: "later", created: 5000 }],
+		"https://example.com",
+	);
+
+	assertEqual(collective.commentCount, 2);
+	assertEqual(collective.createdAt, 5000, "newest note:");
+	assertEqual(collective.collective, true);
+	assertEqual(collective.rootKeys.length, 2, "both notes are roots:");
+});
+
+// A clamp measured while an editor is growing into place is smaller than the
+// editor, which cut the field off. These need the transitions, because without
+// them max-height applies instantly and the bug cannot happen.
+test("an open editor leaves the notepad unclamped, so nothing is cut off", () => {
+	const style = document.createElement("style");
+	style.textContent = `
+		.notepad-body { overflow:hidden; transition:max-height .22s ease; }
+		.note-editor-draft { overflow:hidden; max-height:0; transition:max-height .22s ease; }
+		.note-editor-field { display:block; width:100%; min-height:76px; }
+	`;
+	document.head.appendChild(style);
+
+	const held = H.notesSection();
+	const note = document.createElement("div");
+	note.className = "comment";
+	note.style.height = "40px";
+	held.body.appendChild(note);
+	document.body.appendChild(held.section);
+	held.settle();
+
+	assertEqual(held.body.style.maxHeight, "40px", "a note alone is measured:");
+
+	const editor = H.inlineNoteEditor(null, { onSave: () => {}, onClose: () => {} });
+	editor.editor.classList.add("note-editor-draft");
+	held.body.prepend(editor.editor);
+	editor.editor.style.maxHeight = `${editor.editor.scrollHeight}px`;
+
+	assert(
+		held.body.scrollHeight < editor.editor.scrollHeight,
+		"measuring mid-transition would clamp below the editor's height, which is the bug",
+	);
+
+	H.settleNotepad(editor.editor);
+	assertEqual(held.body.style.maxHeight, "", "so it is left unclamped instead:");
+
+	editor.editor.remove();
+	H.settleNotepad(note);
+	assertEqual(held.body.style.maxHeight, "40px", "and measured again once closed:");
+
+	held.section.remove();
+	style.remove();
+});
+
+test("an empty notepad hides its toggle and starts out of the way", () => {
+	const empty = H.notesSection({ empty: true });
+
+	assertEqual(empty.section.querySelector(".notepad-toggle").hidden, true, "nothing to hide yet:");
+	assertEqual(empty.section.classList.contains("is-collapsed"), true, "so it starts collapsed:");
+
+	const filled = H.notesSection({ empty: false });
+
+	assertEqual(filled.section.querySelector(".notepad-toggle").hidden, false, "with notes it is offered:");
+	assertEqual(filled.section.classList.contains("is-collapsed"), false);
+});
+
+test("notes read newest first", () => {
+	const collective = H.notesCollective(
+		H.keptNotes({ notes: [
+			{ id: "old", text: "older", created: 100 },
+			{ id: "new", text: "newer", created: 900 },
+		] }),
+		"https://example.com",
+	);
+
+	assertEqual(collective.notes.map((n) => n.id).join(","), "new,old");
+	assertEqual(H.notesThread(collective).rootKeys.length, 2);
+});
+
+test("the notepad rule is marked, uncounted, and closed at the bottom", () => {
+	const held = H.notesSection();
+
+	assertEqual(held.section.querySelector(".notepad-mark").textContent, "NOTEPAD");
+	assert(!/\d/.test(held.section.textContent), "no count: " + held.section.textContent);
+	assertEqual(
+		held.section.querySelectorAll(".notepad-rule").length,
+		2,
+		"a rule above and below:",
+	);
+	assert(
+		held.section.querySelector(".notepad-rule-close"),
+		"the lower one is the closing rule",
+	);
+	assert(
+		!held.section.querySelector(".live-bookend, .live-bookend-mark"),
+		"and it does not borrow the live bookend, which pulses and is accented",
+	);
+});
+
+test("hiding the notepad animates a height rather than dropping it", () => {
+	const held = H.notesSection();
+	const toggle = held.section.querySelector(".notepad-toggle");
+
+	assertEqual(toggle.textContent, "[\u2013]", "starts open:");
+
+	toggle.onclick();
+
+	assertEqual(held.section.classList.contains("is-collapsed"), true, "collapses:");
+	assertEqual(held.body.style.maxHeight, "0px", "to a height of zero, so it can transition:");
+	assertEqual(toggle.textContent, "[+]");
+	assertEqual(toggle.getAttribute("aria-expanded"), "false");
+
+	toggle.onclick();
+
+	assertEqual(held.section.classList.contains("is-collapsed"), false, "and opens again:");
+	assert(held.body.style.maxHeight !== "0px", "back to a measured height:");
+});
+
+// Writing a note is the compose box's job now, so the section carries no way in
+// of its own -- two entry points was the complexity the box replaced. See
+// tests/check-compose.mjs for the box's own note path.
+test("the notepad section offers no way in of its own", () => {
+	const held = H.notesSection({});
+
+	assert(!held.section.querySelector(".notepad-add"), "no add button of its own");
+	assert(held.section.querySelector(".notepad-toggle"), "just the hide toggle");
+});
+
+// Quotes read the same way here as in any comment from any source: a > line.
+test("a note edits as text, with its quote as a > line", () => {
+	assertEqual(
+		H.noteAsText({ exact: "a quoted passage", text: "what I thought" }),
+		"> a quoted passage\n\nwhat I thought",
+	);
+	assertEqual(H.noteAsText({ text: "just a thought" }), "just a thought");
+});
+
+test("the > lines come back as the quote, the rest as the note", () => {
+	const parsed = H.noteFromText("> a quoted passage\n\nwhat I thought");
+
+	assertEqual(parsed.exact, "a quoted passage");
+	assertEqual(parsed.text, "what I thought");
+});
+
+test("several > lines join into one quote", () => {
+	const parsed = H.noteFromText("> first line\n> second line\nmy note");
+
+	assertEqual(parsed.exact, "first line second line");
+	assertEqual(parsed.text, "my note");
+});
+
+test("deleting the > line is how a highlight is removed", () => {
+	const parsed = H.noteFromText("just the note now");
+
+	assertEqual(parsed.exact, "");
+	assertEqual(parsed.text, "just the note now");
+});
+
+// Re-anchoring: an edited quote is located again in the document it belongs to,
+// and its context is taken from where it actually sits.
+test("an edited quote is found again in the page", () => {
+	const prose = document.createElement("p");
+	prose.textContent = "Before the passage, the dominant sequence transduction models are based on complex recurrent networks, and after it more text follows.";
+	document.body.appendChild(prose);
+
+	const anchor = H.anchorNoteQuote("the dominant sequence transduction models are based on");
+
+	assert(anchor, "the passage is located");
+	assert(anchor.prefix.length > 0, "context before it comes from the document: " + anchor.prefix);
+	assert(anchor.suffix.length > 0, "and after it: " + anchor.suffix);
+	assertEqual(anchor.page, null, "an ordinary page has no page number:");
+
+	prose.remove();
+});
+
+test("a quote that is not there does not anchor", () => {
+	assertEqual(H.anchorNoteQuote("a passage that appears nowhere at all in this document"), null);
+});
+
+// A repeated passage used to be refused outright. Publications restate their
+// headline claim in the body often enough that refusing cost more than the rare
+// wrong placement, so it now takes the first occurrence.
+test("a quote appearing twice anchors to its first occurrence", () => {
+	const prose = document.createElement("p");
+	prose.textContent = "the repeated passage here and again the repeated passage here";
+	document.body.appendChild(prose);
+
+	const anchor = H.anchorNoteQuote("the repeated passage here");
+
+	// Which side the second copy lands on is what says which one was taken.
+	assert(anchor, "a repeat still anchors");
+	assert(
+		anchor.suffix.includes("and again"),
+		"the second copy sits after it: " + anchor.suffix,
+	);
+	assert(
+		!anchor.prefix.includes("and again"),
+		"and not before it: " + anchor.prefix,
+	);
+
+	prose.remove();
+});
+
+test("a quote appearing three times still takes the first", () => {
+	const prose = document.createElement("p");
+	prose.textContent = "echo here. echo here. echo here.";
+	document.body.appendChild(prose);
+
+	const anchor = H.anchorNoteQuote("echo here");
+
+	assert(anchor, "a triple repeat anchors");
+	assert(
+		!anchor.prefix.includes("echo here"),
+		"no earlier copy precedes the one chosen: " + anchor.prefix,
+	);
+
+	prose.remove();
+});
+
+test("re-anchoring replaces the context wholesale", () => {
+	const prose = document.createElement("p");
+	prose.textContent = "leading words then the freshly quoted passage and trailing words";
+	document.body.appendChild(prose);
+
+	const note = { id: "n1", exact: "old", prefix: "stale before", suffix: "stale after", page: 7 };
+	const next = H.reanchoredNote(note, { exact: "the freshly quoted passage", text: "note" });
+
+	assertEqual(next.exact, "the freshly quoted passage");
+	assert(next.prefix.includes("leading words"), "new prefix from the document: " + next.prefix);
+	assert(!next.prefix.includes("stale"), "and none of the old one:");
+	assertEqual(next.page, null);
+
+	const gone = H.reanchoredNote(note, { exact: "", text: "note" });
+	assertEqual(gone.prefix, "", "no quote means no context:");
+	assertEqual(gone.page, null);
+
+	prose.remove();
+});
+
+// Editing a note must not walk its highlight onto an earlier copy of the same
+// words: the stored context says which copy the note described.
+test("re-anchoring a repeated quote keeps the copy the note described", () => {
+	const prose = document.createElement("p");
+	prose.textContent =
+		"first alpha beta gamma stands early in the prose, while later on alpha beta gamma stands near the end of things";
+	document.body.appendChild(prose);
+
+	const note = {
+		id: "n1",
+		exact: "alpha  beta gamma",
+		prefix: "while later on ",
+		suffix: " stands near the end",
+		page: null,
+		text: "t",
+	};
+	const next = H.reanchoredNote(note, { exact: "alpha beta gamma", text: "t" });
+
+	assert(next.prefix.includes("later on"), "the second copy is kept: " + next.prefix);
+	assert(!next.prefix.includes("first"), "not walked to the first copy: " + next.prefix);
+
+	prose.remove();
+});
+
+// A PDF's lines end without a space, some of them in the middle of a word. What is kept with the note reads like the text itself.
+const LINES = [["On the first page", "alpha beta gam-", "ma stands early in the", "prose."], ["While later on alpha", "beta gamma stands near the", "end of things."]];
+
+window.PDFViewerApplication = { pdfDocument: { fingerprints: ["lines"], numPages: LINES.length, getPage: async (number) => ({
+	streamTextContent: () => new ReadableStream({ start(lines) { lines.enqueue({ items: LINES[number - 1].map((str) => ({ str })) }); lines.close(); } }),
+}) } };
+H.anchorNoteQuote("alpha beta gamma");
+await new Promise((resolve) => setTimeout(resolve, 50));
+
+test("a quote over the lines of a PDF anchors, on the page the note described", () => {
+	const first = H.anchorNoteQuote("alpha beta gamma stands");
+	const second = H.reanchoredNote({ prefix: "stands early in the prose while later on", suffix: "stands near the end of things" }, { exact: "alpha beta gamma", text: "t" });
+
+	assertEqual(first?.page, 1, "the first copy:");
+	assertEqual(first.prefix, "on the first page");
+	assertEqual(second.page, 2, "the copy the note described:");
+	assert(second.prefix.endsWith("while later on "), "context before it: " + second.prefix);
+	assert(second.suffix.startsWith(" stands near the"), "context after it: " + second.suffix);
+});
+delete window.PDFViewerApplication;
+
+// The context described where the old quote sat, so a changed quote is located
+// again and takes its context from the new position -- or has none, if it is not
+// in the document at all.
+test("an unchanged quote keeps its context, a changed one is relocated", () => {
+	const prose = document.createElement("p");
+	prose.textContent = "words before the relocated passage and words after";
+	document.body.appendChild(prose);
+
+	const before = { id: "n1", exact: "old passage", prefix: "before", suffix: "after", page: 3, text: "t" };
+
+	const same = H.editedNote(before, { exact: "old passage", text: "changed note" });
+	assertEqual(same.prefix, "before", "an unchanged quote keeps its context:");
+	assertEqual(same.page, 3);
+	assertEqual(same.text, "changed note", "while the note itself changes:");
+
+	const found = H.editedNote(before, { exact: "the relocated passage", text: "t" });
+	assert(found.prefix.includes("words before"), "a changed quote takes context from where it now sits: " + found.prefix);
+	assert(!found.prefix.includes("before") || found.prefix.includes("words"), "not from the old position:");
+
+	const absent = H.editedNote(before, { exact: "a passage nowhere in this document at all", text: "t" });
+	assertEqual(absent.prefix, "", "one that cannot be found has no context:");
+	assertEqual(absent.page, null);
+
+	const dropped = H.editedNote(before, { exact: "", text: "t" });
+	assertEqual(dropped.page, null, "and losing the quote loses the page:");
+
+	prose.remove();
+});
+
+test("editing a note happens in place, prefilled and parsed back", () => {
+	let saved = null;
+	let closed = false;
+	const held = H.inlineNoteEditor(
+		{ id: "n1", text: "what I thought", exact: "a quoted passage" },
+		{ onSave: (parsed) => { saved = parsed; }, onClose: () => { closed = true; } },
+	);
+
+	assertEqual(held.field.value, "> a quoted passage\n\nwhat I thought", "prefilled with both:");
+	assertEqual(held.editor.querySelector(".note-editor-drop"), null, "no separate remove control:");
+
+	held.editor.querySelector(".note-editor-save").onclick();
+	assertEqual(saved.exact, "a quoted passage", "the quote survives a save:");
+	assertEqual(saved.text, "what I thought");
+
+	held.field.value = "   ";
+	saved = null;
+	held.editor.querySelector(".note-editor-save").onclick();
+	assertEqual(saved, null, "and an empty note is refused:");
+
+	held.editor.querySelector(".note-editor-cancel").onclick();
+	assertEqual(closed, true, "cancel closes it:");
+});
+
+// The export walks NOTES_INDEX_KEY, which is the only record of which documents
+// hold notes -- a note's own key is derived from the document, so nothing else
+// can enumerate them.
+test("the index keeps only entries that name a document", () => {
+	const kept = H.notedDocuments([
+		{ kind: "url", id: "example.com/a", count: 1 },
+		{ kind: "pdf", id: "ff3e15", count: 2 },
+		{ kind: "url" },
+		{ id: "example.com/b" },
+		null,
+	]);
+
+	assertEqual(kept.length, 2, "two are addressable:");
+	assertEqual(kept[0].id, "example.com/a");
+	assertEqual(kept[1].kind, "pdf");
+});
+
+test("a missing or broken index exports nothing rather than throwing", () => {
+	assertEqual(H.notedDocuments(null).length, 0);
+	assertEqual(H.notedDocuments(undefined).length, 0);
+	assertEqual(H.notedDocuments("nonsense").length, 0);
+	assertEqual(H.notedDocuments({}).length, 0);
+});
+
+test("the payload counts documents and notes, and drops the empty ones", () => {
+	const payload = H.notesExportPayload(
+		[
+			{ kind: "url", id: "example.com/a", notes: [{ id: "n1", text: "one" }] },
+			{ kind: "pdf", id: "ff3e15", notes: [{ id: "n2", text: "two" }, { id: "n3", text: "three" }] },
+			{ kind: "url", id: "example.com/gone", notes: [] },
+		],
+		"2026-08-12T00:00:00.000Z",
+	);
+
+	assertEqual(payload.application, "Backchannel");
+	assertEqual(payload.version, 1);
+	assertEqual(payload.exported, "2026-08-12T00:00:00.000Z");
+	assertEqual(payload.documentCount, 2, "the emptied document is not one of them:");
+	assertEqual(payload.noteCount, 3);
+	assertEqual(payload.documents.length, 2);
+});
+
+test("an export with nothing in it is still a well-formed file", () => {
+	const payload = H.notesExportPayload([], "2026-08-12T00:00:00.000Z");
+
+	assertEqual(payload.noteCount, 0);
+	assertEqual(payload.documentCount, 0);
+	assertEqual(JSON.parse(JSON.stringify(payload)).documents.length, 0);
+});
+
+test("the file is named for the day it was written", () => {
+	assertEqual(
+		H.notesExportName(new Date(2026, 7, 12)),
+		"backchannel-notes-2026-08-12.json",
+		"month and day are padded:",
+	);
+	assertEqual(
+		H.notesExportName(new Date(2026, 0, 5)),
+		"backchannel-notes-2026-01-05.json",
+	);
+});
+
+test("a note survives the round trip through JSON", () => {
+	const note = {
+		id: "n1",
+		text: "what I thought",
+		exact: "the passage I marked",
+		prefix: "before ",
+		suffix: " after",
+		created: 1760000000,
+	};
+	const payload = H.notesExportPayload(
+		[{ kind: "url", id: "example.com/a", notes: [note] }],
+		"2026-08-12T00:00:00.000Z",
+	);
+	const back = JSON.parse(JSON.stringify(payload)).documents[0].notes[0];
+
+	assertEqual(back.text, note.text);
+	assertEqual(back.exact, note.exact, "the quote comes back, so the note can be re-anchored:");
+	assertEqual(back.prefix, note.prefix);
+	assertEqual(back.suffix, note.suffix);
+	assertEqual(back.created, note.created);
+});
+
+// --- which document an index entry describes ---
+
+// The index says where a noted document is and what it is called. Editing or
+// deleting a note from the collection writes that entry for a document that is
+// not the page you are on, so the page you are on must not name it.
+
+const HERE = { kind: "url", id: "example.com/here" };
+const ELSEWHERE = { kind: "url", id: "example.com/elsewhere" };
+const PREVIOUS = {
+	key: "HNewhere:notes:url:example.com/elsewhere",
+	kind: "url",
+	id: "example.com/elsewhere",
+	url: "https://example.com/elsewhere?ref=x",
+	title: "The article it was written on",
+	count: 2,
+	updated: 1000,
+};
+const page = { url: "https://example.com/here", title: "The page I am on now" };
+const notes = [{ id: "n1", text: "A note", created: 1 }];
+
+test("index: a note written here is named by here", () => {
+	const entry = H.notedIndexEntry(HERE, notes, null, HERE, page, 2000);
+
+	assertEqual(entry.url, "https://example.com/here");
+	assertEqual(entry.title, "The page I am on now");
+	assertEqual(entry.key, H.noteStorageKey(HERE));
+});
+
+// The bug. Editing a note from the collection called this for another
+// document while standing on this page, and the entry took this page's
+// address and title -- so the note moved to whatever you happened to be
+// reading when you fixed a typo in it.
+test("index: a note written elsewhere keeps the address it was written at", () => {
+	const entry = H.notedIndexEntry(ELSEWHERE, notes, PREVIOUS, HERE, page, 2000);
+
+	assertEqual(entry.url, "https://example.com/elsewhere?ref=x");
+	assertEqual(entry.title, "The article it was written on");
+});
+
+test("index: it still says how many notes there are and when", () => {
+	const entry = H.notedIndexEntry(ELSEWHERE, notes, PREVIOUS, HERE, page, 2000);
+
+	assertEqual(entry.count, 1);
+	assertEqual(entry.updated, 2000);
+	assertEqual(entry.kind, "url");
+	assertEqual(entry.id, "example.com/elsewhere");
+});
+
+// A document the index has never seen, written from somewhere else, has no
+// address to keep. It is better to say nothing than to say the wrong page.
+test("index: an unknown document written elsewhere claims no address", () => {
+	const entry = H.notedIndexEntry(ELSEWHERE, notes, null, HERE, page, 2000);
+
+	assertEqual(entry.url, "");
+	assertEqual(entry.title, "");
+});
+
+test("index: a pdf is told apart from a url with the same id", () => {
+	const pdf = { kind: "pdf", id: "abc" };
+
+	assertEqual(H.notedIndexEntry(pdf, notes, null, pdf, page, 1).url, "https://example.com/here");
+	assertEqual(H.notedIndexEntry(pdf, notes, null, { kind: "url", id: "abc" }, page, 1).url, "");
+});
+
+window.getSelection().removeAllRanges();
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

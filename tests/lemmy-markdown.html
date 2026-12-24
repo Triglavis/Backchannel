@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel Lemmy markdown tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Lemmy's API hands back Markdown in <code>comment.content</code>, not HTML. A sample
+of 1899 comments from lemmy.world carried blockquotes (5.7%), italics (4.6%),
+inline links (2.7%), images (2.2%), bare URLs (1.6%) and bold (1.2%), so those are
+what these cover. The converter escapes each chunk before it emits any tag, so the
+only markup in the output is markup it wrote itself.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+const EXPORTS = ["markdownToHTML", "markdownInline", "markdownAnchor", "escapeHTML", "sanitizeHTML"];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0, failed = 0;
+const lines = [];
+
+// A #region opened inside another one silently truncates the outer region: the
+// extractor pairs the outer opener with the inner closer, and every function
+// between the inner closer and the outer one stops being exported at all.
+function regionNesting(src) {
+	const problems = [];
+	let depth = 0;
+	for (const [i, line] of src.split("\n").entries()) {
+		if (line.includes(MARK_OPEN.slice(3))) {
+			if (depth > 0) problems.push(`nested #region at line ${i + 1}`);
+			depth++;
+		} else if (line.includes(MARK_CLOSE.slice(3))) {
+			if (depth === 0) problems.push(`stray #endregion at line ${i + 1}`);
+			else depth--;
+		}
+	}
+	if (depth !== 0) problems.push(`${depth} region(s) never closed`);
+	return problems;
+}
+function test(name, fn) {
+	try { fn(); passed++; lines.push(`<span class="pass">PASS</span>  ${name}`); }
+	catch (e) { failed++; lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${e.message}`); }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg || "expected truthy"); }
+function assertEqual(a, e, m) { if (a !== e) throw new Error(`${m||""} expected ${JSON.stringify(e)}, got ${JSON.stringify(a)}`); }
+const md = (s) => H.markdownToHTML(s);
+
+test("the export regions are not nested", () => {
+	const problems = regionNesting(source);
+	assert(problems.length === 0, problems.join("; "));
+});
+
+// The reported bug: a link arrived as literal "[text](url)".
+test("an inline link becomes an anchor", () => {
+	const html = md("Corey Doctorow has [a good article](https://example.com/post) about this.");
+	assert(/<a href="https:\/\/example\.com\/post">a good article<\/a>/.test(html), html);
+	assert(!/\[a good article\]/.test(html), "no raw markdown left: " + html);
+});
+
+test("a link with a title attribute still resolves", () => {
+	const html = md('See [the docs](https://example.com/d "Docs") now.');
+	assert(/<a href="https:\/\/example\.com\/d">the docs<\/a>/.test(html), html);
+});
+
+test("a bare URL is linked", () => {
+	const html = md("look at https://example.com/x for more");
+	assert(/<a href="https:\/\/example\.com\/x">https:\/\/example\.com\/x<\/a>/.test(html), html);
+});
+
+test("trailing punctuation stays outside the link", () => {
+	const html = md("see https://example.com/x.");
+	assert(/<a href="https:\/\/example\.com\/x">/.test(html), html);
+	assert(/<\/a>\.$|<\/a>\.<\/p>/.test(html), "the full stop is not part of the href: " + html);
+});
+
+test("an https image renders as the image, linked to itself", () => {
+	const html = md("![a chart](https://example.com/c.png)");
+	assert(html.includes('<a href="https://example.com/c.png"><img src="https://example.com/c.png" alt="a chart"></a>'), html);
+});
+
+test("an image with no alt text still renders, with an empty alt", () => {
+	const html = md("![](https://example.com/c.png)");
+	assert(html.includes('<img src="https://example.com/c.png" alt="">'), html);
+	assert(!/>image</.test(html), "no stand-in label: " + html);
+});
+
+test("an image that is not https stays a link", () => {
+	const html = md("![a chart](http://example.com/c.png)");
+	assert(!/<img/i.test(html), "no img tag: " + html);
+	assert(/<a href="http:\/\/example\.com\/c\.png">a chart<\/a>/.test(html), html);
+});
+
+test("a rendered image survives sanitizing with no referrer and lazy loading", () => {
+	const html = H.sanitizeHTML(md('![a "chart"](https://example.com/c.png)'));
+	const holder = document.createElement("template");
+	holder.innerHTML = html;
+	const image = holder.content.querySelector("a > img");
+	assert(image, html);
+	assertEqual(image.getAttribute("src"), "https://example.com/c.png");
+	assertEqual(image.getAttribute("alt"), 'a "chart"');
+	assertEqual(image.getAttribute("loading"), "lazy");
+	assertEqual(image.getAttribute("referrerpolicy"), "no-referrer");
+});
+
+test("blockquotes become blockquotes", () => {
+	const html = md("> quoted line\n> second line\n\nreply text");
+	assert(/<blockquote>/.test(html), html);
+	assert(/quoted line/.test(html), html);
+	assert(/<p>reply text<\/p>/.test(html), "the reply is outside the quote: " + html);
+});
+
+test("bold and italic", () => {
+	assert(/<strong>loud<\/strong>/.test(md("this is **loud** here")), md("this is **loud** here"));
+	assert(/<em>soft<\/em>/.test(md("this is *soft* here")), md("this is *soft* here"));
+	assert(/<em>soft<\/em>/.test(md("this is _soft_ here")), md("this is _soft_ here"));
+});
+
+test("a lone asterisk in arithmetic is not italics", () => {
+	const html = md("2 * 3 * 4 = 24");
+	assert(!/<em>/.test(html), "no spurious emphasis: " + html);
+});
+
+test("snake_case is not italicised", () => {
+	const html = md("call some_long_name(x) please");
+	assert(!/<em>/.test(html), "no emphasis inside a word: " + html);
+});
+
+test("unordered and ordered lists", () => {
+	const ul = md("- one\n- two");
+	assertEqual(ul, "<ul><li>one</li><li>two</li></ul>");
+	const ol = md("1. first\n2. second");
+	assertEqual(ol, "<ol><li>first</li><li>second</li></ol>");
+});
+
+test("inline code is left alone inside", () => {
+	const html = md("run `a * b` now");
+	assert(/<code>a \* b<\/code>/.test(html), "no emphasis inside code: " + html);
+});
+
+test("a fenced block keeps its contents verbatim", () => {
+	const html = md("```\nconst x = [a](b);\n```");
+	assert(/<pre><code>/.test(html), html);
+	assert(/\[a\]\(b\)/.test(html), "markdown inside a fence is not converted: " + html);
+});
+
+test("paragraphs split on blank lines, single newlines break", () => {
+	const html = md("one\ntwo\n\nthree");
+	assertEqual(html, "<p>one<br>two</p><p>three</p>");
+});
+
+// Escaping is the whole safety story: the text is escaped before any tag is
+// emitted, so nothing the commenter wrote can become markup.
+test("HTML in a comment is escaped, not rendered", () => {
+	const html = md('<img src=x onerror=alert(1)> and <b>bold</b>');
+	assert(!/<img/i.test(html), "no img survived: " + html);
+	assert(!/<b>/.test(html), "no raw b tag: " + html);
+	assert(/&lt;img/.test(html), "it is visible as text: " + html);
+});
+
+test("a javascript: link is not made into an anchor", () => {
+	const html = md("[click](javascript:alert(1))");
+	assert(!/<a /.test(html), "no anchor: " + html);
+	assert(/click/.test(html), "the label survives as text: " + html);
+});
+
+test("a quote containing a link still links", () => {
+	const html = md("> see [here](https://example.com/q)");
+	assert(/<blockquote>/.test(html), html);
+	assert(/<a href="https:\/\/example\.com\/q">here<\/a>/.test(html), html);
+});
+
+test("digits around a link are not eaten by the placeholder", () => {
+	const html = md("in 2 of 3 cases [see](https://example.com/z) 4 5 6");
+	assert(/in 2 of 3 cases/.test(html), "leading digits intact: " + html);
+	assert(/4 5 6/.test(html), "trailing digits intact: " + html);
+	assert(/<a href="https:\/\/example\.com\/z">see<\/a>/.test(html), html);
+});
+
+test("empty and junk input do not throw", () => {
+	assertEqual(md(""), "");
+	assertEqual(md(null), "");
+	assertEqual(md(undefined), "");
+});
+
+// Whatever the converter emits still has to survive the panel's sanitiser.
+test("the output survives sanitizeHTML with its links intact", () => {
+	const html = H.sanitizeHTML(md("> a [link](https://example.com/s) and **bold**\n\n- item"));
+	assert(/<a href="https:\/\/example\.com\/s"/.test(html), html);
+	assert(/<blockquote>/.test(html), html);
+	assert(/<strong>bold<\/strong>/.test(html), html);
+	assert(/<ul><li>item<\/li><\/ul>/.test(html), html);
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

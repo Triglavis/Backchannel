@@ -62,13 +62,14 @@ async function sample({articleDark, colorScheme, accentColor}) {
     await app.page.locator('#app-list-body .browse-title-link').first().click();
     await app.page.locator('#comments-content .comment[data-comment-id]').first().waitFor();
     assert(await waitFor(async () => await app.page.locator('#app-article-body').getAttribute('data-mode') === 'frame-agent', 10000));
-    assert(await waitFor(async () => await app.page.locator('#panel').evaluate((panel, dark) => panel.classList.contains('hnewhere-dark') === dark, articleDark), 3000));
+    assert(await waitFor(async () => await app.page.locator('#panel').evaluate((panel, dark) => panel.classList.contains('hnewhere-dark') === dark, colorScheme === 'dark'), 3000));
     const panel = await app.page.locator('#panel').evaluate(panel => {
       const style = getComputedStyle(panel);
       return {background:style.backgroundColor, accent:style.getPropertyValue('--accent').trim(), accentInk:style.getPropertyValue('--accent-ink').trim()};
     });
     const footer = app.page.locator('#app-discussion-compose');
-    assert.equal(await app.page.locator('#panel > header #comment-toggle').count(),0,'the header has no composer toggle');
+    assert.equal(await app.page.locator('#panel > header #app-bar-compose:visible').count(),1);
+    assert.equal(await app.page.locator('#panel .compose-area .compose-toggle').count(),0);
     await openComposer(app.page);
     await footer.locator('.compose-field').waitFor();
     const composer = await footer.evaluate(node=>{
@@ -90,9 +91,9 @@ async function sample({articleDark, colorScheme, accentColor}) {
 
 for (const articleDark of [false, true]) {
   for (const accentColor of [null, '#8444cc']) {
-    test(`active Discussion icons follow a ${articleDark ? 'dark' : 'light'} article on an opposing app theme${accentColor ? ' with a custom accent' : ''}`, {timeout:25000}, async () => {
+    test(`active Discussion icons follow a ${articleDark ? 'dark' : 'light'} Reader theme across article colors${accentColor ? ' with a custom accent' : ''}`, {timeout:25000}, async () => {
       const expected = await sample({articleDark, colorScheme:articleDark ? 'dark' : 'light', accentColor});
-      const actual = await sample({articleDark, colorScheme:articleDark ? 'light' : 'dark', accentColor});
+      const actual = await sample({articleDark:!articleDark, colorScheme:articleDark ? 'dark' : 'light', accentColor});
       assert.deepEqual(actual, expected, 'composer and Sources icons use their local Discussion palette');
     });
   }

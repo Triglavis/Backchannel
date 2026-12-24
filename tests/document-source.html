@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel document source tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 70ch; }
+#tall { height: 3000px; }
+#article { width: 640px; font: 16px/1.5 Georgia, serif; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Where the text is, what a highlight hangs off, and what scrolls — three answers a
+browser page and a PDF viewer give differently. These pin the HTML answers to the
+arithmetic the code used before the seam existed, because that is the only thing
+standing between this refactor and every highlight moving.
+</div>
+<div id="article">
+	<p id="target">A paragraph with enough words in it to be found and measured against the page it sits on.</p>
+</div>
+<div id="tall"></div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"documentSource",
+	"HTML_DOCUMENT_SOURCE",
+	"getPageRectsForRange",
+	"buildTextIndex",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let index = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, index);
+
+		if (open < 0) break;
+
+		const close = source.indexOf(MARK_CLOSE, open);
+
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		index = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const src = H.documentSource();
+
+test("the default source is the HTML one", () => {
+	assertEqual(src.id, "html");
+	assertEqual(src, H.HTML_DOCUMENT_SOURCE, "and it is the module-level default:");
+});
+
+test("a highlight hangs off the body", () => {
+	assertEqual(src.hostFor(null), document.body);
+});
+
+test("the origin is the page scroll, which is what the old code added", () => {
+	const origin = src.originFor(document.body);
+
+	assertEqual(origin.left, window.scrollX, "left:");
+	assertEqual(origin.top, window.scrollY, "top:");
+});
+
+test("the origin tracks scrolling rather than being read once", () => {
+	const before = src.originFor(document.body).top;
+
+	window.scrollTo(0, 500);
+	const after = src.originFor(document.body).top;
+	window.scrollTo(0, before);
+
+	assertEqual(after, 500, "read live:");
+});
+
+test("the overlay height is the taller of body and documentElement", () => {
+	assertEqual(
+		src.heightFor(document.body),
+		Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+	);
+	assert(src.heightFor(document.body) > 2000, "the tall spacer is counted");
+});
+
+test("onReindex hands back an unsubscribe, and nothing fires on a static page", () => {
+	let fired = 0;
+	const off = src.onReindex(() => { fired += 1; });
+
+	assertEqual(typeof off, "function", "unsubscribe returned:");
+	off();
+	assertEqual(fired, 0, "nothing fired:");
+});
+
+// The arithmetic that decides where every highlight is drawn. Compared against
+// the formula the code used before the seam, at a non-zero scroll position so a
+// dropped scroll offset cannot pass by being zero.
+test("rects come out in document coordinates, exactly as before", () => {
+	window.scrollTo(0, 300);
+
+	const range = document.createRange();
+	range.selectNodeContents(document.getElementById("target"));
+
+	const rects = H.getPageRectsForRange(range);
+	const raw = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+
+	assertEqual(rects.length, raw.length, "same number of rects:");
+	assertEqual(rects[0].top, raw[0].top + 300, "top carries the scroll:");
+	assertEqual(rects[0].left, raw[0].left + window.scrollX, "left carries the scroll:");
+	assertEqual(rects[0].right, raw[0].right + window.scrollX, "right carries the scroll:");
+	assertEqual(rects[0].height, raw[0].height, "height untouched:");
+
+	window.scrollTo(0, 0);
+});
+
+test("a source can be passed in explicitly", () => {
+	const range = document.createRange();
+	range.selectNodeContents(document.getElementById("target"));
+
+	const fake = {
+		id: "fake",
+		hostFor: () => document.body,
+		originFor: () => ({ left: 1000, top: 2000 }),
+	};
+	const rects = H.getPageRectsForRange(range, fake);
+	const raw = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+
+	assertEqual(rects[0].top, raw[0].top + 2000, "the given origin is used:");
+	assertEqual(rects[0].left, raw[0].left + 1000, "on both axes:");
+});
+
+test("the index still comes from the article root", () => {
+	const index = src.buildIndex();
+
+	assert(index.normalizedText.includes("enough words in it to be found"),
+		"the article text is indexed");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

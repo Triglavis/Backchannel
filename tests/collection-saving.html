@@ -1,0 +1,957 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel collection saving tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const EXPORTS = [
+	"addressKey",
+	"threadAddress",
+	"folderAddresses",
+	"foldersMatching",
+	"folderKeyFor",
+	"savedFolderKey",
+	"notedFolderKey",
+	"withAddresses",
+	"settleFolders",
+	"fileInFolder",
+	"repointFolders",
+	"folderIsEmpty",
+	"fileSavedItems",
+	"collectDocuments",
+	"rowContext",
+	"sameDocumentAddress",
+	"savedCovers",
+	"saveButtonHTML",
+	"paintSaveControls",
+	"orphanedComments",
+	"hnStoryOfItem",
+	"lobstersStoryOfComment",
+	"lemmyPostOfComment",
+	"traceOrphanLink",
+	"collectionTagModel",
+];
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+const folder = (key, extra = {}) => ({ key, url: "https://" + key, title: key, site: key, addedAt: 1000, checkedAt: 0, marks: {}, misses: 0, foundAt: null, seenAt: null, viewedAt: 0, lastViewedAt: null, addresses: [key], ...extra });
+
+test("addressKey normalizes a web address and leaves a key as it is", () => {
+	assertEqual(H.addressKey("https://www.Example.com/a/?utm_source=x"), "www.example.com/a");
+	assertEqual(H.addressKey("example.com/a"), "example.com/a");
+	assertEqual(H.addressKey("hn:5"), "hn:5");
+	assertEqual(H.addressKey(""), "");
+});
+
+test("a thread's own address comes from its source and id", () => {
+	assertEqual(H.threadAddress("hn", 42), "https://news.ycombinator.com/item?id=42");
+	assertEqual(H.threadAddress("lobsters", "abc123"), "https://lobste.rs/s/abc123");
+	assertEqual(H.threadAddress("lemmy", 7), "https://lemmy.world/post/7");
+	assertEqual(H.threadAddress("reddit", "x"), "");
+	assertEqual(H.threadAddress("hn", ""), "");
+});
+
+test("a folder is found by its key or by any address it goes by, the oldest first", () => {
+	const folders = [folder("www.example.com/a", { addedAt: 3000 }), folder("example.com/a", { addedAt: 2000, addresses: ["example.com/a", "example.com/a?ref=x"] })];
+	assertEqual(H.folderKeyFor(["https://example.com/a?ref=x"], folders), "example.com/a");
+	assertEqual(H.folderKeyFor(["https://www.example.com/a"], folders), "www.example.com/a");
+	assertEqual(H.folderKeyFor(["https://www.example.com/a", "example.com/a"], folders), "example.com/a");
+	assertEqual(H.folderKeyFor(["https://elsewhere.test/"], folders), "");
+	assertEqual(H.folderKeyFor([], folders), "");
+});
+
+test("a folders array is read once, however many lookups it answers", () => {
+	let reads = 0;
+	const watched = Array.from({ length: 300 }, (_, i) => new Proxy(folder(`s${i}.test/p`, { addedAt: 1000 + i }), {
+		get(target, name) {
+			if (name === "addresses") {
+				reads += 1;
+			}
+
+			return target[name];
+		},
+	}));
+
+	assertEqual(H.folderKeyFor(["https://s0.test/p"], watched), "s0.test/p");
+
+	const once = reads;
+
+	for (let i = 0; i < 300; i += 1) {
+		assertEqual(H.folderKeyFor([`https://s${i}.test/p`], watched), `s${i}.test/p`);
+		assertEqual(H.savedFolderKey({ key: `hn:${i}`, url: "", page: `s${i}.test/p` }, watched), `s${i}.test/p`);
+	}
+
+	assertEqual(once > 0, true, "the first lookup reads the folders");
+	assertEqual(reads, once, "reads after the first lookup and after six hundred more");
+});
+
+test("an item is filed by its page, then by its address, then as before", () => {
+	const folders = [folder("example.com/a", { addresses: ["example.com/a", "www.example.com/a"] })];
+	assertEqual(H.savedFolderKey({ key: "hn:1", url: "https://news.example/x", page: "example.com/a" }, folders), "example.com/a");
+	assertEqual(H.savedFolderKey({ key: "hn:2", url: "https://www.example.com/a" }, folders), "example.com/a");
+	assertEqual(H.savedFolderKey({ key: "hn:3", url: "https://other.test/b" }, folders), "other.test/b");
+	assertEqual(H.savedFolderKey({ key: "hn:4", url: "" }, folders), "hn:4");
+	assertEqual(H.savedFolderKey({ key: "hn:5", url: "", page: "gone.test/z" }, folders), "gone.test/z");
+});
+
+test("a notes document is filed by its page, then its address, and a PDF with no address keeps its own key", () => {
+	const folders = [folder("example.com/a", { addresses: ["example.com/a", "example.com/a?ref=x"] })];
+	assertEqual(H.notedFolderKey({ key: "k1", kind: "url", id: "example.com/a?ref=x", url: "https://example.com/a?ref=x" }, folders), "example.com/a");
+	assertEqual(H.notedFolderKey({ key: "k2", kind: "url", id: "x", url: "https://x.test/", page: "example.com/a" }, folders), "example.com/a");
+	assertEqual(H.notedFolderKey({ key: "k3", kind: "pdf", id: "fp", url: "" }, folders), "pdf:fp");
+});
+
+test("learning addresses adds only new ones and keeps the same folder when nothing is new", () => {
+	const one = folder("example.com/a");
+	assertEqual(H.withAddresses(one, ["https://example.com/a"]), one);
+	assertEqual(JSON.stringify(H.withAddresses(one, ["https://www.example.com/a/", "example.com/a"]).addresses), JSON.stringify(["example.com/a", "www.example.com/a"]));
+});
+
+test("two folders one page goes by merge into the older, keeping its preview preference and the earliest first view", () => {
+	const older = folder("example.com/a", { addedAt: 1000, viewedAt: 0, lastViewedAt: 5000, previewOnOpen: true });
+	const newer = folder("www.example.com/a", { addedAt: 2000, viewedAt: 1500, lastViewedAt: 9000 });
+	const other = folder("other.test/b", { addedAt: 500 });
+	const settled = H.settleFolders([other, newer, older], ["https://www.example.com/a", "https://example.com/a"]);
+	assertEqual(settled.key, "example.com/a");
+	assertEqual(settled.folders.length, 2);
+	const merged = settled.folders.find((each) => each.key === "example.com/a");
+	assertEqual(merged.previewOnOpen, true);
+	assertEqual(merged.viewedAt, 1500);
+	assertEqual(merged.lastViewedAt, 9000);
+	assertEqual(merged.addedAt, 1000);
+	assertEqual(JSON.stringify(merged.addresses), JSON.stringify(["example.com/a", "www.example.com/a"]));
+	assertEqual(settled.moves.get("www.example.com/a"), "example.com/a");
+	assertEqual(settled.folders.includes(other), true);
+});
+
+test("settling addresses no folder goes by changes nothing", () => {
+	const list = [folder("example.com/a")];
+	const settled = H.settleFolders(list, ["https://elsewhere.test/"]);
+	assertEqual(settled.folders, list);
+	assertEqual(settled.key, "");
+});
+
+test("a save under an address a folder goes by joins it and teaches it the rest", () => {
+	const list = [folder("example.com/a")];
+	const filed = H.fileInFolder(list, { link: "https://example.com/a", title: "A", addresses: ["https://www.example.com/a", "example.com/a?ref=x"] }, 9000);
+	assertEqual(filed.key, "example.com/a");
+	assertEqual(filed.folders.length, 1);
+	assertEqual(JSON.stringify(filed.folders[0].addresses), JSON.stringify(["example.com/a", "www.example.com/a", "example.com/a?ref=x"]));
+});
+
+test("a save under a new link makes its folder, keyed by the link, viewed when asked", () => {
+	const filed = H.fileInFolder([], { link: "https://news.ycombinator.com/item?id=42", title: "Ask HN: x", addresses: [] }, 9000, { viewed: true });
+	assertEqual(filed.key, "news.ycombinator.com/item?id=42");
+	assertEqual(filed.folders[0].url, "https://news.ycombinator.com/item?id=42");
+	assertEqual(filed.folders[0].title, "Ask HN: x");
+	assertEqual(filed.folders[0].viewedAt, 9000);
+	assertEqual(JSON.stringify(filed.folders[0].addresses), JSON.stringify(["news.ycombinator.com/item?id=42"]));
+});
+
+test("a link that is not a web address makes no folder", () => {
+	const list = [folder("example.com/a")];
+	for (const link of ["", "javascript:void(0)", "about:blank"]) {
+		const filed = H.fileInFolder(list, { link, title: "x", addresses: [] }, 9000);
+		assertEqual(filed.key, "");
+		assertEqual(filed.folders, list);
+	}
+});
+
+test("items move with their folder, and nothing moves when nothing was merged", () => {
+	const items = [{ key: "a", page: "www.example.com/a" }, { key: "b", page: "other.test/b" }];
+	const moved = H.repointFolders(items, new Map([["www.example.com/a", "example.com/a"]]));
+	assertEqual(moved[0].page, "example.com/a");
+	assertEqual(moved[1], items[1]);
+	assertEqual(H.repointFolders(items, new Map()), items);
+	assertEqual(H.repointFolders(items, new Map([["nope", "x"]])), items);
+});
+
+test("a folder is empty only when no saved item and no notes document is filed to it", () => {
+	const folders = [folder("example.com/a")];
+	assertEqual(H.folderIsEmpty("example.com/a", [], [], folders), true);
+	assertEqual(H.folderIsEmpty("example.com/a", [{ key: "hn:1", url: "https://example.com/a" }], [], folders), false);
+	assertEqual(H.folderIsEmpty("example.com/a", [], [{ key: "k", kind: "url", id: "example.com/a", url: "https://example.com/a" }], folders), false);
+});
+
+const folders = [folder("example.com/a", { addresses: ["example.com/a", "example.com/a?ref=x", "www.example.com/a"], url: "https://example.com/a" })];
+const saved = [
+	{ key: "hn:1", url: "https://example.com/a", title: "Story A", kind: "discussion", source: "hn", id: "1", addedAt: 2000, page: "example.com/a" },
+	{ key: "hn:11", url: "https://news.example/submitted", title: "q", text: "quote one", kind: "comment", context: "Story A", source: "hn", id: "11", addedAt: 3000, page: "example.com/a" },
+	{ key: "hn:12", url: "https://www.example.com/a", title: "q2", text: "quote two", kind: "comment", context: "Story A", source: "hn", id: "12", addedAt: 3500 },
+];
+const index = [
+	{ key: "HNewhere:notes:url:example.com/a?ref=x", kind: "url", id: "example.com/a?ref=x", url: "https://example.com/a?ref=x", title: "Page A", count: 1, updated: 6000, page: "example.com/a" },
+	{ key: "HNewhere:notes:url:www.example.com/a", kind: "url", id: "www.example.com/a", url: "https://www.example.com/a", title: "Page A (www)", count: 1, updated: 5000 },
+];
+const notesByKey = new Map([
+	["HNewhere:notes:url:example.com/a?ref=x", { version: 1, notes: [{ id: "n1", text: "newer note", created: 6 }] }],
+	["HNewhere:notes:url:www.example.com/a", { version: 1, notes: [{ id: "n2", text: "older note", created: 5 }] }],
+]);
+const looks = { "www.example.com/a": { image: "https://example.com/og.png", at: 1 } };
+const docs = H.collectDocuments(saved, index, notesByKey, folders, looks);
+
+test("one page is one card: its discussion, its comments from any address, and every notes document", () => {
+	assertEqual(docs.length, 1);
+	assertEqual(docs[0].key, "example.com/a");
+	assertEqual(docs[0].discussions.length, 1);
+	assertEqual(docs[0].quotes.length, 2);
+	assertEqual(docs[0].noteDocuments.length, 2);
+	assertEqual(JSON.stringify(docs[0].notes.map((note) => note.id)), JSON.stringify(["n1", "n2"]));
+});
+
+test("an item an older build wrote, with no page, joins the folder that goes by its address", () => {
+	assertEqual(docs[0].quotes.some((entry) => entry.key === "hn:12"), true);
+});
+
+test("the card's link is the folder's own, and its look is found under any address", () => {
+	assertEqual(docs[0].url, "https://example.com/a");
+	assertEqual(docs[0].look?.image, "https://example.com/og.png");
+});
+
+test("the card's link is the folder's own, not the first item's", () => {
+	const one = H.collectDocuments([{ key: "hn:1", url: "https://example.com/a?ref=x", title: "T", kind: "discussion", source: "hn", id: "1", addedAt: 1, page: "example.com/a" }], [], new Map(), [folder("example.com/a", { url: "https://example.com/a" })], {});
+	assertEqual(one[0].url, "https://example.com/a");
+});
+
+test("a folder made by a save records the context's other addresses", () => {
+	const filed = H.fileInFolder([], { link: "https://example.com/a", title: "A", addresses: ["https://www.example.com/a"] }, 9000);
+	assertEqual(JSON.stringify(filed.folders[0].addresses), JSON.stringify(["example.com/a", "www.example.com/a"]));
+});
+
+test("a merge joins addresses the removed folder held that the call did not name", () => {
+	const older = folder("example.com/a", { addedAt: 1000 });
+	const newer = folder("www.example.com/a", { addedAt: 2000, addresses: ["www.example.com/a", "www.example.com/a?ref=y"] });
+	const settled = H.settleFolders([newer, older], ["https://example.com/a", "https://www.example.com/a"]);
+	assertEqual(JSON.stringify(settled.folders[0].addresses), JSON.stringify(["example.com/a", "www.example.com/a", "www.example.com/a?ref=y"]));
+});
+
+test("page beats url when each names a different folder", () => {
+	const two = [folder("a.test/x", { addedAt: 1 }), folder("b.test/y", { addedAt: 2 })];
+	assertEqual(H.savedFolderKey({ key: "k", url: "https://a.test/x", page: "b.test/y" }, two), "b.test/y");
+});
+
+test("page may be an address of a folder rather than its key", () => {
+	assertEqual(H.savedFolderKey({ key: "k", url: "", page: "a.test/x?ref=1" }, [folder("a.test/x", { addresses: ["a.test/x", "a.test/x?ref=1"] })]), "a.test/x");
+});
+
+test("a merge keeps the earlier viewedAt when both are known", () => {
+	const older = folder("example.com/a", { addedAt: 1000, viewedAt: 3000 });
+	const newer = folder("www.example.com/a", { addedAt: 2000, viewedAt: 1500 });
+	assertEqual(H.settleFolders([older, newer], ["https://example.com/a", "https://www.example.com/a"]).folders[0].viewedAt, 1500);
+});
+
+test("a list row's link is its own, and a text post's is its thread", () => {
+	const linked = H.rowContext({ url: "https://example.com/a", title: "A", source: "hn", id: "1" });
+	assertEqual(linked.row, true);
+	assertEqual(linked.link, "https://example.com/a");
+	const text = H.rowContext({ url: "", title: "Ask", source: "lobsters", id: "abc" });
+	assertEqual(text.link, "https://lobste.rs/s/abc");
+	assertEqual(H.rowContext({ url: "javascript:x", source: "reddit", id: "1" }).link, "");
+});
+
+test("a page that moves between www. and the bare host, or gains a trailing slash, a tracking query or https, is the same document", () => {
+	assertEqual(H.sameDocumentAddress("https://example.com/a", "https://www.example.com/a"), true);
+	assertEqual(H.sameDocumentAddress("https://www.example.com/a", "https://example.com/a"), true);
+	assertEqual(H.sameDocumentAddress("https://example.com/a/", "https://example.com/a"), true);
+	assertEqual(H.sameDocumentAddress("https://example.com/a?utm_source=feed", "https://example.com/a"), true);
+	assertEqual(H.sameDocumentAddress("https://example.com/a?id=1&utm_medium=x", "https://example.com/a?id=1"), true);
+	assertEqual(H.sameDocumentAddress("http://example.com/a", "https://example.com/a"), true);
+	assertEqual(H.sameDocumentAddress("https://example.com", "https://www.example.com/"), true);
+});
+
+test("a different query, a site's homepage, a login path or another host is not the same document", () => {
+	assertEqual(H.sameDocumentAddress("https://example.com/item?id=1", "https://example.com/item?id=2"), false);
+	assertEqual(H.sameDocumentAddress("https://example.com/a?ref=feed", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://example.com/", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://example.com/login?next=/a", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://other.test/a", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://blog.example.com/a", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://notwww.example.com/a", "https://example.com/a"), false);
+});
+
+test("anything that is not a web address is never the same document", () => {
+	assertEqual(H.sameDocumentAddress("example.com/a", "https://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("https://example.com/a", ""), false);
+	assertEqual(H.sameDocumentAddress("mailto:a@example.com", "mailto:a@example.com"), false);
+	assertEqual(H.sameDocumentAddress("ftp://example.com/a", "ftp://example.com/a"), false);
+	assertEqual(H.sameDocumentAddress("hn:1", "hn:1"), false);
+	assertEqual(H.sameDocumentAddress(undefined, null), false);
+});
+
+test("a discussion button reads saved when its folder holds the page or any thread of it", () => {
+	const folders = [folder("example.com/a", { addresses: ["example.com/a", "www.example.com/a"] })];
+	const pageSave = { key: "www.example.com/a", url: "https://www.example.com/a", kind: "discussion", page: "example.com/a" };
+	assertEqual(H.savedCovers(pageSave, { key: "hn:1", url: "https://example.com/a", kind: "discussion" }, "example.com/a", folders), true);
+	assertEqual(H.savedCovers(pageSave, { key: "hn:1", url: "https://example.com/a", kind: "discussion" }, "other.test/b", folders), false);
+	assertEqual(H.savedCovers({ key: "hn:11", kind: "comment", page: "example.com/a" }, { key: "hn:12", kind: "comment" }, "example.com/a", folders), false);
+	assertEqual(H.savedCovers({ key: "hn:11", kind: "comment" }, { key: "hn:11", kind: "comment" }), true);
+	assertEqual(H.savedCovers({ key: "x", url: "https://example.com/a", kind: "discussion" }, { key: "y", url: "https://example.com/a", kind: "discussion" }), true);
+});
+
+test("a page saved under one address lights its button under another, by their folder", () => {
+	const scratch = document.createElement("div");
+	scratch.innerHTML = H.saveButtonHTML({ key: "a.test/x", url: "https://a.test/x", title: "X", kind: "discussion" });
+	const folders = [folder("a.test/x", { addresses: ["a.test/x", "www.a.test/x"] })];
+	H.paintSaveControls(scratch, [{ key: "www.a.test/x", url: "https://www.a.test/x", kind: "discussion", page: "a.test/x" }], () => "a.test/x", folders);
+	assertEqual(scratch.querySelector('[data-item-action="save"]').textContent, "unsave");
+});
+
+const preFolders = [
+	{ key: "blog.example/gemini", url: "https://blog.example/gemini/", title: "Introducing Gemini", site: "blog.example", addedAt: 100, viewedAt: 0, lastViewedAt: null },
+	{ key: "www.asus.example/bike", url: "https://www.asus.example/bike/", title: "Bike booster", site: "asus.example", addedAt: 50, viewedAt: 0, lastViewedAt: null },
+];
+const preSaved = [
+	{ key: "hn:1", url: "https://blog.example/gemini/", title: "Gemini", kind: "discussion", source: "hn", id: "1", addedAt: 200 },
+	{ key: "hn:2", url: "https://blog.example/gemini/", title: "q", kind: "comment", context: "Gemini", source: "hn", id: "2", addedAt: 300 },
+	{ key: "hn:9", url: "", title: "orphan", kind: "comment", context: "Gemini 3.7 Flash", source: "hn", id: "9", addedAt: 50 },
+	{ key: "lobsters:abc", url: "", title: "A text post", kind: "discussion", source: "lobsters", id: "abc", addedAt: 400 },
+	{ key: "hn:5", url: "https://new.example/x", title: "X", kind: "discussion", source: "hn", id: "5", addedAt: 500 },
+];
+const preIndex = [{ key: "HNewhere:notes:url:blog.example/gemini?ref=x", kind: "url", id: "blog.example/gemini?ref=x", url: "https://blog.example/gemini?ref=x", title: "Introducing", count: 1, updated: 600 }];
+const repaired = H.fileSavedItems(preSaved, preIndex, preFolders, 9000);
+const byKey = (key) => repaired.saved.find((entry) => entry.key === key);
+
+test("every folder starts its addresses with its own key", () => {
+	assertEqual(repaired.folders.every((each) => each.addresses?.[0] === each.key), true);
+});
+test("a saved item is filed under the folder that goes by its address", () => {
+	assertEqual(byKey("hn:1").page, "blog.example/gemini");
+	assertEqual(byKey("hn:2").page, "blog.example/gemini");
+});
+test("an item whose address no folder goes by gets a new folder, first view unknown", () => {
+	assertEqual(byKey("hn:5").page, "new.example/x");
+	const made = repaired.folders.find((each) => each.key === "new.example/x");
+	assertEqual(made.viewedAt, 0);
+	assertEqual(made.addedAt, 500);
+});
+test("a text post saved with no address is filed under its thread", () => {
+	assertEqual(byKey("lobsters:abc").page, "lobste.rs/s/abc");
+	assertEqual(byKey("lobsters:abc").url, "https://lobste.rs/s/abc");
+});
+test("a comment with no address is left for tracing", () => {
+	assertEqual(byKey("hn:9").page || "", "");
+	assertEqual(JSON.stringify(repaired.orphans), JSON.stringify(["hn:9"]));
+});
+test("a notes document gets its own folder when no folder goes by its address", () => {
+	assertEqual(repaired.notedIndex[0].page, "blog.example/gemini?ref=x");
+});
+test("a folder nothing points at becomes a saved page", () => {
+	const page = byKey("www.asus.example/bike");
+	assertEqual(page?.kind, "discussion");
+	assertEqual(page?.source || "", "");
+	assertEqual(page?.page, "www.asus.example/bike");
+});
+test("running it again changes nothing", () => {
+	const again = H.fileSavedItems(repaired.saved, repaired.notedIndex, repaired.folders, 9999);
+	assertEqual(JSON.stringify(again.saved), JSON.stringify(repaired.saved));
+	assertEqual(JSON.stringify(again.notedIndex), JSON.stringify(repaired.notedIndex));
+	assertEqual(JSON.stringify(again.folders), JSON.stringify(repaired.folders));
+});
+
+test("a folder only a notes document is filed to is not made a saved page", () => {
+	assertEqual(repaired.folders.some((each) => each.key === "blog.example/gemini?ref=x"), true);
+	assertEqual(byKey("blog.example/gemini?ref=x"), undefined);
+});
+
+test("a folder only a saved item is filed to is not made a saved page", () => {
+	assertEqual(byKey("blog.example/gemini"), undefined);
+	assertEqual(byKey("new.example/x"), undefined);
+	assertEqual(byKey("lobste.rs/s/abc"), undefined);
+	assertEqual(repaired.saved.filter((entry) => !entry.source && entry.page).length, 1);
+});
+
+test("an item that already has a page is not filed again", () => {
+	const given = [{ key: "hn:1", url: "https://elsewhere.test/y", title: "T", kind: "discussion", source: "hn", id: "1", addedAt: 5, page: "a.test/x" }];
+	const out = H.fileSavedItems(given, [], [folder("a.test/x")], 9000);
+	assertEqual(JSON.stringify(out.saved), JSON.stringify(given));
+	assertEqual(out.folders.length, 1);
+});
+
+test("a folder keeps the addresses it has, behind its own key", () => {
+	const out = H.fileSavedItems([], [], [folder("a.test/x", { addresses: ["old.test/x", "a.test/x"] })], 9000);
+	assertEqual(JSON.stringify(out.folders[0].addresses), JSON.stringify(["a.test/x", "old.test/x"]));
+});
+
+test("the repair never decides two addresses are one page", () => {
+	const out = H.fileSavedItems([{ key: "hn:1", url: "https://www.a.test/x", title: "T", kind: "discussion", source: "hn", id: "1", addedAt: 5 }], [], [folder("a.test/x")], 9000);
+	assertEqual(JSON.stringify(out.folders.map((each) => each.key).sort()), JSON.stringify(["a.test/x", "www.a.test/x"]));
+	assertEqual(out.saved.find((entry) => entry.key === "hn:1").page, "www.a.test/x");
+	assertEqual(out.saved.find((entry) => entry.key === "a.test/x")?.page, "a.test/x");
+});
+
+test("the repair does not change what it was given", () => {
+	const given = {
+		saved: [{ key: "hn:1", url: "https://a.test/x", title: "A", kind: "discussion", source: "hn", id: "1", addedAt: 1 }],
+		notedIndex: [{ key: "k", kind: "url", id: "a.test/y", url: "https://a.test/y", title: "B", updated: 2 }],
+		folders: [
+			{ key: "a.test/x", url: "https://a.test/x", title: "A", site: "a.test", addedAt: 1, viewedAt: 0, lastViewedAt: null },
+			{ key: "c.test/z", url: "https://c.test/z", title: "C", site: "c.test", addedAt: 2, viewedAt: 0, lastViewedAt: null },
+		],
+	};
+	const snapshot = JSON.stringify(given);
+	const out = H.fileSavedItems(given.saved, given.notedIndex, given.folders, 9000);
+	assertEqual(JSON.stringify(given), snapshot);
+	assertEqual(out.saved.length, 2);
+	assertEqual(out.folders.length, 3);
+});
+
+test("a folder made by the repair is titled by what made it, a comment's by the thread it came from", () => {
+	assertEqual(repaired.folders.find((each) => each.key === "new.example/x").title, "X");
+	assertEqual(repaired.folders.find((each) => each.key === "blog.example/gemini?ref=x").title, "Introducing");
+	const out = H.fileSavedItems([{ key: "hn:7", url: "https://c.test/x", title: "a quoted line", kind: "comment", context: "The article", source: "hn", id: "7", addedAt: 5 }], [], [], 9000);
+	assertEqual(out.folders[0].title, "The article");
+});
+
+test("what has no date is dated now", () => {
+	const out = H.fileSavedItems(
+		[{ key: "hn:1", url: "https://a.test/x", title: "A", kind: "discussion", source: "hn", id: "1" }],
+		[{ key: "k", kind: "url", id: "b.test/y", url: "https://b.test/y", title: "B" }],
+		[{ key: "c.test/z", url: "https://c.test/z", title: "C" }],
+		9000,
+	);
+	assertEqual(out.folders.find((each) => each.key === "a.test/x").addedAt, 9000);
+	assertEqual(out.folders.find((each) => each.key === "b.test/y").addedAt, 9000);
+	assertEqual(out.saved.find((entry) => entry.key === "c.test/z").addedAt, 9000);
+});
+
+test("a saved page is the folder's own link, title and date, as a page-level save", () => {
+	assertEqual(JSON.stringify(byKey("www.asus.example/bike")), JSON.stringify({ key: "www.asus.example/bike", url: "https://www.asus.example/bike/", title: "Bike booster", site: "asus.example", kind: "discussion", context: "", by: "", time: 0, focus: "", source: "", id: "", parent: "", text: "", addedAt: 50, page: "www.asus.example/bike" }));
+});
+
+test("an item saved before kinds were recorded counts as a discussion", () => {
+	const out = H.fileSavedItems([{ key: "lobsters:q", url: "", title: "Old text post", source: "lobsters", id: "q", addedAt: 5 }], [], [], 9000);
+	assertEqual(out.saved[0].page, "lobste.rs/s/q");
+});
+
+test("two saved pages whose folders merge read as one page in the tag", () => {
+	const twoFolders = [
+		{ key: "example.com/a", url: "https://example.com/a", title: "A", site: "example.com", addedAt: 1000, viewedAt: 0, lastViewedAt: null },
+		{ key: "www.example.com/a", url: "https://www.example.com/a", title: "A", site: "example.com", addedAt: 2000, viewedAt: 0, lastViewedAt: null },
+	];
+	const filed = H.fileSavedItems([], [], twoFolders, 9000);
+	const settled = H.settleFolders(filed.folders, ["https://www.example.com/a", "https://example.com/a"]);
+	const thread = { key: "hn:3", url: "https://www.example.com/a", title: "A", kind: "discussion", source: "hn", id: "3", addedAt: 3000, page: "example.com/a" };
+	const doc = H.collectDocuments([...H.repointFolders(filed.saved, settled.moves), thread], [], new Map(), settled.folders, {})[0];
+	const rows = H.collectionTagModel(doc, { now: 10000, labelFor: () => "Hacker News" }).yours.map((row) => row.label);
+
+	assertEqual(doc.discussions.filter((entry) => !entry.source).length, 2, "both page saves are on the merged card");
+	assertEqual(JSON.stringify(rows), JSON.stringify(["This page", "Hacker News discussion"]));
+});
+
+const askedOfEachFolder = (saved, notedIndex, folders, now) => {
+	const before = new Set((Array.isArray(folders) ? folders : []).map((each) => each?.key));
+	let list = (Array.isArray(folders) ? folders : [])
+		.filter((each) => each?.key)
+		.map((each) => (Array.isArray(each.addresses) && each.addresses[0] === each.key ? each : { ...each, addresses: [...new Set([each.key, ...(each.addresses || [])])] }));
+	const orphans = [];
+	const fileTo = (link, title, at) => {
+		const filed = H.fileInFolder(list, { link, title, addresses: [] }, at);
+
+		list = filed.folders;
+
+		return filed.key;
+	};
+	const items = (Array.isArray(saved) ? saved : []).map((entry) => {
+		if (!entry?.key || entry.page) {
+			return entry;
+		}
+
+		const kind = entry.kind || "discussion";
+		const link = /^https?:\/\//i.test(String(entry.url || "")) ? entry.url : kind === "discussion" ? H.threadAddress(entry.source, entry.id) : "";
+
+		if (!link) {
+			if (kind === "comment") {
+				orphans.push(entry.key);
+			}
+
+			return entry;
+		}
+
+		const page = fileTo(link, kind === "comment" ? entry.context || entry.title : entry.title, Number(entry.addedAt) || now);
+
+		return page ? { ...entry, page, url: entry.url || link } : entry;
+	});
+	const index = (Array.isArray(notedIndex) ? notedIndex : []).map((entry) => {
+		if (!entry?.key || entry.page || !/^https?:\/\//i.test(String(entry.url || ""))) {
+			return entry;
+		}
+
+		const page = fileTo(entry.url, entry.title, Number(entry.updated) || now);
+
+		return page ? { ...entry, page } : entry;
+	});
+
+	list = list.map((each) => (before.has(each.key) ? each : { ...each, viewedAt: 0, lastViewedAt: null }));
+
+	const pages = list
+		.filter((each) => H.folderIsEmpty(each.key, items, index, list))
+		.map((each) => ({
+			key: each.key,
+			url: each.url || "",
+			title: each.title || "",
+			site: each.site || "",
+			kind: "discussion",
+			context: "",
+			by: "",
+			time: 0,
+			focus: "",
+			source: "",
+			id: "",
+			parent: "",
+			text: "",
+			addedAt: Number(each.addedAt) || now,
+			page: each.key,
+		}));
+
+	return { saved: [...items, ...pages], notedIndex: index, folders: list, orphans };
+};
+
+const generated = (n) => {
+	let state = (n * 7919 + 17) % 4294967296;
+	const next = () => {
+		state = (state * 1664525 + 1013904223) % 4294967296;
+
+		return state / 4294967296;
+	};
+	const below = (count) => Math.floor(next() * count);
+	const chance = (odds) => next() < odds;
+	const pick = (list) => list[below(list.length)];
+	const pages = Array.from({ length: 8 }, (_, i) => ({ url: `https://s${i}.test/p${i}`, key: `s${i}.test/p${i}`, alias: `alias${i}.test/p${i}` }));
+	const folders = pages
+		.filter(() => chance(0.6))
+		.map((page, i) => ({
+			key: page.key,
+			url: page.url,
+			title: `Page ${i}`,
+			site: "s.test",
+			addedAt: 100 + i,
+			viewedAt: chance(0.5) ? 0 : 500,
+			lastViewedAt: chance(0.5) ? null : 600,
+			...(chance(0.4) ? { addresses: pick([[page.key], [page.key, page.alias], [page.alias, page.key]]) } : {}),
+		}));
+	const saved = Array.from({ length: below(14) }, (_, j) => {
+		const page = pages[below(pages.length)];
+		const source = pick(["hn", "lobsters", "lemmy", "reddit"]);
+		const filedTo = pick([undefined, undefined, undefined, page.key, page.alias, "dangling.test/gone"]);
+
+		return {
+			...(chance(0.92) ? { key: `${source}:${j}` } : {}),
+			url: pick([page.url, `https://${page.alias}`, "", "javascript:void(0)"]),
+			title: `Item ${j}`,
+			kind: chance(0.35) ? "comment" : "discussion",
+			context: `Context ${j}`,
+			source,
+			id: String(j),
+			addedAt: 1000 + j,
+			...(filedTo ? { page: filedTo } : {}),
+		};
+	});
+	const notedIndex = Array.from({ length: below(6) }, (_, j) => {
+		const page = pages[below(pages.length)];
+		const kind = chance(0.25) ? "pdf" : "url";
+
+		return {
+			key: `HNewhere:notes:${kind}:${j}`,
+			...(chance(0.9) ? { kind } : {}),
+			...(chance(0.95) ? { id: `n${j}` } : {}),
+			url: kind === "pdf" ? pick(["", "", page.url]) : pick([page.url, `https://${page.alias}`]),
+			title: `Note ${j}`,
+			count: 1,
+			updated: 2000 + j,
+			...(chance(0.2) ? { page: pick([page.key, page.alias, "dangling.test/gone"]) } : {}),
+		};
+	});
+
+	if (chance(0.3)) {
+		saved.push(null);
+		notedIndex.push(null);
+		folders.push({});
+	}
+
+	return { saved, notedIndex, folders };
+};
+
+test("the folders nothing points at are the ones asking each folder in turn would find", () => {
+	const clone = (value) => JSON.parse(JSON.stringify(value));
+
+	assertEqual(JSON.stringify(H.fileSavedItems(clone(preSaved), clone(preIndex), clone(preFolders), 9000)), JSON.stringify(askedOfEachFolder(clone(preSaved), clone(preIndex), clone(preFolders), 9000)), "the first data");
+
+	let made = 0;
+	let heldByNotes = 0;
+	let heldByItems = 0;
+
+	for (let n = 0; n < 400; n += 1) {
+		const given = generated(n);
+		const copy = JSON.parse(JSON.stringify(given));
+		const out = H.fileSavedItems(given.saved, given.notedIndex, given.folders, 9000);
+		const asked = askedOfEachFolder(copy.saved, copy.notedIndex, copy.folders, 9000);
+
+		assertEqual(JSON.stringify(out), JSON.stringify(asked), `case ${n}`);
+		made += out.saved.length - (given.saved || []).length;
+		heldByNotes += out.folders.filter((each) => out.notedIndex.some((entry) => entry?.page === each.key) && !out.saved.some((entry) => entry?.page === each.key)).length;
+		heldByItems += out.folders.filter((each) => out.saved.some((entry) => entry?.page === each.key && entry.source)).length;
+	}
+
+	assertEqual(made > 500 && heldByNotes > 200 && heldByItems > 500, true, JSON.stringify({ made, heldByNotes, heldByItems }));
+});
+
+test("running it again changes nothing, whatever it was given", () => {
+	let repairs = 0;
+
+	for (let n = 0; n < 400; n += 1) {
+		const given = generated(n);
+		const once = H.fileSavedItems(given.saved, given.notedIndex, given.folders, 9000);
+		const twice = H.fileSavedItems(once.saved, once.notedIndex, once.folders, 9999);
+
+		assertEqual(JSON.stringify(twice), JSON.stringify(once), `case ${n}`);
+		repairs += once.saved.length > (given.saved || []).length ? 1 : 0;
+	}
+
+	assertEqual(repairs > 200, true, String(repairs));
+});
+
+const SCANNING_LOOKUP = `function foldersMatching(addresses, folders) {
+	const wanted = new Set((Array.isArray(addresses) ? addresses : [addresses]).map(addressKey).filter(Boolean));
+
+	if (!wanted.size) {
+		return [];
+	}
+
+	return (Array.isArray(folders) ? folders : [])
+		.filter((folder) => folder?.key && folderAddresses(folder).some((each) => wanted.has(each)))
+		.sort((a, b) => (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0));
+}`;
+const U = new Function(`${extractRegions(source)}\n${SCANNING_LOOKUP}\nreturn {${EXPORTS.join(",")}};`)();
+
+const messyFolders = (n) => {
+	let state = (n * 104729 + 7) % 4294967296;
+	const next = () => {
+		state = (state * 1664525 + 1013904223) % 4294967296;
+
+		return state / 4294967296;
+	};
+	const below = (count) => Math.floor(next() * count);
+	const pick = (list) => list[below(list.length)];
+	const keys = Array.from({ length: 5 }, (_, i) => `m${i}.test/a`);
+	const address = () => pick([...keys, `www.${pick(keys)}`, `${pick(keys)}?ref=x`, "", null, 5]);
+	const folders = Array.from({ length: below(10) }, () => {
+		if (next() < 0.06) {
+			return pick([null, {}, "x", { addresses: [pick(keys)] }]);
+		}
+
+		return {
+			key: pick([...keys, ...keys, `www.${pick(keys)}`, ""]),
+			addedAt: pick([1000, 1000, 1000, 2000, 2000, 3000, "2000", null, undefined, "abc", Infinity, -Infinity, 0]),
+			...(next() < 0.7 ? { addresses: next() < 0.1 ? pick(keys) : Array.from({ length: below(4) }, address) } : {}),
+		};
+	});
+
+	if (folders.length && next() < 0.2) {
+		folders.push(folders[below(folders.length)]);
+	}
+
+	const one = () => pick([`https://${pick(keys)}`, `https://www.${pick(keys)}/`, `https://${pick(keys)}?utm_source=feed`, `https://${pick(keys)}?ref=x`, pick(keys), `www.${pick(keys)}`, "", null, "hn:1", "https://elsewhere.test/"]);
+	const queries = Array.from({ length: 6 }, () => (next() < 0.15 ? one() : Array.from({ length: below(4) }, one)));
+
+	return { folders, queries };
+};
+
+test("indexed folder lookups find exactly what scanning every folder finds, in the same order, fresh or cached", () => {
+	const same = (got, want) => got.length === want.length && got.every((each, i) => each === want[i]);
+	let several = 0;
+	let tied = 0;
+
+	for (let n = 0; n < 1500; n += 1) {
+		const { folders, queries } = messyFolders(n);
+
+		for (const pass of ["fresh", "cached"]) {
+			for (const query of queries) {
+				const got = H.foldersMatching(query, folders);
+				const want = U.foldersMatching(query, folders);
+
+				assertEqual(same(got, want), true, `case ${n} ${pass} ${JSON.stringify(query)}: ${JSON.stringify(got)} vs ${JSON.stringify(want)}`);
+
+				if (pass === "fresh" && want.length > 1) {
+					several += 1;
+					tied += want.some((each, i) => i > 0 && (Number(each.addedAt) || 0) === (Number(want[i - 1].addedAt) || 0)) ? 1 : 0;
+				}
+			}
+		}
+
+		const copy = [...folders];
+
+		for (const query of queries) {
+			assertEqual(same(H.foldersMatching(query, copy), U.foldersMatching(query, copy)), true, `case ${n} copy ${JSON.stringify(query)}`);
+		}
+	}
+
+	assertEqual(several > 800 && tied > 300, true, JSON.stringify({ several, tied }));
+});
+
+test("filing, grouping, emptiness and merging read the same through the index as by scanning", () => {
+	let compared = 0;
+
+	for (let n = 0; n < 400; n += 1) {
+		const given = generated(n);
+		const notesByKey = new Map(given.notedIndex.filter((entry) => entry?.key).map((entry) => [entry.key, { version: 1, notes: [{ id: `n-${entry.key}`, text: "a note", created: 1 }] }]));
+		const both = (fn) => [JSON.stringify(fn(H)), JSON.stringify(fn(U))];
+		const check = (label, fn) => {
+			const [got, want] = both(fn);
+
+			assertEqual(got, want, `case ${n} ${label}`);
+			compared += 1;
+		};
+
+		check("collectDocuments", (X) => X.collectDocuments(given.saved, given.notedIndex, notesByKey, given.folders, {}));
+		check("fileSavedItems", (X) => X.fileSavedItems(given.saved, given.notedIndex, given.folders, 9000));
+		check("savedFolderKey", (X) => given.saved.map((entry) => X.savedFolderKey(entry, given.folders)));
+		check("notedFolderKey", (X) => given.notedIndex.map((entry) => X.notedFolderKey(entry, given.folders)));
+		check("folderIsEmpty", (X) => given.folders.map((each) => X.folderIsEmpty(each?.key, given.saved, given.notedIndex, given.folders)));
+		check("settleFolders", (X) => given.saved.filter(Boolean).map((entry) => { const settled = X.settleFolders(given.folders, [entry.url, entry.page].filter(Boolean)); return [settled.key, settled.folders.length, [...settled.moves]]; }));
+		check("fileInFolder", (X) => given.saved.filter(Boolean).map((entry) => X.fileInFolder(given.folders, { link: entry.url, title: entry.title, addresses: [entry.page].filter(Boolean) }, 9000).key));
+	}
+
+	assertEqual(compared, 2800);
+});
+
+test("an orphan is a saved comment with no page and no web address, under the try limit", () => {
+	const list = [
+		{ key: "hn:9", kind: "comment", url: "" },
+		{ key: "hn:10", kind: "comment", url: "", page: "x.test/a" },
+		{ key: "hn:11", kind: "comment", url: "https://x.test/a" },
+		{ key: "hn:12", kind: "discussion", url: "" },
+		{ key: "hn:13", kind: "comment", url: "", traceTries: 5 },
+	];
+	assertEqual(JSON.stringify(H.orphanedComments(list).map((entry) => entry.key)), JSON.stringify(["hn:9"]));
+});
+
+test("each source's answer names the thread, and a wrong answer names nothing", () => {
+	assertEqual(H.hnStoryOfItem({ id: 49294066, type: "comment", story_id: 49289112 }), "49289112");
+	assertEqual(H.hnStoryOfItem(null), "");
+	assertEqual(H.lobstersStoryOfComment({ url: "https://lobste.rs/s/lhr4oy/people_holding_up_internet#c_udaspi" }), "lhr4oy");
+	assertEqual(H.lobstersStoryOfComment({ url: "nope" }), "");
+	assertEqual(JSON.stringify(H.lemmyPostOfComment({ comment_view: { post: { id: 52887676, url: "https://newrepublic.com/post/1" } } })), JSON.stringify({ id: "52887676", url: "https://newrepublic.com/post/1" }));
+	assertEqual(H.lemmyPostOfComment({}), null);
+});
+
+const answers = (map) => async (url) => (url in map ? map[url] : null);
+const heldFolders = [{ key: "blog.example/gemini", url: "https://blog.example/gemini/", addedAt: 1, addresses: ["blog.example/gemini"] }];
+const heldSaved = [{ key: "hn:49289112", url: "https://blog.example/gemini/", kind: "discussion", source: "hn", id: "49289112", page: "blog.example/gemini" }];
+
+const joined = await H.traceOrphanLink({ key: "hn:49294066", kind: "comment", source: "hn", id: "49294066", url: "" }, heldSaved, heldFolders, answers({ "https://hn.algolia.com/api/v1/items/49294066": { story_id: 49289112 } }));
+const fresh = await H.traceOrphanLink({ key: "hn:7", kind: "comment", source: "hn", id: "7", url: "", context: "Ask HN: x" }, [], [], answers({ "https://hn.algolia.com/api/v1/items/7": { story_id: 6 }, "https://hacker-news.firebaseio.com/v0/item/6.json": { id: 6, title: "Ask HN: x" } }));
+const lobster = await H.traceOrphanLink({ key: "lobsters:c1", kind: "comment", source: "lobsters", id: "c1", url: "" }, [], [], answers({ "https://lobste.rs/c/c1.json": { url: "https://lobste.rs/s/abc/slug#c_c1" }, "https://lobste.rs/s/abc.json": { short_id: "abc", url: "https://article.example/a", title: "A" } }));
+const lemming = await H.traceOrphanLink({ key: "lemmy:5", kind: "comment", source: "lemmy", id: "5", url: "" }, [], [], answers({ "https://lemmy.world/api/v3/comment?id=5": { comment_view: { post: { id: 77, url: "" } } } }));
+const silent = await H.traceOrphanLink({ key: "hn:8", kind: "comment", source: "hn", id: "8", url: "" }, [], [], answers({}));
+
+test("an HN comment whose thread is already saved joins that thread's folder", () => {
+	assertEqual(joined?.page, "blog.example/gemini");
+	assertEqual(joined?.thread, "49289112");
+});
+test("an HN comment in a text post is filed under its thread", () => {
+	assertEqual(fresh?.link, "https://news.ycombinator.com/item?id=6");
+	assertEqual(fresh?.thread, "6");
+});
+test("a Lobsters comment is filed under its story's article", () => {
+	assertEqual(lobster?.link, "https://article.example/a");
+	assertEqual(lobster?.thread, "abc");
+});
+test("a Lemmy comment in a text post is filed under its post", () => {
+	assertEqual(lemming?.link, "https://lemmy.world/post/77");
+	assertEqual(lemming?.thread, "77");
+});
+test("an API that answers nothing leaves the comment as it was and counts the try", () => {
+	assertEqual(silent, null);
+});
+
+test("an orphan keeps being tried until its count reaches the limit, and only a web address files a comment", () => {
+	const list = [
+		{ key: "hn:1", kind: "comment", url: "", traceTries: 4 },
+		{ key: "hn:2", kind: "comment", url: "", traceTries: 5 },
+		{ key: "hn:3", kind: "comment", url: "javascript:void(0)" },
+		{ key: "hn:4", kind: "comment", url: "http://x.test/a" },
+		{ key: "hn:5", kind: "comment" },
+		null,
+	];
+	assertEqual(JSON.stringify(H.orphanedComments(list).map((entry) => entry.key)), JSON.stringify(["hn:1", "hn:3", "hn:5"]));
+	assertEqual(JSON.stringify(H.orphanedComments(undefined)), JSON.stringify([]));
+});
+
+test("an answer without a usable thread id names nothing", () => {
+	assertEqual(H.hnStoryOfItem({ story_id: 0 }), "");
+	assertEqual(H.hnStoryOfItem({ story_id: -4 }), "");
+	assertEqual(H.hnStoryOfItem({ story_id: "abc" }), "");
+	assertEqual(H.hnStoryOfItem({}), "");
+	assertEqual(H.hnStoryOfItem({ story_id: "12" }), "12");
+	assertEqual(H.lobstersStoryOfComment(null), "");
+	assertEqual(H.lobstersStoryOfComment({ url: "https://lobste.rs/c/udaspi" }), "");
+	assertEqual(H.lemmyPostOfComment({ comment_view: { post: { id: 0 } } }), null);
+	assertEqual(JSON.stringify(H.lemmyPostOfComment({ comment_view: { post: { id: 9, url: null } } })), JSON.stringify({ id: "9", url: "" }));
+});
+
+const follow = (map) => {
+	const urls = [];
+
+	return {
+		urls,
+		get: async (url) => {
+			urls.push(url);
+
+			return url in map ? map[url] : null;
+		},
+	};
+};
+const heldLobstersTrail = follow({ "https://lobste.rs/c/c2.json": { url: "https://lobste.rs/s/abc/slug#c_c2" } });
+const heldLobsters = await H.traceOrphanLink({ key: "lobsters:c2", kind: "comment", source: "lobsters", id: "c2", url: "" }, [{ key: "lobsters:abc", kind: "discussion", source: "lobsters", id: "abc", url: "https://article.example/a", page: "article.example/a" }], [folder("article.example/a")], heldLobstersTrail.get);
+const withArticle = await H.traceOrphanLink({ key: "hn:20", kind: "comment", source: "hn", id: "20", url: "", context: "Ask HN: y" }, [], [], answers({ "https://hn.algolia.com/api/v1/items/20": { story_id: 21 }, "https://hacker-news.firebaseio.com/v0/item/21.json": { id: 21, url: "https://article.example/s" } }));
+const lobsterText = await H.traceOrphanLink({ key: "lobsters:c3", kind: "comment", source: "lobsters", id: "c3", url: "", context: "Text post" }, [], [], answers({ "https://lobste.rs/c/c3.json": { url: "https://lobste.rs/s/txt/slug#c_c3" }, "https://lobste.rs/s/txt.json": { short_id: "txt", title: "A text post" } }));
+const lemmyArticle = await H.traceOrphanLink({ key: "lemmy:6", kind: "comment", source: "lemmy", id: "6", url: "", context: "A post" }, [], [], answers({ "https://lemmy.world/api/v3/comment?id=6": { comment_view: { post: { id: 78, url: "https://news.example/a" } } } }));
+const unknownTrail = follow({});
+const unknown = await H.traceOrphanLink({ key: "reddit:t1_x", kind: "comment", source: "reddit", id: "x", url: "" }, [], [], unknownTrail.get);
+const idlessTrail = follow({});
+const idless = await H.traceOrphanLink({ key: "hn:", kind: "comment", source: "hn", id: "", url: "" }, [], [], idlessTrail.get);
+const unkinded = await H.traceOrphanLink({ key: "hn:30", kind: "comment", source: "hn", id: "30", url: "" }, [{ key: "hn:31", url: "https://blog.example/gemini/", page: "blog.example/gemini" }], heldFolders, answers({ "https://hn.algolia.com/api/v1/items/30": { story_id: 31 } }));
+
+test("an HN comment in a story with an article is filed under the article, titled by its own thread title when the story has none", () => {
+	assertEqual(withArticle?.link, "https://article.example/s");
+	assertEqual(withArticle?.title, "Ask HN: y");
+	assertEqual(withArticle?.thread, "21");
+});
+test("a Lobsters comment whose story is saved joins its folder without asking for the story", () => {
+	assertEqual(heldLobsters?.page, "article.example/a");
+	assertEqual(heldLobsters?.thread, "abc");
+	assertEqual(JSON.stringify(heldLobstersTrail.urls), JSON.stringify(["https://lobste.rs/c/c2.json"]));
+});
+test("a Lobsters text post is filed under the story's address, titled as the story is", () => {
+	assertEqual(lobsterText?.link, "https://lobste.rs/s/txt");
+	assertEqual(lobsterText?.title, "A text post");
+	assertEqual(lobsterText?.thread, "txt");
+});
+test("a Lemmy comment in a post with an article is filed under the article, titled by its own thread title", () => {
+	assertEqual(lemmyArticle?.link, "https://news.example/a");
+	assertEqual(lemmyArticle?.title, "A post");
+	assertEqual(lemmyArticle?.thread, "78");
+});
+test("a comment from a source with no tracer, or with no id, asks nothing and names nothing", () => {
+	assertEqual(unknown, null);
+	assertEqual(JSON.stringify(unknownTrail.urls), JSON.stringify([]));
+	assertEqual(idless, null);
+	assertEqual(JSON.stringify(idlessTrail.urls), JSON.stringify([]));
+});
+test("a saved discussion with no kind still holds its thread", () => {
+	assertEqual(unkinded?.page, "blog.example/gemini");
+	assertEqual(unkinded?.thread, "31");
+});
+const hnStoryless = await H.traceOrphanLink({ key: "hn:40", kind: "comment", source: "hn", id: "40", url: "" }, [], [], answers({ "https://hn.algolia.com/api/v1/items/40": { story_id: 41 } }));
+const lobstersStoryless = await H.traceOrphanLink({ key: "lobsters:c4", kind: "comment", source: "lobsters", id: "c4", url: "" }, [], [], answers({ "https://lobste.rs/c/c4.json": { url: "https://lobste.rs/s/zzz/slug#c_c4" } }));
+const lemmySilent = await H.traceOrphanLink({ key: "lemmy:9", kind: "comment", source: "lemmy", id: "9", url: "" }, [], [], answers({}));
+const lobstersSilent = await H.traceOrphanLink({ key: "lobsters:c5", kind: "comment", source: "lobsters", id: "c5", url: "" }, [], [], answers({}));
+
+test("a comment whose thread the API names but will not describe is left as it was", () => {
+	assertEqual(hnStoryless, null);
+	assertEqual(lobstersStoryless, null);
+});
+test("a Lobsters or Lemmy API that answers nothing leaves the comment as it was", () => {
+	assertEqual(lemmySilent, null);
+	assertEqual(lobstersSilent, null);
+});
+const titledTrail = follow({ "https://hn.algolia.com/api/v1/items/50": { story_id: 51 }, "https://hacker-news.firebaseio.com/v0/item/51.json": { id: 51, title: "The story's own title", url: "https://article.example/t" } });
+const titled = await H.traceOrphanLink({ key: "hn:50", kind: "comment", source: "hn", id: "50", url: "", context: "An older title" }, [], [], titledTrail.get);
+const hnOddLink = await H.traceOrphanLink({ key: "hn:52", kind: "comment", source: "hn", id: "52", url: "" }, [], [], answers({ "https://hn.algolia.com/api/v1/items/52": { story_id: 53 }, "https://hacker-news.firebaseio.com/v0/item/53.json": { id: 53, url: "item?id=53" } }));
+const lobstersOddLink = await H.traceOrphanLink({ key: "lobsters:c6", kind: "comment", source: "lobsters", id: "c6", url: "" }, [], [], answers({ "https://lobste.rs/c/c6.json": { url: "https://lobste.rs/s/odd/slug#c_c6" }, "https://lobste.rs/s/odd.json": { short_id: "odd", url: "magnet:?xt=urn:btih:1", title: "T" } }));
+const lemmyOddLink = await H.traceOrphanLink({ key: "lemmy:10", kind: "comment", source: "lemmy", id: "10", url: "" }, [], [], answers({ "https://lemmy.world/api/v3/comment?id=10": { comment_view: { post: { id: 79, url: "magnet:?xt=urn:btih:1" } } } }));
+const nameless = follow({ "https://hn.algolia.com/api/v1/items/54": { type: "comment" } });
+await H.traceOrphanLink({ key: "hn:54", kind: "comment", source: "hn", id: "54", url: "" }, [], [], nameless.get);
+
+test("the story's own title is the folder's title, and the comment's thread title only stands in for it", () => {
+	assertEqual(titled?.title, "The story's own title");
+	assertEqual(titled?.link, "https://article.example/t");
+});
+test("a link that is not a web address falls back to the thread's own address", () => {
+	assertEqual(hnOddLink?.link, "https://news.ycombinator.com/item?id=53");
+	assertEqual(lobstersOddLink?.link, "https://lobste.rs/s/odd");
+	assertEqual(lemmyOddLink?.link, "https://lemmy.world/post/79");
+});
+test("when the comment names no thread, nothing more is asked", () => {
+	assertEqual(JSON.stringify(nameless.urls), JSON.stringify(["https://hn.algolia.com/api/v1/items/54"]));
+});
+
+const askedHN = (story) => answers({ "https://hn.algolia.com/api/v1/items/49294066": { story_id: 49289112 }, "https://hacker-news.firebaseio.com/v0/item/49289112.json": story });
+const askedLobsters = (story) => answers({ "https://lobste.rs/c/c1.json": { url: "https://lobste.rs/s/abc/slug#c_c1" }, "https://lobste.rs/s/abc.json": story });
+const hnOrphan = { key: "hn:49294066", kind: "comment", source: "hn", id: "49294066", url: "", context: "Gemini 3.7 Flash" };
+const lobstersOrphan = { key: "lobsters:c1", kind: "comment", source: "lobsters", id: "c1", url: "" };
+const hnRefusals = await Promise.all([{ error: "Service Unavailable" }, { id: 7, url: "https://article.example/other" }, { id: "49289112x" }, true, "ok"].map((story) => H.traceOrphanLink(hnOrphan, [], [], askedHN(story))));
+const lobstersRefusals = await Promise.all([{ error: "rate limited" }, { short_id: "zzz", url: "https://article.example/other" }, { url: "https://article.example/a" }, true].map((story) => H.traceOrphanLink(lobstersOrphan, [], [], askedLobsters(story))));
+const hnAnswered = await H.traceOrphanLink(hnOrphan, [], [], askedHN({ id: 49289112, url: "https://blog.example/gemini/", title: "Gemini 3.7 Flash" }));
+const lobstersAnswered = await H.traceOrphanLink(lobstersOrphan, [], [], askedLobsters({ short_id: "abc", url: "https://article.example/a", title: "A" }));
+
+test("a Hacker News thread lookup answered with an error, or with some other item, files nothing and counts the try", () => {
+	assertEqual(JSON.stringify(hnRefusals), JSON.stringify([null, null, null, null, null]));
+});
+test("a Lobsters story lookup answered with an error, or with some other story, files nothing and counts the try", () => {
+	assertEqual(JSON.stringify(lobstersRefusals), JSON.stringify([null, null, null, null]));
+});
+test("the same lookups answered with the story asked for file the comment under its article", () => {
+	assertEqual(hnAnswered?.link, "https://blog.example/gemini/");
+	assertEqual(lobstersAnswered?.link, "https://article.example/a");
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

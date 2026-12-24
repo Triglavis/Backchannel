@@ -219,13 +219,14 @@ test('recent search queries are reusable in Reader and private from Sidebar host
 
     const article = await app.context.newPage();
     await article.goto(url);
-    assert(await waitFor(async () => await article.locator('#browse-toggle .wordmark-root').count() === 1, 15000));
-    await article.locator('#browse-toggle .wordmark-root').click();
+    assert(await waitFor(async () => await article.locator('#sidebar-library').count() === 1, 15000));
+    await article.locator("#sidebar-more").click();
+    await article.locator('#sidebar-library').click();
     await article.locator('#browse-home-search-toggle').click();
     const sidebarRecent = recent(article, '#browse-home-search-results');
     const sidebarInput = article.locator('#browse-home-search');
-    await sidebarInput.fill('Fixture Story 8');
-    assert(await waitFor(async () => await article.locator('#browse-home-search-results .app-search-item-title', { hasText: /^Fixture story 8$/ }).count() > 0, 10000), 'Sidebar still searches public links');
+    await sidebarInput.fill('Front Pages');
+    await article.locator('#browse-home-search-results .app-search-item-title', { hasText: /^Front\sPages$/ }).first().waitFor();
     await sidebarInput.fill('');
     assert.equal(await sidebarRecent.count(), 0);
     await sidebarInput.fill('sidebar fixture query');
@@ -262,8 +263,8 @@ test('mobile Reader syncs the discussion from the Sources menu', { timeout: 4500
     await disclosure.click();
     const menu = app.page.locator('#app-discussion-meta .source-menu');
     const sync = menu.locator('.app-sources-sync');
-    assert(await sync.isVisible(), 'Sync is available beside the Sources title');
-    assert.equal(await sync.getAttribute('aria-label'), 'Sync', 'the icon has an accessible name');
+    assert(await sync.isVisible(), 'Refresh discussions is available in Sources');
+    assert.equal(await sync.textContent(), 'Refresh discussions');
     assert.equal(await sync.locator('svg').count(), 1, 'Sync uses the existing icon');
     const updated = structuredClone(tree.json);
     updated.data[0].data.body = 'A refreshed mobile discussion';
@@ -282,7 +283,7 @@ test('mobile Reader syncs the discussion from the Sources menu', { timeout: 4500
     await app.page.setViewportSize({ width: 1100, height: 844 });
     const desktopMenu = app.page.locator('#app-discussion-meta .source-menu');
     if (await desktopMenu.isHidden()) await disclosure.click();
-    assert(await desktopMenu.getByRole('button', { name: 'Sync' }).isHidden(), 'desktop keeps its existing Sync control');
+    assert(await desktopMenu.getByRole('button', { name: 'Refresh discussions' }).isVisible());
     assert.deepEqual(app.errors, []);
   } finally { await app.browser.close(); }
 });
@@ -314,10 +315,15 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     await root.evaluate((element) => { window.__syncOriginal = element; });
     const draft = root.locator('.reply-composer textarea').first();
     if (sidebar) {
-      await root.getByRole('link', { name: 'reply at source' }).first().waitFor();
+      assert.equal(await root.locator('.compact-actions .reply-at-source:visible').count(), 0);
+      await root.locator('.comment-more').first().click();
+      const reply = app.page.getByRole('menuitem', {name:'Reply at source', exact:true});
+      assert.match(await reply.getAttribute('href'), /^https:\/\/(?:www\.)?reddit\.com\//);
+      await reply.press('Escape');
       assert.equal(await draft.count(), 0);
     } else {
-      await root.locator('.reply-link').first().click();
+      await root.locator('.comment-more').first().click();
+      await app.page.getByRole('menuitem', {name:'Reply',exact:true}).click();
       await draft.fill('A reply drafted before syncing');
     }
     const updated = structuredClone(fixture.trees.get('fixture0'));
@@ -331,6 +337,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     response.json = { data: updated };
     response.delay = 1200;
     const before = app.requests.filter(({ url }) => response.match(url)).length;
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const button = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     await button.click();
     assert(await waitFor(() => app.requests.filter(({ url }) => response.match(url)).length > before, 12000), 'refresh has requested the updated thread');
@@ -352,6 +359,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     }
     response.status = 503;
     response.delay = 100;
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     await button.click();
     assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 20000));
     assert.equal(await root.count(), 1, 'a failed refresh keeps previously loaded comments');
@@ -361,7 +369,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps existing comm
     const menu = app.page.locator('#source-menu');
     assert.equal(await menu.locator('[data-discussion-key="reddit:newdiscussion"]').count(), 1, 'the new discussion appears in the Sources menu');
     const status = menu.locator('.source-menu-entry').filter({ has: app.page.locator('[data-discussion-key="reddit:fixture0"]') });
-    if (sidebar) assert.match(await status.locator('.discussion-thread-link').textContent(), /Updated discussion title/, 'the refreshed post title is available in Sources');
+    if (sidebar) assert.match(await status.locator('.discussion-thread-link').getAttribute('title'), /Updated discussion title/, 'the refreshed post title is available in Sources');
     assert.equal(await status.locator('.discussion-source-status').count(), 0, 'retaining saved comments does not add a refresh diagnostic');
     await sourceMenu.click();
     await app.page.locator('#comment-sort').click();
@@ -422,6 +430,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync preserves Hacker Ne
     story.json = { ...story.json, kids: [...ids.filter((id) => id !== 900101), 900199] };
     edit.json = { ...edit.json, text: 'Edited Hacker News comment' };
     missing.json = { id: 900101, type: 'comment', deleted: true };
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const button = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     await button.click();
     assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 15000));
@@ -452,6 +461,7 @@ test('a stale in-flight Hacker News reply cannot overwrite the refreshed cache',
   try {
     await app.page.goto(url);
     assert(await waitFor(() => app.requests.some(({ url }) => url.endsWith('/v0/item/900199.json')), 15000));
+    await app.page.locator("#sidebar-more").click();
     const button = app.page.locator('#browse-home-sync');
     assert(await waitFor(async () => await button.isVisible(), 10000));
     await button.click();
@@ -483,8 +493,10 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync preserves the selec
     const disclosure = app.page.locator(sidebar ? '#sidebar-discussion-meta .page-header-disclosure' : '#app-discussion-meta .page-header-disclosure');
     await disclosure.click();
     const menu = app.page.locator('#source-menu');
-    await menu.getByRole('checkbox', {name:'All sources',exact:true}).uncheck();
-    await menu.getByRole('button', {name:/Reddit discussions/i}).click();
+    if (sidebar) await menu.locator('[data-next="source:reddit"]').click();
+    await menu.locator('[data-source-group] input').uncheck();
+    if (sidebar) await menu.locator('[data-next="reddit:fixture1"]').click();
+    else await menu.getByRole('button', {name:/Reddit discussions/i}).click();
     await menu.locator('[data-discussion-key="reddit:fixture1"] input').check();
     assert(await waitFor(async () => await other.evaluate((element) => element.classList.contains('comment-filter-hidden')), 5000));
     await app.page.locator('#comments-content').evaluate((body) => {
@@ -498,6 +510,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync preserves the selec
     });
     fixture.trees.get('fixture0').push({ kind: 't1', data: { id: 'filternew', body: 'A new comment from another discussion', author: 'reader', parent_id: 't3_fixture0', link_id: 't3_fixture0', created_utc: Math.floor(Date.now() / 1000), replies: '' } });
     fixture.trees.get('fixture1').push({ kind: 't1', data: { id: 'selectednew', body: 'A new comment from the selected discussion', author: 'reader', parent_id: 't3_fixture1', link_id: 't3_fixture1', created_utc: Math.floor(Date.now() / 1000), replies: '' } });
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const sync = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     await sync.click();
     assert(await waitFor(async () => await sync.getAttribute('aria-busy') !== 'true', 15000));
@@ -527,6 +540,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps the current r
     const offset = async () => (await target.boundingBox()).y - (await app.page.locator('#comments').boundingBox()).y;
     const before = await offset();
     fixture.trees.get('fixture0').unshift({ kind: 't1', data: { id: 'newabove', body: 'A newly arrived comment above the current reading position', author: 'reader', parent_id: 't3_fixture0', link_id: 't3_fixture0', created_utc: Math.floor(Date.now() / 1000), replies: '' } });
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const button = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     await button.click();
     assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 20000));
@@ -544,7 +558,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps its writing c
   const fixture = discussionFixture(url, { rootCount: 0, replyRoots: 0 });
   const post = { ...fixture.posts[0], num_comments: 1 };
   const story = { source: 'reddit', id: post.id, url, title: STORIES[0].title, descendants: 1, time: post.created_utc, site: post.subreddit_name_prefixed, permalink: 'https://www.reddit.com' + post.permalink };
-  const app = await launchApp({ ...(sidebar ? { appHost: new URL(url).hostname } : {}), sharedStore: true, handler: 'Tampermonkey', settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: sidebar, frontPageMode: 'sources', updateCheck: false }, values: {
+  const app = await launchApp({ ...(sidebar ? { appHost: new URL(url).hostname } : {}), sharedStore: true, handler: 'Tampermonkey', settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: sidebar, frontPageMode: 'sources', updateCheck: false }, values: { 'HNewhere:source_account:reddit': 'signed-in',
     'HNewhere:reddit_tier': { tier: 'archive', timestamp: Date.now() },
     'HNewhere:frontpage_cache:reddit': { timestamp: Date.now(), rows: [{ story, also: [] }], sources: ['reddit'] },
   }, responses: [
@@ -556,6 +570,8 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps its writing c
     if (!sidebar) await app.page.locator('#app-list-body .browse-title-link', { hasText: story.title }).first().click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .top-level-comments').count() === 1 && await app.page.locator('#comments-content .discussion-loading').count() === 0, 15000));
     const composer = app.page.locator('#panel .compose-box');
+    assert(await app.page.locator('#comment-sort').isHidden());
+    if (!sidebar) assert(await app.page.locator('#panel .reader-discussion-tools').isHidden());
     const write = sidebar ? (await sidebarComposer(app.page)).getByRole('textbox') : null;
     if (sidebar) {
       await fillComposer(write, 'Draft in an empty discussion');
@@ -564,6 +580,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync keeps its writing c
       await fillComposer(composer.locator('.composer-text'), 'Draft in an empty discussion');
       await composer.evaluate((element) => { window.__emptyDiscussionComposer = element; });
     }
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const button = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     await button.click();
     assert(await waitFor(async () => await button.getAttribute('aria-busy') !== 'true', 15000));
@@ -608,8 +625,9 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync updates a Bluesky d
     assert.equal(await sources.locator('.source-group-disclosure').count(), 0);
     const entry = sources.locator('.source-menu-entry').filter({ has: app.page.locator('[data-discussion-key^="bsky:"]') });
     const choice = entry.getByRole('checkbox');
-    assert(await choice.isVisible(), 'the Bluesky filter is visible directly in Sources');
-    assert.equal(await entry.locator('.choice-label').textContent(), 'Bluesky');
+    if (sidebar) await sources.locator('[data-next="source:bsky"]').click();
+    assert(await choice.isVisible(), 'the Bluesky filter is available in Sources');
+    assert.equal(await entry.locator('.choice-label').textContent(), sidebar ? 'Show comments' : 'Bluesky');
     const count = entry.locator('.source-menu-count');
     assert.equal(await count.textContent(), '1');
     await trigger.click();
@@ -617,6 +635,7 @@ for (const mode of ['Sidebar', 'Reader']) test(`${mode} Sync updates a Bluesky d
     const edited = { ...post, record: { ...post.record, text: 'Edited Bluesky post' }, replyCount: 1 };
     thread.json = { thread: { post: edited, replies: [{ post: reply, replies: [] }] } };
     thread.delay = 1200;
+    if (sidebar) await app.page.locator("#sidebar-more").click();
     const button = app.page.locator(sidebar ? '#browse-home-sync' : '#app-list-sync');
     const before = app.requests.filter(({ url }) => thread.match(url)).length;
     await button.click();
@@ -677,12 +696,14 @@ test('a Sidebar sync finishing after an in-page URL change cannot attach the old
     await app.page.goto(url);
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-story-id="9001"]').count() === 30, 15000));
     await app.page.evaluate(() => { window.__pauseOldSync = true; });
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(() => app.page.evaluate(() => Boolean(window.__oldSyncPaused)), 10000));
     await app.page.evaluate((next) => history.pushState({}, '', next), STORIES[7].url);
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-story-id="9008"]').count() === 3, 20000));
     await new Promise((resolve) => setTimeout(resolve, 3000));
     await app.page.evaluate(() => { window.__pauseOldSync = false; });
+    await app.page.locator("#sidebar-more").click();
     const button = app.page.locator('#browse-home-sync');
     assert(await waitFor(async () => await button.isVisible() && await button.getAttribute('aria-busy') !== 'true', 10000));
     await button.click();
@@ -773,7 +794,7 @@ test('Reader recovers other exact discussions already present in shared feeds', 
     await app.page.goto('https://backchnnl.app/');
     const link = app.page.locator('#app-list-body .browse-title-link', { hasText: STORIES[0].title }).first();
     assert(await waitFor(async () => await link.count() > 0, 10000));
-    assert(await waitFor(() => app.store.has('HNewhere:frontpage_cache:hn,lemmy'), 10000), 'the initial feed snapshot is saved before seeding a separate known discussion');
+    assert(await waitFor(() => ['hn', 'lemmy'].every((source) => [...app.store.keys()].some((key) => key.startsWith(`HNewhere:frontpage_feed:/${source}/`))), 10000), 'the initial feeds are saved before seeding a separate known discussion');
     await app.page.evaluate(async (story) => {
       await window.__gmStore('set', 'HNewhere:frontpage_cache:hn,lemmy', { timestamp: Date.now(), rows: [{ story, also: [] }], sources: ['hn', 'lemmy'] });
     }, story);
@@ -909,6 +930,7 @@ test("sync keeps a large 1,600-comment discussion visible without duplicates", {
     assert(await waitFor(async () => await comments.count() === 1600, 120000));
     const first = app.page.locator('#comments-content .comment[data-comment-id="reddit:root0"]');
     await first.evaluate((element) => { window.__largeSyncOriginal = element; });
+    await app.page.locator("#sidebar-more").click();
     const button = app.page.locator('#browse-home-sync');
     assert(await waitFor(async () => await button.isVisible(), 10000));
     await button.click();
@@ -929,6 +951,10 @@ test("Sidebar shows quote annotations while a large discussion is still renderin
   fixture.trees.get('fixture0')[100].data.body = '> Manual allocation avoids the pause entirely but transfers the burden onto every caller in the system, which is a trade most teams make without noticing.\n\nA useful point.';
   const app = await launchApp({ appHost: new URL(url).hostname, sharedStore: true, handler: "Userscripts", settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: true, annotations: true, updateCheck: false }, values: { "HNewhere:reddit_read_window_notice": 2 }, responses: fixture.responses });
   try {
+    await app.context.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (run) => frame((time) => setTimeout(run, 40, time));
+    });
     await app.page.goto(url);
     await app.page.waitForSelector('#header-subtitle');
     await app.page.locator('#header-subtitle').evaluate((element) => {

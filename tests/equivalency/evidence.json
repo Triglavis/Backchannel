@@ -1,0 +1,618 @@
+{
+  "configure-watch-alerts": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-layout.test.mjs", "test": "Reader keeps website highlights, watched activity and browser badges independent", "scope": "Browser permission is requested only on opt-in."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-layout.test.mjs", "test": "Collection activity can be paused and Content groups topic and link filters", "scope": "Pauses checks for activity on saved links and verifies the choice after reopening Collection Settings."}
+  ],
+  "reader-onboarding": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-library.test.mjs", "test": "Reader welcome saves the chosen source and interest across a reload", "scope": "Reader welcome saves the chosen source and interest across a reload."}
+  ],
+  "native-download-offer": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer MacIntel 0 Download", "scope": "A Mac with an available signed archive sees a download offer and can dismiss it."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer iPhone 5 App Store", "scope": "The iPhone offer opens the listed App Store page and stays dismissed."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer MacIntel 5 App Store", "scope": "The iPad desktop user agent receives the iOS offer."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer MacIntel 0 unpublished", "scope": "No release means no offer."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Reader download offer MacIntel 0 bundled", "scope": "The installed app's extension skips the lookup and offer."}
+  ],
+  "browse-destinations": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "phone Timeline keeps a centered title, themed segments and Search in reach while scrolling", "scope": "Checks the sticky mobile header, compact Sidebar and bottom-left Search in both views."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader remembers the expanded Sidebar and uses the live theme across widths", "scope": "Checks labeled navigation, selection contrast, persistence, narrow drawer dismissal and feed changes."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/chin-polish.test.mjs", "test": "Sidebar animates both ways and keeps the themed logo pinned beside the Timeline", "scope": "Checks animated and reduced-motion widths, logo position, contrast and toolbar sizing."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/chin-polish.test.mjs", "test": "Sidebar opens Front Pages directly and keeps Collection filters expandable", "scope": "Checks direct Front Pages navigation and Collection disclosure, filters and parent selection."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "wide Reader moves Expand Sidebar and Sync ahead of the Timeline title when collapsed", "scope": "Checks visual and keyboard order in both Sidebar widths and Timeline visibility shortcuts."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "the Sidebar library fits Queue and Collection on one row without a second timeline", "scope": "Switches between Queue and Collection and verifies that Front Pages is absent."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/front-pages-launch.test.mjs", "test": "Sidebar opens Front Pages in Reader without replacing the article", "scope": "Opens the Front Pages web link in a new tab and preserves the publisher discussion."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "All, source, and topic views offer the same selection mode and keyboard exit", "scope": "Navigates between Front Pages, a source and an interest with the same public story."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Right-click opens the same article menu as Shift+F10, without view names", "scope": "Finds the seeded story in Front Pages, Queue and Collection."}
+  ],
+  "reorder-followed-feeds": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/rail-reorder.test.mjs", "test": "dragging sources across topics persists order without opening a different view", "scope": "Dragging and reload."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/rail-reorder.test.mjs", "test": "Escape cancels a drag and keyboard reordering preserves temporarily disabled sources", "scope": "Keyboard reorder, cancellation and temporarily disabled sources."}
+  ],
+  "timeline-topics-and-links": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Selected Timeline placeholders keep contrasting artwork in dark", "scope": "Checks computed contrast on a selected topic and link."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Selected Timeline placeholders keep contrasting artwork in light", "scope": "Checks computed contrast on a selected topic and link."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Popular ranks public feeds by fresh discussion and distinct topic coverage", "scope": "Compares fresh topics with different publisher and comment counts and moves an older, busier link to the top with Most comments."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "By topic cards show only the comment count under the preview", "scope": "Verifies the single comment icon and count on a topic with multiple articles."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Timeline filter sorts topics and links independently of unread status on desktop", "scope": "Checks both Timeline modes and all sorting options through the desktop menu."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Timeline filter sorts topics and links independently of unread status on phone", "scope": "Checks the compact filter menu and carries the order across Timeline modes."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Timeline columns stay aligned with unavailable artwork and dated sources on desktop", "scope": "Measures a fixed preview, stats and Interest header with dated coverage."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Timeline columns stay aligned with unavailable artwork and dated sources on phone", "scope": "Checks compact row alignment and the fallback for missing images."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "changing timeline mode preserves the desktop scroll offset", "scope": "Switches between grouped topics and individual links in a scrolled desktop Timeline."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "changing timeline mode preserves the phone scroll offset", "scope": "Checks the outer page's scroll offset through a mobile Reader mode switch."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "changing timeline mode preserves the Sidebar scroll offset", "scope": "Checks the Reader Timeline launched from the Sidebar through both mode changes."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "By link uses the Mastodon provider and resolves publications for links without a provider", "scope": "Checks the publication supplied by the feed and the publication name and readable site-name fallback."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Sidebar timeline keeps both modes usable while loading and places two sentences beside square topic art", "scope": "Checks delayed feed grouping, topic art and summaries, and the displayed article publisher."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Reader timeline keeps both modes usable while loading and places two sentences beside square topic art", "scope": "Checks delayed feed grouping, topic art and summaries, and the displayed article publisher."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "By link restores the rows in Reader launched from the Sidebar", "scope": "By link restores the rows in Reader launched from the Sidebar."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "By topic shows groups and By link restores the eligible individual links", "scope": "By topic shows groups and By link restores the eligible individual links."}
+  ],
+  "filter-article-language": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/article-language.test.mjs", "test": "By link applies language declarations when the topic index arrives after the feed", "scope": "Updates visible rows when publisher language metadata arrives after the initial feed."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/article-language.test.mjs", "test": "Reader remembers an opened publisher's document language and reprojects the cached timeline on reload", "scope": "Publisher-declared language overrides a translated headline and survives a reload."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/article-language.test.mjs", "test": "Sidebar Content filters cached Front Pages by article language and keeps unknown and saved links", "scope": "Uses the Content form with cached stories and checks the visible public and saved rows."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/article-language.test.mjs", "test": "Reader Content filters cached Front Pages by article language and keeps unknown and saved links", "scope": "Uses the Content form with cached stories and checks the visible public and saved rows."}
+  ],
+  "filter-unread-across-listings": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Unread only defaults on and remembers a Front Pages override across reloads", "scope": "Verifies the first visit, reload and switching to By link."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "an article read in Reader stays out of Unread when the same link is reposted", "scope": "an article read in Reader stays out of Unread when the same link is reposted."}
+  ],
+  "mark-listed-feed-read": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "mark-read stays scoped while a topic list is still visible during navigation", "scope": "Back navigation cannot widen the set of links being marked read."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Mark all as read in By topic clears topic badges without reading the links", "scope": "Reads the complete topic list and switches to By link to verify link read state is intact."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Mark all as read stays available during selection and includes unselected links", "scope": "Desktop and phone Reader, including links outside the selection."}
+  ],
+  "search-feeds-and-settings": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader command palette floats over the current article and preserves the Timeline", "scope": "Checks both Sidebar sizes, the keyboard shortcut, live accent changes, focus restoration, fuzzy matching, article previews and opening Appearance."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Phone Reader search opens the same command palette and clears or dismisses in place", "scope": "Exercises the floating phone search control, previews, clearing and dismissal."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Sidebar search opens private Account settings from a keyboard selection", "scope": "A trusted Return key opens the isolated Account pane without leaving the article."},
+    {"surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/capture.test.mjs", "test": "recent search queries are reusable in Reader and private from Sidebar host pages", "scope": "Finds stories in Reader and Front Pages in the Sidebar without exposing recent Reader searches on the publisher."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "searching Settings for Sync schedule opens the Content section", "scope": "Searches a Settings field and opens its section."}
+  ],
+  "search-private-library": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "the empty Collection opens a local import preview and includes confirmed links in search", "scope": "Finds a saved-only imported bookmark by title and URL."}
+  ],
+  "recent-searches": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/capture.test.mjs", "test": "recent search queries are reusable in Reader and private from Sidebar host pages", "scope": "Reuses, orders and clears queries and checks persistence and publisher isolation."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/capture.test.mjs", "test": "clearing recent searches prevents an older delayed search from returning", "scope": "A delayed search in another view stays cleared."}
+  ],
+  "refresh-cached-feeds": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Front Pages keeps read and unread links through refresh and reload", "scope": "Keeps older links in All items, verifies the Unread filter and drops expired history."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "a failed feed cache write keeps the fresh Timeline without a sync loop", "scope": "Checks refresh scheduling and manual recovery after storage rejects a cache write."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader fades refresh progress and keeps preferences during partial sync across article switches", "scope": "Exercises a failing feed refresh alongside a healthy discussion."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader fades refresh progress and keeps preferences during successful sync across article switches", "scope": "Checks that a cancelled discussion cannot turn a successful feed refresh into Partial sync."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/source-status.test.mjs", "test": "Reader shows a source failure only in that source view and clears it after recovery", "scope": "Reader shows a source failure only in that source view and clears it after recovery."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/source-status.test.mjs", "test": "Sidebar confines feed failure notices to the selected source", "scope": "Keeps saved rows during a source failure and scopes its explanation to that source."}
+  ],
+  "automatic-feed-refresh": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader starts one automatic sync for a stale feed on arrival", "scope": "Checks automatic requests for a stale public feed."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Sidebar Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes between Manual and periodic refresh and verifies the preference after reloading."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes between Manual and periodic refresh and verifies the preference after reloading."}
+  ],
+  "manage-saved-and-queued-links": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar More menu saves and removes the current page from Collection", "scope": "Adds and removes the publisher page from Collection."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher that blocks the saved-list frame opens Collection directly in Backchannel", "scope": "Opens the private Collection in a dedicated window with the Sidebar still open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-chin-privacy.test.mjs", "test": "desktop resizing, article changes, and phone proxies keep the current article state", "scope": "Saves and removes an article using Reader controls."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Unqueue immediately removes each row and updates the Queue badge and empty state", "scope": "Removes individual Queue links and checks stored membership."}
+  ],
+  "filter-and-sort-saved-pages": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Reader Collection filters and pages its rows without changing the article layout", "scope": "Filters to Notes & quotes and opens a matching saved page."}
+  ],
+  "private-topic-groups": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Queue and Collection reunite a cached split edition and keep its read state, discussion counts, and link order", "scope": "Queue and Collection reunite a cached split edition and keep its read state, discussion counts, and link order."}
+  ],
+  "clear-read-queue": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-library.test.mjs", "test": "Sidebar Clear read removes only read Queue links and keeps private titles inside the saved-list frame", "scope": "Sidebar Clear read removes only read Queue links and keeps private titles inside the saved-list frame."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "clearing read Queue entries in a topic keeps the other queued links", "scope": "Clears only read entries in the selected Queue topic."}
+  ],
+  "next-unread-queued-article": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-chrome-revision.test.mjs", "test": "Next in queue follows the article inside the Reader scroller", "scope": "Next in queue follows the article inside the Reader scroller."}
+  ],
+  "bulk-library-actions": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "a selected article can still be queued after it rolls off the refreshed feed", "scope": "Queues two selected links across a refresh."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "marking selected Unread articles read leaves another article unread", "scope": "Limits marking read to the selected links."}
+  ],
+  "share-selected-reading-list": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-share.test.mjs", "test": "sharing copies selected links with known discussions and requires an opt-in for saved text", "scope": "sharing copies selected links with known discussions and requires an opt-in for saved text."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "sharing from Collection previews only the selected rows and preserves selection on close", "scope": "sharing from Collection previews only the selected rows and preserves selection on close."}
+  ],
+  "import-bookmarks": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import-undo.test.mjs", "test": "Undo removes newly imported links while keeping an existing link and a new Reader note", "scope": "Exercises duplicate handling and undo after a new note."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "the empty Collection opens a local import preview and includes confirmed links in search", "scope": "Exercises cancel, confirm and an imported link becoming searchable."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Sidebar Collection imports and exports bookmarks and notes in place", "scope": "Chooses and confirms one bookmark in private Sidebar settings, then opens it in the saved list."}
+  ],
+  "export-bookmarks-and-notes": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Collection settings download portable bookmarks and the existing notes export", "scope": "Collection settings download portable bookmarks and the existing notes export."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Sidebar Collection imports and exports bookmarks and notes in place", "scope": "Sidebar Collection imports and exports bookmarks and notes in place."}
+  ],
+  "saved-discussion-activity": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Collection checks only eligible URLs and sends neither fragments nor saved dates", "scope": "New-discussion detection and public URL eligibility."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Collection selection works on a phone and applies actions only to selected pages", "scope": "Marks two selected entries as seen while preserving a third."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "the Sidebar's Collection groups new discussion activity above saved pages", "scope": "Displays a previously detected fresh item in a separate section."}
+  ],
+  "run-custom-shortcuts": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader shortcuts require keyboard focus outside the publisher frame", "scope": "The save shortcut only acts with keyboard focus in Reader."}
+  ],
+  "check-software-updates": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "a manual check replaces Check for updates with the available update action", "scope": "Checks a newer release and stores the result."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "Userscripts Update opens the install-script fallback from the available card", "scope": "Checks the manager installation destination."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "Sidebar Updates card places its status and installed version left of one action", "scope": "Displays a cached available release and its Update action."}
+  ],
+  "destination-activity-counts": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Headlines is an opt-in pill in the Front Pages Interests picker", "scope": "Compares the Headlines badge before and after entering that Timeline when a story is shared with another interest."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Front Pages counts unread articles across Timeline modes and filters", "scope": "Checks a stable Front Pages total across groupings, opening a link and showing read rows."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-bulk-actions.test.mjs", "test": "Unqueue immediately removes each row and updates the Queue badge and empty state", "scope": "Queue badge changes from two to one and then clears."}
+  ],
+  "read-original-publisher": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "resume web Reader after rapid switches without leaking the story into the page or another tab", "scope": "Checks reload restores the last article and discussion within the same tab."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader shortcuts require keyboard focus outside the publisher frame", "scope": "Loads and interacts with a link in the original embedded publisher document."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar More menu saves and removes the current page from Collection", "scope": "Runs the Sidebar and its article actions directly on the publisher page."}
+  ],
+  "read-extracted-article": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A note saved on a passage keeps its quote and its highlight", "scope": "Shows the extracted article paragraphs and highlights a saved passage in them."}
+  ],
+  "recover-unreadable-article": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "Paper and Night only change the extracted article", "scope": "A frame-denied article opens as extracted text."}
+  ],
+  "first-party-article-helper": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/readout-helper-title.test.mjs", "test": "Reader opens a marked article helper in the background and cleans it up after a failed scrape", "scope": "Exercises the Reader helper request path and cleanup with a synthetic fallback card."}
+  ],
+  "style-reader-text": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "Paper and Night only change the extracted article", "scope": "Switches the extracted page between Night and Paper."}
+  ],
+  "read-published-topic": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "restore web Topic Article and give an explicit link priority", "scope": "Restores a topic from Reader selection and honors an explicit topic URL."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "background synthesis keeps keyboard focus on the same source and action", "scope": "Checks the pending brief skeleton with and without reduced motion, its removal, and focus on the original citation."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Sidebar opens a published topic brief, citations and sources in Reader and preserves the original discussion", "scope": "Opens the Topic Article from the Timeline and follows its citations in Reader while the publisher stays open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "a direct topic link opens the phone reading stage and returns to the focused topic card", "scope": "a direct topic link opens the phone reading stage and returns to the focused topic card."}
+  ],
+  "read-device-only-topic": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "a Collection topic gets a cited excerpt directly from its bookmarks", "scope": "Renders local coverage from eligible bookmark URLs while the public catalog is unavailable."}
+  ],
+  "topic-citations-and-timeline": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Sidebar opens a published topic brief, citations and sources in Reader and preserves the original discussion", "scope": "Opens a timeline citation, inspects its source excerpt, and reads the public change note in Reader launched from the Sidebar."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "two claims citing the same article open their respective supporting passages, including after a repaint", "scope": "Checks distinct source passages for citations."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "a Topic Article shows only cited public developments in What changed", "scope": "Checks sourced change notes."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "a Topic Article's timeline shows each day's date once", "scope": "Checks dated timeline entries."}
+  ],
+  "topic-section-photography": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "a topic illustrates its reporting with attributed publisher photos and quiet source references", "scope": "a topic illustrates its reporting with attributed publisher photos and quiet source references."}
+  ],
+  "topic-breadcrumbs": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "a followed interest crumb selects its rail view with By topic on", "scope": "a followed interest crumb selects its rail view with By topic on."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "an event crumb opens the event's Topic Article", "scope": "an event crumb opens the event's Topic Article."}
+  ],
+  "topic-member-discussions": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Extended discussion opens the page's event and Discussion returns", "scope": "Opens the topic discussion, verifies the linked heading and uses the return banner to restore the page discussion."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Best places the leading HN, Reddit and Lemmy replies together across article links", "scope": "Best places the leading HN, Reddit and Lemmy replies together across article links."}
+  ],
+  "choose-topic-note-source": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the mixed topic message bar keeps its draft and saves a note to the selected article", "scope": "the mixed topic message bar keeps its draft and saves a note to the selected article."}
+  ],
+  "enhanced-pdf-reader": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "pages are drawn with every dot the screen has", "scope": "Pages are as sharp as the screen allows."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "a fax scan is drawn", "scope": "Scanned pages in fax formats show up."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "text in an Asian font the file only names is there", "scope": "Japanese text whose font the file does not bring along shows up."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "links lead where they say, also under a highlight", "scope": "Links inside the PDF and to the web work."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "every page can be searched at once, while only the pages in reach are drawn", "scope": "All text is there for Find while only nearby pages take up memory."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "the wheel zooms around the pointer and the keys go back, without losing text or place", "scope": "Zooming keeps the place and the text."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "closing the viewer brings back the browser's own and ends its work", "scope": "The menu gives the PDF back to the browser."},
+    {"surfaces": ["manager-reader"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "a PDF story says so at once and opens in its own tab: https://papers.example.org/attention.pdf", "scope": "A PDF in Reader has a card that opens it in its own tab."},
+    {"surfaces": ["manager-reader"], "engines": ["firefox"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "Firefox still shows a PDF story in place", "scope": "Firefox shows the PDF inside Reader."}
+  ],
+  "pdf-community-highlights": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "quotes are marked on far pages, on their words, and follow a zoom", "scope": "Quoted passages are marked on their words on pages one has not reached yet and stay there after zooming."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "quotes are marked when comments arrive after the pages", "scope": "Marks appear when the discussion loads later than the PDF."}
+  ],
+  "configure-enhanced-pdf": [
+    {"surfaces": ["manager-reader"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "Enhanced PDF support sits with the websites setting it needs", "scope": "The option is below Annotations on websites and is saved with it."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "switching Backchannel off on a page gives its PDF back", "scope": "Turning Backchannel off for the site closes the enhanced viewer."}
+  ],
+  "pdf-private-quotation": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Notes saved on a PDF open once in Reader and stay apart from another edition", "scope": "Shows a saved PDF quotation once with its page number and keeps another edition's notes separate."}
+  ],
+  "public-html-quote-highlights": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar quote banner shows the selected passage and clears its filter", "scope": "Clicking highlighted text shows the passage and its matching comment. Clearing the banner restores all comments."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/capture.test.mjs", "test": "Sidebar shows quote annotations while a large discussion is still rendering", "scope": "Checks that a publisher quote highlight appears before comment rendering finishes."}
+  ],
+  "create-private-page-note": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The docked Sidebar saves a note without sending the draft to the publisher or opening Reader", "scope": "The docked Sidebar saves a note without sending the draft to the publisher or opening Reader."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "Reader keeps its notes and private settings on the Reader origin."}
+  ],
+  "manage-existing-notes": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Reader Collection filters and pages its rows without changing the article layout", "scope": "Reopens an article and shows its saved notes and quotations."}
+  ],
+  "reopen-private-quote-highlights": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A note saved on a passage keeps its quote and its highlight", "scope": "Opens extracted text with a saved quoted note, highlights its passage and shows the quotation in the notepad."}
+  ],
+  "rich-text-notes": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "The saved private note retains underline and strikethrough."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The docked Sidebar saves a note without sending the draft to the publisher or opening Reader", "scope": "Checks formatting controls and a saved italicized note."}
+  ],
+  "note-autosave-and-retry": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Two Reader notepads merge formatted edits and preserve a concurrent quotation", "scope": "Edits from two reader windows preserve each other and a quotation added concurrently."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."}
+  ],
+  "switch-markdown-editing-mode": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader article Notes switches Markdown and formatted editing, autosaves and retries privately", "scope": "Edits one article notepad in both modes, exercises retry, and verifies persisted private data."}
+  ],
+  "blend-source-comments": [
+    {"surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/capture.test.mjs", "test": "Reader feed discoveries remain available on the article in Sidebar", "scope": "Renders known Lemmy and Bluesky discussions together on both surfaces."}
+  ],
+  "search-discussion-comments": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Reader keeps the unfiltered byline hidden as sources arrive", "scope": "Hides the sort control when all sources are excluded and restores it when comments return."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "an unavailable and an empty conversation give way to replies from another known thread listed with zero", "scope": "An empty focused thread hides the tools even when the combined topic has comments."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Reader fades between Notes and comments and restores the discussion position", "scope": "Checks that the browser Reader omits a separate search field, fades both ways and restores scroll."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Reader keeps folded replies collapsed across changes to the source filter", "scope": "Changing the source filter preserves collapsed replies."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Topic discussion sorting yields to Focus mode and returns on exit", "scope": "Checks mixed topic results, focused comments, Notes and reopening the pane."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Compact phone discussion fits a single row of controls and returns to the topic article", "scope": "Checks that the compact browser header fits without a separate search field and sorting works."}
+  ],
+  "filter-discussion-threads": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "a phone sheet keeps Sources compact and fits the discussion controls", "scope": "Drills into a source, filters a single thread and restores all discussions from the parent menu."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader Sources actions match the source row as the accent and theme change", "scope": "The open Sources menu keeps Refresh aligned with the discussion rows and uses their hover color after an accent switch and in dark mode."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/topic-article-navigation.test.mjs", "test": "Reader launched from the Sidebar retains a published topic submission when its comments are unavailable", "scope": "Opens the published topic inside the Sidebar and checks the unavailable submission's known count."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "topic Sources keeps indexed Reddit submissions and counts when only other replies can load", "scope": "Keeps distinct indexed threads in Sources and checks the discussion count after a partial load."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "topic Sources filters all, platforms and individual threads and syncs the chosen discussions", "scope": "topic Sources filters all, platforms and individual threads and syncs the chosen discussions."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/capture.test.mjs", "test": "Sidebar Sync preserves the selected discussion filter", "scope": "Restricts the rendered threads to the checked discussion through refresh."}
+  ],
+  "sort-comments-and-prioritize-unread": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "topic sorting uses comment dates and the saved per-discussion unread timestamps", "scope": "Checks Newest, Oldest and unread prioritization."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/expansion.test.mjs", "test": "Sidebar inserts expanded roots in the active oldest order", "scope": "Checks the timestamp order of expanded Reddit roots."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/expansion.test.mjs", "test": "Sidebar inserts expanded roots in the active best order", "scope": "Checks the Best order of expanded Reddit roots."}
+  ],
+  "collapse-and-focus-comments": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar rounded branches meet the two Hacker News marks", "scope": "Checks branch joins, width-dependent indentation, parent links, comment menu icons and the saved bookmark and folded spacing for root comments and replies."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Reader rounded branches meet the two Hacker News marks", "scope": "Checks branch joins, width-dependent indentation, parent links, comment menu icons and the saved bookmark and folded spacing for root comments and replies."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "mixed Topic Article comments have inline replies and menu actions for focusing and saving", "scope": "Collapses and re-expands a comment."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Focus keeps the selected comment, its ancestors and its replies", "scope": "Focus keeps the selected comment, its ancestors and its replies."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "the Sidebar keeps the focused byline above the comments", "scope": "Focuses a comment, checks the banner and restores the discussion."}
+  ],
+  "open-discussion-permalinks": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "the phone Reader opens a single discussion from Sources", "scope": "Opens the original HN discussion and retains the article."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar groups Filter, Sources, More and Close in one row", "scope": "Checks the original HN discussion link target."}
+  ],
+  "save-individual-comment": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "mixed Topic Article comments have inline replies and menu actions for focusing and saving", "scope": "Checks the saved comment identity, source article and parent discussion."}
+  ],
+  "vote-on-stories-and-comments": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Reader votes share the themed comment menu with keyboard actions for up and down", "scope": "Checks comment eligibility, keyboard selection, live accent changes and the downvote helper destination."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the thread vote and reply controls address the selected Hacker News item", "scope": "Checks the HN vote helper destination and chosen item."}
+  ],
+  "post-top-level-comment": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the mixed topic message bar sends the written comment to the chosen empty discussion", "scope": "Checks the HN form body and chosen discussion."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The Sidebar composer posts to the discussion and keeps a draft after a failed attempt", "scope": "Retries and submits to a controlled HN thread."}
+  ],
+  "reply-to-comment": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the thread vote and reply controls address the selected Hacker News item", "scope": "Checks HN reply text and parent ID at the source helper."}
+  ],
+  "recover-unposted-draft": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "a topic draft survives an immediate reload after opening and leaving a thread", "scope": "a topic draft survives an immediate reload after opening and leaving a thread."}
+  ],
+  "expand-missing-replies": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/expansion.test.mjs", "test": "partial archive expansions show available replies and retry only the missing ones", "scope": "Retries only missing Reddit replies."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "a source discussion can load the next replies and resume there after focusing a comment", "scope": "a source discussion can load the next replies and resume there after focusing a comment."}
+  ],
+  "refresh-discussion-and-inspect-errors": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-responsive.test.mjs", "test": "a suspended Reddit helper does not hold up an available Hacker News discussion", "scope": "Checks another source renders before timeout and opening an article does not announce a failed feed sync."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "discussion opens through failed read-state and settings storage without changing the Reader accent", "scope": "Verifies comment loading and Appearance during manager read failures."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/capture.test.mjs", "test": "Sidebar Sync keeps existing comments and applies changed and new comments in place", "scope": "Refreshes discussions and preserves previously loaded comments on failure."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/capture.test.mjs", "test": "Reader Sync keeps existing comments and applies changed and new comments in place", "scope": "Refreshes discussions and preserves previously loaded comments on failure."}
+  ],
+  "mark-new-comments": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "topic sorting uses comment dates and the saved per-discussion unread timestamps", "scope": "Uses saved visit times to prioritize genuinely newer replies."}
+  ],
+  "persist-collapsed-comments": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Focus keeps the selected comment, its ancestors and its replies", "scope": "A stored collapsed parent stays collapsed after focus is cleared."}
+  ],
+  "adaptive-discussion-placement": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar comment actions stay within the visible phone viewport on a desktop-width page", "scope": "Checks hit testing and all four edges of the comment menu on a scaled publisher page."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the phone Discussion button opens Topic Article replies over the current reading position", "scope": "the phone Discussion button opens Topic Article replies over the current reading position."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "desktop Topic Articles and their discussions can scroll independently", "scope": "desktop Topic Articles and their discussions can scroll independently."}
+  ],
+  "resize-discussion": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "phone Reader discussion sheet resizes, keeps Notes available and omits unauthenticated replies", "scope": "Expands the mobile sheet without moving the article, opens Notes and closes the sheet."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Sidebar sheet snaps, preserves discussion position through Notes and dismisses to the article", "scope": "Drags the sheet without scrolling the publisher page, restores the previous comment position and dismisses the sheet."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "Article controls follow the Discussion dock on either side of the link breakpoint", "scope": "Resizes while closed and checks both placements after reopening."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-content.test.mjs", "test": "the topic discussion divider widens the feed and remembers pointer and keyboard adjustments", "scope": "the topic discussion divider widens the feed and remembers pointer and keyboard adjustments."}
+  ],
+  "compact-article-actions": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "390px Reader expands article actions beside Discussion in the bottom-right", "scope": "Checks compact article controls, their layout and activation on a phone viewport."}
+  ],
+  "navigate-settings-sections": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader opens all nine Settings panes and returns to the article", "scope": "Opens each pane, verifies a visible control and returns to the same article."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar opens all nine Settings panes and returns to the article", "scope": "Opens each pane, verifies a visible control and returns to the same article."}
+  ],
+  "report-an-issue": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader opens all nine Settings panes and returns to the article", "scope": "Opens the issue tracker from Settings and checks its exact destination."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar opens all nine Settings panes and returns to the article", "scope": "Opens the issue tracker from Settings and checks its exact destination."}
+  ],
+  "account-identity-and-status": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Phone Sidebar Account uses the private Account settings in place", "scope": "Signed-in identity, private frame, avatar, scoped first-party Account and authenticated same-origin sync write."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Signed-in identity and Account state in the first-party Reader."}
+  ],
+  "existing-passkey-sign-in": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "a browser without Ed25519 keeps legacy passkey sign-in available", "scope": "Simulated PRF-capable credential signs in to a fixture account."}
+  ],
+  "email-enrollment-and-recovery-key": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "the Account card sends and verifies enrollment codes before initiating a passkey", "scope": "Address validation, resend timing and server response to code submission. Recovery-key export is untested."}
+  ],
+  "recover-existing-account": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "passkey cancellation is silent and recovery continues from verified email", "scope": "Verified email, cancelled passkey and recovery challenge request. Replacement completion is untested."}
+  ],
+  "change-recovery-email": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "email updates confirm the passkey before sending a code and anchor request errors to Update", "scope": "Completes the fixture email change after passkey confirmation and code verification."}
+  ],
+  "edit-account-avatar": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Avatar shape, color and background synchronize between two fixture profiles."}
+  ],
+  "linked-device-list": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Lists the fixture devices and identifies the current device."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Phone Sidebar Account uses the private Account settings in place", "scope": "Manage account renders linked devices in the isolated Sidebar Account panel."}
+  ],
+  "sign-out-one-other-device": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked", "scope": "A trusted click opens isolated Account settings. A second click confirms the selected device with a fixture passkey and the Sidebar stays open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Reader confirms the selected linked device before signing it out and preserves the current device", "scope": "Simulated passkey and Account API verify the selected device target and refresh the remaining devices."}
+  ],
+  "sign-out-all-other-devices": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Reader confirms the selected linked device before signing it out and preserves the current device", "scope": "Simulated passkey and Account API verify the others target; the active device remains signed in."}
+  ],
+  "sign-out-current-device": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Signing out removes the current session and preserves locally saved entries."}
+  ],
+  "delete-account": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "a stalled deletion passkey times out and can be retried or cancelled", "scope": "Checks cancellation and retry of the deletion challenge. Server deletion is untested."}
+  ],
+  "encrypted-account-sync": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Phone Sidebar Account uses the private Account settings in place", "scope": "Presses Sync now and observes authenticated snapshot traffic from the isolated Account frame."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Uploads an encrypted snapshot, applies it to a second profile and verifies private library contents."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "an established account uploads edits and skips scheduled or focus-triggered network requests when clean", "scope": "Setting and Queue edits trigger sync and clean sessions avoid redundant requests."}
+  ],
+  "resolve-account-data-and-snapshots": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "importing a different library preserves the account’s existing reading queue", "scope": "Import and sync resolves previous-owner data and merges both queues. Snapshot restoration is untested."}
+  ],
+  "diagnostics-consent": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "diagnostics consent follows the signed-in account across devices", "scope": "Account consent changes on one profile propagate to another profile during sync."}
+  ],
+  "consented-diagnostics": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Reader source diagnostics require a signed-in account with sharing enabled", "scope": "Fixture feed reports require consent and sign-in and contain only the permitted fields."}
+  ],
+  "configure-annotations": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-layout.test.mjs", "test": "Reader keeps website highlights, watched activity and browser badges independent", "scope": "Website and Reader highlights are independent."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/failures.test.mjs", "test": "syncing a discussion restores its article highlights and finishes the header status", "scope": "With annotations enabled, highlights appear on the publisher page and return after sync. Closed-Sidebar behavior is untested."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "With annotations enabled the publisher frame receives public comment data and no private note or topic content."}
+  ],
+  "configure-software-updates": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "a manual check replaces Check for updates with the available update action", "scope": "Mock release check updates the action and saved release version."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-updates.test.mjs", "test": "Userscripts Update opens the install-script fallback from the available card", "scope": "Checks the manager install destination and opener isolation."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-card-sections.test.mjs", "test": "dark Sidebar retains the Updates card around the status and right-hand action", "scope": "Shows the installed version and the available Update action from a seeded check."}
+  ],
+  "clear-caches-and-history": [
+    {"surfaces": ["manager-reader", "manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Clear cache removes the Reader's topic index, including from the Sidebar on another site", "scope": "Both Clear cache controls invalidate the retained topic index."}
+  ],
+  "read-privacy-policy": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-chin-privacy.test.mjs", "test": "light desktop Reader shows the complete privacy policy under Disclosures", "scope": "Checks the visible policy content and its supporting link destinations."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-chin-privacy.test.mjs", "test": "light Sidebar shows the complete privacy policy under Disclosures", "scope": "Checks the visible policy content and its supporting link destinations."}
+  ],
+  "configure-app-icon-badge": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-layout.test.mjs", "test": "Reader keeps website highlights, watched activity and browser badges independent", "scope": "Exercises the badge and clear calls with a browser fixture."}
+  ],
+  "preview-confirm-undo-bookmarks": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import-undo.test.mjs", "test": "Undo removes newly imported links while keeping an existing link and a new Reader note", "scope": "Confirms the import through Settings, undoes the batch and verifies pre-existing or newly edited data."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Sidebar Collection imports and exports bookmarks and notes in place", "scope": "Selects an HTML file in the protected frame, confirms the preview and checks the imported link in Collection."}
+  ],
+  "download-bookmarks-html": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Collection settings download portable bookmarks and the existing notes export", "scope": "Downloads and parses the exported HTML or JSON from Reader Collection Settings."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Sidebar Collection imports and exports bookmarks and notes in place", "scope": "Downloads and checks the exported HTML or JSON from Sidebar Collection Settings."}
+  ],
+  "download-notes-json": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Collection settings download portable bookmarks and the existing notes export", "scope": "Downloads and parses the exported HTML or JSON from Reader Collection Settings."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/collection-import.test.mjs", "test": "Sidebar Collection imports and exports bookmarks and notes in place", "scope": "Downloads and checks the exported HTML or JSON from Sidebar Collection Settings."}
+  ],
+  "choose-theme": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "web controls share hover, dark icon colors and fixed-size glyphs as counts change", "scope": "Checks live accent changes with the filter menu open and white icons in dark mode."},
+    {"surfaces": ["manager-reader", "manager-sidebar"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "explicit light Settings overrides the article palette in Reader and Sidebar", "scope": "Explicit light Settings override article and system palettes on both surfaces."},
+    {"surfaces": ["manager-reader", "manager-sidebar"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "explicit dark Settings overrides the article palette in Reader and Sidebar", "scope": "Explicit dark Settings override article and system palettes on both surfaces."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-discussion-theme.test.mjs", "test": "Reader Auto updates Discussion when the OS theme changes", "scope": "Reader Discussion follows the browser’s system color scheme in Auto."}
+  ],
+  "configure-source-coverage": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/rail-reorder.test.mjs", "test": "Escape cancels a drag and keyboard reordering preserves temporarily disabled sources", "scope": "Disables and re-enables Lemmy in Settings and checks the resulting rail."}
+  ],
+  "configure-source-and-interest-feeds": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader unchecks only reddit after a confirmed first-party sign-out", "scope": "Verifies a Reddit logout and that other enabled source choices survive."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar unchecks only x after a confirmed first-party sign-out", "scope": "Verifies that the open Sidebar reflects X logout after the provider displays its guest controls."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader replaces only pending source checkboxes and restores the saved choices", "scope": "Exercises per-source enable progress, simultaneous edits and recovery from a storage failure in Reader Settings."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar replaces only pending source checkboxes and restores the saved choices", "scope": "Exercises the same source changes in Settings while the publisher Sidebar stays open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Headlines is an opt-in pill in the Front Pages Interests picker", "scope": "Changes Headlines, persists the choice and checks Front Pages after reload and source changes."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Sidebar Front Pages puts Headlines first when selected in Interests", "scope": "Checks the effect of the saved Interests preferences in Reader launched from the Sidebar."}
+  ],
+  "set-refresh-interval": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes the schedule, selects Manual and verifies saved values."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Sidebar Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes the schedule, selects Manual and verifies saved values."}
+  ],
+  "keep-older-links": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/older-links.test.mjs", "test": "Front Pages keeps older links for a week, or as long as one chooses", "scope": "Chooses each time and checks the list, the unread count and the saved value, also after reloading."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/older-links.test.mjs", "test": "saved and queued links stay, however short the time", "scope": "Keeps a link in Queue and Collection that Front Pages no longer keeps."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Sidebar Keep older links uses a custom dropdown with saved values and the requested layout", "scope": "Chooses a time with the pointer and the keyboard and verifies the value after reloading."}
+  ],
+  "hide-and-restore-topics": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "topic filters hide the tabs for a single link and can be undone after reload", "scope": "Searches for a topic, hides it, reloads and restores it in Settings."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Sidebar Front Pages edits hidden topics and links in its private Settings panel", "scope": "Searches, hides and restores a named topic in the protected Sidebar frame."}
+  ],
+  "hide-and-restore-links": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Content manages hidden links alongside sources and Settings search opens the hidden list", "scope": "Finds a hidden story through Settings search, restores it and verifies it reappears in Front Pages."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Sidebar Front Pages edits hidden topics and links in its private Settings panel", "scope": "Adds, selects and restores a private URL through Sidebar Filters."}
+  ],
+  "enable-publisher-sidebar": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Userscripts on a phone starts from an empty install and opens the first discussion in Safari", "scope": "Mobile browser fixture covers first-run source selection through the first discussion in place."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "Userscripts on a phone opens over the article and keeps Notes accessible without signing in", "scope": "Mobile browser fixture opens and dismisses the sheet without launching another page."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader can change the global publisher Sidebar preference across reloads", "scope": "Turns the switch off, reloads Reader, checks its saved state and turns it on again."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher Sidebar can change the global Sidebar preference in its own Settings", "scope": "Turns off the publisher Sidebar in place and confirms it closes without opening a separate page."}
+  ],
+  "configure-sidebar-zoom": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Phone Sidebar Settings follows the Keep the Sidebar size preference", "scope": "Measures compensation at two zoom levels and turns it off from Sidebar Settings."}
+  ],
+  "configure-disabled-domains-and-pages": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The publisher cannot read private Sidebar settings, drafts or notes", "scope": "Adds a domain via keyboard, verifies persisted data and isolation, then removes it."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A disabled publisher Sidebar still allows the same article and discussion in Reader", "scope": "Opens a disabled site with no Sidebar, then reads its article and comments in Reader."}
+  ],
+  "execute-assigned-reader-shortcuts": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader shortcuts require keyboard focus outside the publisher frame", "scope": "Default save shortcut operates on the active Reader article and respects publisher focus."}
+  ],
+  "hacker-news": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner selects a standalone feed and a Technology feed."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from standalone source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Hacker News HTML front page response."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from Technology source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Hacker News Technology front page response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Reads the Firebase story and its root comment for the fixture article."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from standalone source feeds", "scope": "Reader lists an external article from the offline Hacker News HTML front page response."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from Technology source feeds", "scope": "Reader lists an external article from the offline Hacker News Technology front page response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Reads the Firebase story and its root comment for the fixture article."}
+  ],
+  "reddit": [
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "cached generic Reddit links use the community saved with the discussion", "scope": "A stored generic post link and its community form one thread request."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "a Safari discussion snapshot keeps only matching canonical Reddit permalinks", "scope": "The shared snapshot pairs a canonical Reddit permalink with the same post ID and ignores mismatches."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "a published Reddit permalink requests the documented community comment listing once", "scope": "Checks the comment request for a known thread and verifies its response is associated with the requested post."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "the Reddit reader stops discovery when its source session is refused", "scope": "A refusal during the account check ends the signed-in request."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "the browser Reddit reader keeps valid replies around malformed rows", "scope": "Skips malformed rows and unrelated comments while retaining the verified thread and its nested replies."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/reddit-known-discussion.test.mjs", "test": "Reddit comments use the post ID when saved metadata has a missing or mismatched permalink", "scope": "Resolves the current thread using its ID when older metadata lacks a usable permalink."},
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner selects a standalone feed and a Technology feed."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from standalone source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline r/popular listing response."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from Technology source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Technology subreddit bundle response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Reads the matching post and renders its Reddit listing comment using the simulated manager’s direct transport."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from standalone source feeds", "scope": "Reader lists an external article from the offline r/popular listing response."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from Technology source feeds", "scope": "Reader lists an external article from the offline Technology subreddit bundle response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Reads the matching post and renders its Reddit listing comment using the simulated manager’s direct transport."}
+  ],
+  "x": [
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "Topic Article keeps publisher citations link-only and uses published thread permalinks", "scope": "Separates link-only citations from verified discussions and rejects a published URL with the wrong post ID."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "Reader checks a citation when the article readout arrives after an empty search", "scope": "The web Reader checks a cited post from an article that finishes loading after discovery returns empty."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/x-source.test.mjs", "test": "Sidebar verifies a publisher-cited X post independently of an empty search", "scope": "A cited X post in a publisher page remains discoverable when ordinary article search returns empty."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "Reader waits for the contents of an already visible X result before completing discovery", "scope": "A result placeholder appears before its contents. Reader displays the verified post once it arrives."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "Reader loads a late X link-preview post using its independently verified public text", "scope": "Checks loading of a link-preview card rendered nine seconds after opening X, including public verification and rendering of its comment."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-helper-lifecycle.test.mjs", "test": "the Reader receives a rate-limited result from the X helper", "scope": "Preserves the provider's rate-limit response when the helper closes."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "repeated X cards do not crowd another verified post out of Reader", "scope": "The browser Reader verifies each distinct X post once when the same card is repeated."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "enabled X shows a verified public post without partial-load diagnostics in Reader", "scope": "The fixture search returns a verified article match alongside hidden login and error notices."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-helper-lifecycle.test.mjs", "test": "a helper that acknowledged closure before recording ownership does not block the next X search", "scope": "The next search can proceed after the previous helper reported its closure."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/x-source.test.mjs", "test": "visiting the old Reddit popular listing finishes Sidebar discovery without opening X", "scope": "Visits the reported listing with X enabled and checks that the publisher Sidebar completes discovery without issuing an X search."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "Reader verifies the article against the public X embed when syndication returns an empty object", "scope": "Opens the article, verifies the post identity and article link against the public embed, and renders the confirmed text."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/x-helper-lifecycle.test.mjs", "test": "X searches the quoted public article URL and skips social listing pages", "scope": "Rejects the reported Reddit listing and checks the decoded search query for eligible articles."},
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner returns empty standalone and Technology feed lists."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Opens an offline first-party search helper, verifies the public post’s author and article link against the embed fixture, and renders its verified text."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Opens an offline first-party search helper, verifies the public post’s author and article link against the embed fixture, and renders its verified text."}
+  ],
+  "bluesky": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With Bluesky enabled alone, the shared userscript planner selects its Technology Interest feed and leaves its standalone feed list empty."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from Technology source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Technology Bluesky generator feed response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Finds a Constellation backlink, hydrates the matching Bluesky record, and reads its thread to display the original post."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from Technology source feeds", "scope": "Reader lists an external article from the offline Technology Bluesky generator feed response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Finds a Constellation backlink, hydrates the matching Bluesky record, and reads its thread to display the original post."}
+  ],
+  "lobsters": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner selects a standalone feed and a Technology feed."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from standalone source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Lobsters Hottest response."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from Technology source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Lobsters Hottest in Technology response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Matches a story in the publisher’s domain listing, reads the story JSON and renders its comment."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from standalone source feeds", "scope": "Reader lists an external article from the offline Lobsters Hottest response."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from Technology source feeds", "scope": "Reader lists an external article from the offline Lobsters Hottest in Technology response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Matches a story in the publisher’s domain listing, reads the story JSON and renders its comment."}
+  ],
+  "wikipedia": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner returns empty standalone and Technology feed lists."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Finds the citing talk page with English Wikipedia external-link search, reads DiscussionTools and displays the citing comment."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Finds the citing talk page with English Wikipedia external-link search, reads DiscussionTools and displays the citing comment."}
+  ],
+  "hypothes-is": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner returns empty standalone and Technology feed lists."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Searches public annotations for the article and renders a matching annotation."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Searches public annotations for the article and renders a matching annotation."}
+  ],
+  "mastodon": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With Mastodon enabled alone, the shared userscript planner selects its standalone feed, including as the fallback in Technology mode."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from standalone source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Mastodon trending links response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Filters a Tootfinder status by its article card and displays its content."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from standalone source feeds", "scope": "Reader lists an external article from the offline Mastodon trending links response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Filters a Tootfinder status by its article card and displays its content."}
+  ],
+  "lemmy": [
+    {"part": "feeds", "surfaces": ["manager-sidebar", "manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Each registered source has the expected standalone and Technology feed eligibility", "scope": "With this source enabled alone, the shared userscript planner selects a standalone feed and a Technology feed."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from standalone source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Lemmy Active response."},
+    {"part": "feeds", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar lists the expected articles from Technology source feeds", "scope": "Reader launched from the Sidebar lists an external article from the offline Technology community on Lemmy response."},
+    {"part": "discussions", "surfaces": ["manager-sidebar"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Sidebar discovers and displays article discussions from nine enabled sources", "scope": "Sidebar, offline source fixtures. Finds the article using Lemmy URL search and renders a comment from the corresponding post’s comment listing."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from standalone source feeds", "scope": "Reader lists an external article from the offline Lemmy Active response."},
+    {"part": "feeds", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader lists the expected articles from Technology source feeds", "scope": "Reader lists an external article from the offline Technology community on Lemmy response."},
+    {"part": "discussions", "surfaces": ["manager-reader"], "file": "tests/comment-capture/equivalency-sources.test.mjs", "test": "Reader discovers and displays article discussions from nine enabled sources", "scope": "Reader, offline source fixtures. Finds the article using Lemmy URL search and renders a comment from the corresponding post’s comment listing."}
+  ],
+  "activated-web-reader": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Only the exact HTTPS origin starts Reader", "scope": "With injected manager APIs, the Reader starts on its HTTPS origin and stays inactive on HTTP and a different port."}
+  ],
+  "protected-sidebar-settings-lists-and-composer": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher that blocks both Settings frames leaves an empty Filters table and opens the requested settings", "scope": "Publisher CSP blocks both Settings frames. The fixture opens Filters directly and keeps the publisher Sidebar visible."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "A publisher that blocks the saved-list frame opens Collection directly in Backchannel", "scope": "Checks that a blocked saved-list frame opens the Collection workflow from the Sidebar."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The Sidebar opens a dedicated private composer when the publisher blocks both editor frames", "scope": "Checks the dedicated note composer fallback under a frame-blocking publisher policy."}
+  ],
+  "source-sessions-and-read-helpers": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar checks Hacker News login independently of public reading", "scope": "Checks optional sign-in, automatic return and logout with a fixture session."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader checks Hacker News login independently of public reading", "scope": "Public reading remains enabled after the fixture session signs out."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/helper-background-close.test.mjs", "test": "a completed Reddit refresh closes its background helper with polling frozen", "scope": "Reader refresh closes a background helper tab with simulated Userscripts APIs and Reddit responses."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/live-recovery.test.mjs", "test": "Sidebar recovers live Reddit comments with manager tabs when the archive has none", "scope": "Exercises the publisher Sidebar with fixture identity, listings and comments served in an emulated manager tab."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/x-source.test.mjs", "test": "X is discovered in the article sidebar and refreshed by Sync", "scope": "Runs the opt-in X article lookup and refresh from the Sidebar against routed search and public-verification responses."}
+  ],
+  "saved-links-and-comments": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Compares collected links, saved comments and Queue membership after encrypted account sync between two web Reader profiles."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "an offline bookmark import and its undo sync across devices", "scope": "A second Reader profile receives a saved bookmark and its later removal through encrypted fixture account sync."}
+  ],
+  "notes-and-quotations": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "two Reader tabs keep both notes for the same article", "scope": "Two web Reader tabs sharing a manager store save concurrent page notes. Native formatting, anchors and cross-installation sync require a separate check."}
+  ],
+  "appearance-sources-and-navigation": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync preserves X with legacy checkpoint and syncs an explicit disable", "scope": "An older encrypted snapshot omits X. Two profiles retain the local preference and later sync an intentional disable."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar source setup preserves X enabled in another tab", "scope": "Completing Sidebar setup preserves a concurrent X preference change."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Compares the theme and hidden-topic preferences in a second web Reader profile after encrypted sync."}
+  ],
+  "read-history-caches-and-watch-alerts": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Account sync uploads a private snapshot and another local profile can apply it", "scope": "Checks that a saved link’s last discussion-check timestamp stays local while its Collection entry is synced."}
+  ],
+  "reddit-and-x-sign-in": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader clears both source badges after a same-page Reddit login in an ordinary tab", "scope": "A guest header transitions to a signed-in header in the same tab. Reader updates both badges and the tab stays open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader flags a restricted X login without enabling the source", "scope": "An explicit restriction on a simulated sign-in page leaves X unchecked and flags Settings and Content."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader flags an enabled Reddit source without a local sign-in and clears both badges after reconnecting", "scope": "A missing local session shows a mixed checkbox and badges on Settings and Content. Reddit identity confirmation clears both."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/x-source.test.mjs", "test": "X reload errors badge Settings and Content without a Timeline notice", "scope": "A persistent search failure points to the affected account through Settings while leaving the Timeline clear."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader clears the reddit connection indicator when its source is turned off", "scope": "Disabling Reddit clears Backchannel's saved connection status even if the browser has an active Reddit session."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar clears the x connection indicator when its source is turned off", "scope": "Disabling X clears Backchannel's connection status and opening X again does not restore it while the source is off."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/live-recovery.test.mjs", "test": "Sidebar recovers live Reddit comments with manager tabs when the archive has none", "scope": "Uses a fixture Reddit identity to read discussion in a manager helper tab. Real provider sessions and native profile separation require a host run."}
+  ],
+  "revoke-one-linked-device-from-sidebar-account": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Publisher Sidebar device sign-out continues in a first-party confirmation for the selected device when passkeys are blocked", "scope": "A trusted click opens isolated Account settings. A second click confirms the selected device with a fixture passkey and the Sidebar stays open."}
+  ],
+  "private-records-and-telemetry-stay-within-their-intended-scope": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "The publisher cannot read private Sidebar settings, drafts or notes", "scope": "The publisher fixture cannot read private Settings records, drafts or notes through the Sidebar DOM."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader keeps its notes and private settings on the Reader origin", "scope": "The Reader saves a formatted private note while a framed publisher observes annotation messages."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/capture.test.mjs", "test": "a sign-in page the URL rules miss sends no lookup", "scope": "The publisher sign-in fixture triggers zero Hacker News discovery requests."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Reader source diagnostics require a signed-in account with sharing enabled", "scope": "Checks consent and the exact allowed fields and headers for Reader feed diagnostics against a routed endpoint."}
+  ],
+  "eight-settings-sections-protected-records-and-exact-fallback": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Reader opens all nine Settings panes and returns to the article", "scope": "Opens each pane, verifies a visible control and returns to the same article."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Sidebar opens all nine Settings panes and returns to the article", "scope": "Opens each pane, verifies a visible control and returns to the same article."}
+  ],
+  "offline-resumed-and-interrupted-work": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "an offline bookmark import and its undo sync across devices", "scope": "With the fixture account endpoint offline, an imported link stays local. After reconnecting, a second Reader profile receives the link and its subsequent removal."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/source-status.test.mjs", "test": "Reader distinguishes a complete topic outage from a valid empty topic", "scope": "Exercises the web Reader with unavailable and empty fixture feeds."}
+  ],
+  "os-accessibility-and-content-presentation": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-controls-layout.test.mjs", "test": "every ARIA id reference in Reader names an element that exists", "scope": "Checks Reader ARIA references in the article list and after opening an article with a discussion."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/discussion-presentation.test.mjs", "test": "an open Reader Sources menu keeps keyboard focus when the first comments finish loading", "scope": "Checks keyboard focus during a discussion update in the web Reader."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/failures.test.mjs", "test": "Sidebar respects reduced motion during discussion loading", "scope": "Emulates reduced motion in the browser and checks the discussion loading indicator."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/failures.test.mjs", "test": "Reader respects reduced motion during discussion loading", "scope": "Emulates reduced motion in the browser and checks the discussion loading indicator."}
+  ],
+  "privacy-of-real-device-browser-and-diagnostic-logs": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/account-sync.test.mjs", "test": "Reader source diagnostics require a signed-in account with sharing enabled", "scope": "Asserts the fields in outgoing Reader diagnostics against a fixture endpoint. Real-device and installed-browser log inspection requires a host run."}
+  ],
+  "complete-native-provider-sign-in": [
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Sidebar source setup keeps Reddit off until sign-in finishes", "scope": "The Sidebar waits for the provider to confirm the session and leaves the original page open."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader source setup keeps Reddit off until sign-in finishes", "scope": "Initial setup waits for a simulated Reddit sign-in that completes without reloading the page."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader confirms reddit sign-in before enabling and closes only the login tab", "scope": "Canceling leaves Reddit off. A simulated login redirect confirms the session and dismisses only the tab opened by Reader."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/settings-source-progress.test.mjs", "test": "Reader confirms x sign-in before enabling and closes only the login tab", "scope": "A simulated X verification challenge keeps the source pending until the provider finishes navigation in place."}
+  ]
+}

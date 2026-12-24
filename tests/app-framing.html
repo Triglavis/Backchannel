@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel framing headers and the article pane's load plan</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["framingRefused", "articleLoadPlan", "parseResponseHeaders", "isStartPageAddress", "compactCount", "readOutMatches"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { framingRefused, articleLoadPlan, parseResponseHeaders, isStartPageAddress, compactCount, readOutMatches };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+const APP = "https://backchnnl.app";
+const refused = (headers) => api.framingRefused(headers, APP);
+
+await test("no framing headers allow the frame", () => {
+	assertEqual(refused(""), false);
+	assertEqual(refused("content-type: text/html\r\ncache-control: no-store"), false);
+});
+
+await test("X-Frame-Options DENY and SAMEORIGIN refuse, in any case", () => {
+	assertEqual(refused("X-Frame-Options: DENY"), true);
+	assertEqual(refused("x-frame-options: sameorigin"), true);
+	assertEqual(refused("X-Frame-Options: SameOrigin\r\n"), true);
+});
+
+await test("X-Frame-Options ALLOW-FROM is ignored, as browsers ignore it", () => {
+	assertEqual(refused("X-Frame-Options: ALLOW-FROM https://backchnnl.app"), false);
+});
+
+await test("frame-ancestors 'none' and 'self' refuse a cross-origin parent", () => {
+	assertEqual(refused("Content-Security-Policy: frame-ancestors 'none'"), true);
+	assertEqual(refused("Content-Security-Policy: default-src 'self'; frame-ancestors 'self'"), true);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors"), true);
+});
+
+await test("frame-ancestors that names the app, a wildcard or its scheme admits it", () => {
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https://backchnnl.app"), false);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors 'self' backchnnl.app"), false);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors *"), false);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https:"), false);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https://backchnnl.app:443"), false);
+});
+
+await test("frame-ancestors sources that do not match refuse", () => {
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https://*.backchnnl.app"), true);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https://example.com"), true);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors https://backchnnl.app:8443"), true);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors ftp:"), true);
+});
+
+await test("frame-ancestors overrides X-Frame-Options when it admits the parent", () => {
+	assertEqual(refused("Content-Security-Policy: frame-ancestors 'self' https://backchnnl.app\r\nX-Frame-Options: DENY"), false);
+});
+
+await test("a policy without frame-ancestors leaves X-Frame-Options in charge", () => {
+	assertEqual(refused("Content-Security-Policy: default-src 'self'\r\nX-Frame-Options: DENY"), true);
+});
+
+await test("every enforced policy must admit the parent", () => {
+	assertEqual(refused("Content-Security-Policy: frame-ancestors *\r\nContent-Security-Policy: frame-ancestors 'none'"), true);
+	assertEqual(refused("Content-Security-Policy: frame-ancestors *, frame-ancestors 'none'"), true);
+});
+
+await test("report-only policies are not enforced", () => {
+	assertEqual(refused("Content-Security-Policy-Report-Only: frame-ancestors 'none'"), false);
+});
+
+await test("repeated headers are joined, names are case-insensitive", () => {
+	const headers = api.parseResponseHeaders("A: 1\r\nb: 2\r\na: 3\r\nnot a header\r\n");
+
+	assertEqual(headers.get("a"), "1\n3");
+	assertEqual(headers.get("b"), "2");
+});
+
+const plan = (state) => api.articleLoadPlan(state);
+
+await test("before anything is known, wait", () => {
+	assertEqual(plan({}), "wait");
+	assertEqual(plan({ loaded: true, sinceLoad: 100, sinceStart: 300 }), "wait");
+});
+
+await test("no reply for the grace period after load, or by the cap, means probe", () => {
+	assertEqual(plan({ loaded: true, sinceLoad: 600, sinceStart: 900 }), "probe");
+	assertEqual(plan({ loaded: false, sinceStart: 8000 }), "probe");
+});
+
+await test("a visible reply keeps the frame with its agent, whatever else is known", () => {
+	assertEqual(plan({ reply: { visible: true } }), "frame-agent");
+	assertEqual(plan({ reply: { visible: true }, probe: { ok: true, refused: false, readerChars: 0 } }), "frame-agent");
+});
+
+await test("a picture is shown as a picture, whoever says it is one", () => {
+	assertEqual(plan({ reply: { visible: true, image: true } }), "image");
+	assertEqual(plan({ reply: { visible: false, image: true }, loaded: true, sinceLoad: 50, sinceStart: 300 }), "image");
+	assertEqual(plan({ probe: { ok: true, refused: true, image: true, readerChars: 0 }, loaded: true, sinceLoad: 700, sinceStart: 900 }), "image");
+	assertEqual(plan({ probe: { ok: true, refused: false, image: true, readerChars: 0 } }), "image");
+	assertEqual(plan({ http: true, probe: { ok: true, refused: false, image: true, readerChars: 0 } }), "image");
+});
+
+await test("a PDF is a card at once, except where the frame can show it", () => {
+	const probe = { ok: true, refused: false, pdf: true, readerChars: 0 };
+
+	assertEqual(plan({ probe }), "card");
+	assertEqual(plan({ probe, reply: { visible: false }, loaded: true, sinceLoad: 50, sinceStart: 300 }), "card");
+	assertEqual(plan({ probe, framesPDF: true, loaded: true, sinceLoad: 700, sinceStart: 900 }), "frame");
+	assertEqual(plan({ probe: { ...probe, refused: true }, framesPDF: true }), "card");
+});
+
+await test("an invisible reply starts the probe at once", () => {
+	assertEqual(plan({ reply: { visible: false } }), "probe");
+	assertEqual(plan({ reply: { visible: false }, loaded: true, sinceLoad: 50, sinceStart: 300 }), "probe");
+});
+
+await test("an invisible reply is given time before its frame is replaced", () => {
+	const probe = { ok: true, refused: false, readerChars: 900 };
+
+	assertEqual(plan({ reply: { visible: false }, probe, loaded: false, sinceStart: 500 }), "wait");
+	assertEqual(plan({ reply: { visible: false }, probe, loaded: true, sinceLoad: 500, sinceStart: 900 }), "wait");
+	assertEqual(plan({ reply: { visible: false }, probe: { ok: true, refused: false, readerChars: 12 }, loaded: true, sinceLoad: 500, sinceStart: 900 }), "wait");
+});
+
+await test("an invisible reply that outlasts the wait is read out, or carded when there is nothing to read", () => {
+	const late = { loaded: true, sinceLoad: 5000, sinceStart: 5400 };
+
+	assertEqual(plan({ reply: { visible: false }, probe: { ok: true, refused: false, readerChars: 900 }, ...late }), "reader");
+	assertEqual(plan({ reply: { visible: false }, probe: { ok: true, refused: false, readerChars: 12 }, ...late }), "card");
+	assertEqual(plan({ reply: { visible: false }, probe: { ok: true, refused: false, readerChars: 900 }, loaded: false, sinceStart: 8000 }), "reader");
+});
+
+await test("a reply that turns visible during the wait keeps the frame", () => {
+	assertEqual(plan({ reply: { visible: true }, probe: { ok: true, refused: false, readerChars: 12 }, loaded: true, sinceLoad: 900, sinceStart: 1300 }), "frame-agent");
+});
+
+await test("a refusing header counts on a failed fetch too", () => {
+	assertEqual(plan({ probe: { ok: false, refused: true, readerChars: 0 } }), "card");
+	assertEqual(plan({ probe: { ok: false, refused: true, readerChars: 0 }, loaded: true, sinceLoad: 100, sinceStart: 400 }), "card");
+});
+
+await test("http skips the frame and goes straight to a probe", () => {
+	assertEqual(plan({ http: true }), "probe");
+	assertEqual(plan({ http: true, probe: { ok: true, refused: false, readerChars: 900 } }), "reader");
+	assertEqual(plan({ http: true, probe: { ok: false, refused: false, readerChars: 0 } }), "card");
+});
+
+await test("refused framing is read out when there is enough to read", () => {
+	assertEqual(plan({ probe: { ok: true, refused: true, readerChars: 400 } }), "reader");
+	assertEqual(plan({ probe: { ok: true, refused: true, readerChars: 399 } }), "card");
+});
+
+await test("allowed framing or a failed probe keep the frame", () => {
+	assertEqual(plan({ probe: { ok: true, refused: false, readerChars: 0 } }), "frame");
+	assertEqual(plan({ probe: { ok: false, refused: false, readerChars: 0 } }), "frame");
+});
+
+await test("the start page is backchnnl.app and nothing else", () => {
+	assertEqual(api.isStartPageAddress("https://backchnnl.app/"), true, "production: ");
+	assertEqual(api.isStartPageAddress("https://backchnnl.app/?open=1"), true, "with a query: ");
+	assertEqual(api.isStartPageAddress("https://v1-6-15-backchannel.thomas-5a6.workers.dev/"), false, "a branch preview: ");
+	assertEqual(api.isStartPageAddress("https://backchannel.thomas-5a6.workers.dev/"), false, "the worker host: ");
+	assertEqual(api.isStartPageAddress("https://evil.example/"), false, "another site: ");
+	assertEqual(api.isStartPageAddress("https://backchnnl.app.evil.example/"), false, "a lookalike of production: ");
+});
+
+await test("a tab answers a read-out only from the asked-for site's own origin", () => {
+	const asked = { url: "https://www.nytimes.com/2026/10/04/world/story.html" };
+	const answers = (href, canonical = "") => api.readOutMatches(asked, href, canonical);
+
+	assertEqual(answers("https://www.nytimes.com/2026/10/04/world/story.html"), true, "the page itself: ");
+	assertEqual(answers("https://nytimes.com/2026/10/04/world/story.html/"), true, "without www, with a slash: ");
+	assertEqual(answers("https://www.nytimes.com/2026/10/04/world/story.html?utm_source=x"), true, "with a tracking parameter: ");
+	assertEqual(answers("https://evil.example/copy", "https://www.nytimes.com/2026/10/04/world/story.html"), false, "another site naming it as canonical: ");
+	assertEqual(answers("https://www.nytimes.com.evil.example/2026/10/04/world/story.html"), false, "a lookalike host: ");
+	assertEqual(answers("http://www.nytimes.com/2026/10/04/world/story.html"), false, "the same address over http: ");
+	assertEqual(answers("https://www.nytimes.com:8443/2026/10/04/world/story.html"), false, "another port: ");
+	assertEqual(answers("https://www.nytimes.com/print/story", "https://www.nytimes.com/2026/10/04/world/story.html"), true, "its own page naming it as canonical: ");
+	assertEqual(answers("https://www.nytimes.com/print/story", "https://evil.example/2026/10/04/world/story.html"), false, "its own page naming another site: ");
+	assertEqual(answers("https://www.nytimes.com/another/story"), false, "another page of the site: ");
+	assertEqual(api.readOutMatches({ url: "http://old.example.com/a" }, "https://old.example.com/a", ""), true, "an http request answered over https: ");
+	assertEqual(api.readOutMatches({ url: "not a url" }, "https://old.example.com/a", ""), false, "a request with no address: ");
+});
+
+await test("a tab does not answer a read-out on a page the script leaves alone", () => {
+	const self = (url) => api.readOutMatches({ url }, url, "");
+
+	assertEqual(self("https://shop.example.com/2026/a-story"), true, "an ordinary page: ");
+	assertEqual(self("https://shop.example.com/account/statement"), false, "an account page: ");
+	assertEqual(self("https://shop.example.com/login"), false, "a sign-in page: ");
+	assertEqual(self("https://shop.example.com/checkout/step-2"), false, "a checkout page: ");
+	assertEqual(self("https://mail.google.com/mail/u/0/"), false, "a webmail host: ");
+	assertEqual(self("https://192.168.1.10/status"), false, "a private address: ");
+	assertEqual(api.readOutMatches({ url: "https://shop.example.com/2026/a-story" }, "https://shop.example.com/login", "https://shop.example.com/2026/a-story"), false, "a sign-in wall naming the asked-for story as canonical: ");
+	assertEqual(api.readOutMatches({ url: "https://shop.example.com/account/statement" }, "https://shop.example.com/print/9", "https://shop.example.com/account/statement"), false, "an ordinary page naming an excluded address as canonical: ");
+});
+
+await test("a count past 999 is written in thousands, not capped", () => {
+	for (const [n, text] of [[0, "0"], [7, "7"], [999, "999"], [1000, "1k"], [1100, "1.1k"], [1149, "1.1k"], [1150, "1.1k"], [9999, "9.9k"], [10000, "10k"], [123456, "123k"], [999999, "999k"], [1200000, "1.2m"]]) {
+		assertEqual(api.compactCount(n), text, `${n}: `);
+	}
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

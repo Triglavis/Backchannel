@@ -1,5 +1,5 @@
 <a name="install"></a>
-<p align="center"><a href="https://raw.githubusercontent.com/twalichiewicz/Backchannel/refs/heads/main/HNewhere.user.js"><picture><source media="(prefers-color-scheme: dark) and (max-width: 900px)" srcset="site/src/readme-header-mobile-dark.svg" /><source media="(prefers-color-scheme: dark)" srcset="site/src/readme-header-dark.svg" /><source media="(max-width: 900px)" srcset="site/src/readme-header-mobile.svg" /><img src="site/src/readme-header.svg" width="720" alt="Backchannel. The internet's commentary track. Find the conversations happening around the pages you read, right alongside them. Install. Requires a userscript manager." /></picture></a></p>
+<p align="center"><a href="https://raw.githubusercontent.com/Triglavis/Backchannel/refs/heads/main/HNewhere.user.js"><picture><source media="(prefers-color-scheme: dark) and (max-width: 900px)" srcset="site/src/readme-header-mobile-dark.svg" /><source media="(prefers-color-scheme: dark)" srcset="site/src/readme-header-dark.svg" /><source media="(max-width: 900px)" srcset="site/src/readme-header-mobile.svg" /><img src="site/src/readme-header.svg" width="720" alt="Backchannel. The internet's commentary track. Find the conversations happening around the pages you read, right alongside them. Install. Requires a userscript manager." /></picture></a></p>
 
 ---
 
@@ -21,15 +21,25 @@ Skip the two-tab tango. Backchannel checks the pages you visit against your chos
 
 ### Follow the conversation through the article
 
-Quoted passages can be highlighted in the article. Click a highlight to focus the discussion on comments about that passage. Turn on **Annotations** in settings to try it, and enable **Enhanced PDF support** for highlights directly on PDFs (not supported on Firefox).
+On phones, drag the handle at the top of the discussion sheet to expand it or swipe down to dismiss it. Tap the handle to switch heights. On wider screens, drag the left edge of the floating panel to resize it. Switch between **Discussion** and **Notes** without leaving the page.
+
+Quoted passages can be highlighted in the article. Click a highlight to focus the discussion on comments about that passage. Choose **Settings → General → Annotations in Reader** for articles in Reader. The userscript has a separate **Settings → Sidebar → Annotations on websites** checkbox. The bundled Safari extension calls this **Annotations in Safari**. Enable **Enhanced PDF support** for highlights directly on PDFs (unavailable in Firefox).
 
 <img src="site/src/shot-annotations.webp" width="750" alt="An article with a quoted passage highlighted and the sidebar focused on comments about it." />
 
 ### Make your own front page
 
+Open the **More (…)** menu above the discussion and choose **More from** the current site. Recognized sites such as Reddit open their enabled source Timeline. Otherwise, Front Pages puts stories from the same publisher first when available. From Queue or Collection, the same link opens regular Front Pages. The Safari extension opens the installed app and the userscript uses the web link. Your original page and discussion stay open.
+
 Blend the sources you choose into a custom front page at [backchnnl.app](https://backchnnl.app), and open articles in the Reader alongside their discussions.
 
-Choose **Sync schedule** in **Settings → Sources**. Front Pages
+Front Pages keeps links on this device for 30 days after they last appear in a feed. Its Sidebar badge counts unread articles in both **By topic** and **By link**. Opening a topic leaves its individual articles unread. Turn off **Unread only** to see links you’ve already read. Save a link to Collection to keep it longer.
+
+Hacker News is available without an account. To comment or vote, select the account icon beside Hacker News in **Settings → Content → Sources** and sign in on Hacker News. The tab closes once Backchannel confirms the session. Signing out leaves public stories and discussions available.
+
+To enable Reddit or X in the userscript, sign in on the provider’s site. The sign-in tab closes when Backchannel confirms the session. Closing it early leaves the source off. If a saved source needs attention, follow the badges to **Settings → Content**. A dash in the checkbox means the browser has no confirmed sign-in. Select the account icon to reconnect.
+
+In **Settings → Content**, choose the article language and sync schedule for Front Pages. The language filter follows your browser by default and keeps articles whose language is unknown. Front Pages
 refresh while you use that view. Opening an article checks its discussions,
 with saved comments available during the check. **Manual** pauses automatic
 feed and Collection checks; you can still press Sync or open an article.
@@ -38,11 +48,17 @@ feed and Collection checks; you can still press Sync or open an article.
 
 ### Make it yours
 
-- **Take notes:** Add your own notes to pages and PDFs; they're stored locally.
+- **Follow saved discussions.** In **Settings → Notifications**, pause or resume checks for new activity on saved stories. Supported browsers can show alerts while Reader is open and an unread count on the installed web app.
+- **Take notes.** Open **Notes** in the discussion panel to edit an article’s private notepad in formatted text or Markdown. Edits save automatically.
 - **Read comfortably:** Indent guides, OP marking, and new comment highlighting help you follow a thread.
 - **Customize the view:** Adjust the button shape and size, sidebar width, theme, and annotation layers, or switch Backchannel off on individual sites. It's one file with no build step, so the source is there if you want to go further.
 
 ## FAQ
+
+### Can I run Backchannel as a native app?
+
+Native macOS and iOS apps are coming soon. You’ll find the download for your
+device on [backchnnl.app](https://backchnnl.app) when it’s available.
 
 ### How do I install Backchannel?
 
@@ -52,25 +68,29 @@ Install a userscript manager for your browser, then select **Install** above:
 - **Firefox:** [Tampermonkey](https://www.tampermonkey.net/), [Violentmonkey](https://violentmonkey.github.io/), or [Greasemonkey](https://www.greasespot.net)
 - **Safari:** [Tampermonkey](https://www.tampermonkey.net/) or [Userscripts](https://apps.apple.com/us/app/userscripts/id1463298887)
 
+On iPhone or iPad, enable Userscripts in Safari and allow access to the sites you want to use. Reload an article and tap the Backchannel toggle. The first time, choose your sources and how to build Front Pages. The discussion opens over the article. If you also have the native Backchannel extension, use just one extension at a time.
+
 ### What exactly is the script doing with my information?
 
 The sources you enable determine where Backchannel looks for discussions.
 Optional Account sync uses Cloudflare to store an encrypted snapshot and
 related account metadata.
 
-In Reader, **By link** lists individual links. **By topic** groups links about
-the same development under a headline drawn from their coverage. Each topic
-shows how many comments, discussions, and links it includes. Opening a topic
+In Reader, **By link** shows the publisher above each headline. **By topic**
+groups links about the same development under one headline and shows the
+total comment count and the age of the latest article. Opening a topic
 keeps your place in the list. Its article brings together the reported
 development, attributed photos, and a timeline when the reporting gives dates.
 The article and its discussions scroll independently on desktop. On phones,
 tap **Discussion** to open the comments over the article. Use **Sort** to
 change the order or prioritize unread comments, and **Sources** to choose or
-refresh discussions. Each comment links back to its source. Select **Read
-thread** to see the conversation in place. The message bar stays at the bottom
-of Discussions. On phones, the compose button in the right-hand stack opens
-it. Choose a discussion to post a comment or a source article to keep a note
-with. Open an individual link’s original page from **Aa**.
+refresh discussions. Each comment links back to its source. Open its **…**
+menu to focus a thread, save a comment, or reply and vote where supported.
+Switch to **Notes** to write in the topic or article notepad.
+The compose button in the discussion header opens the message bar.
+Click a comment’s header or the line under its source icon to fold or expand it.
+Choose a discussion to post a comment or a source article to keep a note with.
+Open an individual link’s original page from **Aa**.
 Source links are collected at the end. Select a number beside a passage to
 inspect the supporting text or open the publisher’s page in a new tab.
 Opening a topic marks the topic as read. Each link keeps its own read status.
@@ -78,7 +98,10 @@ Opening a topic marks the topic as read. Each link keeps its own read status.
 For a published topic, Reader requests the brief by public topic ID. The Topics Worker uses discussion activity to choose which originals to read, draws on
 distinct publishers for details, and caches the cited brief across readers.
 If the brief is empty, Reader checks the linked publishers for short excerpts
-and can show available shared link previews. Imported bookmarks marked for
+and can show available shared link previews. Public Timeline rows can also
+request images from linked publishers. For YouTube links, Reader can request
+a thumbnail and a missing title from YouTube using the video ID.
+Imported bookmarks marked for
 preview on open use saved metadata until you open the individual link.
 You can share a published
 topic by copying the Reader address. Reader also groups
@@ -90,8 +113,17 @@ public subjects. Reader can look up a short subject name directly on Wikipedia
 when it needs a thumbnail, and caches the result on your device. The Commons
 file page gives the image credit and license.
 
-- Hacker News talks to the HN API, Algolia search, and news.ycombinator.com, with
-no persistent identifier attached.
+- Hacker News uses the HN API, Algolia search and news.ycombinator.com.
+  Backchannel checks the account status on Hacker News when you open Content
+  settings and when it loads the front page or a discussion for voting. These
+  requests use your browser session. Backchannel stores the sign-in status locally.
+- For Reddit and X, Backchannel can also query its public discussion index at
+  `discussions.backchnnl.app`. The request includes the source and eligible
+  article URL, including its path. Backchannel removes fragments and known
+  tracking parameters and skips URLs with a remaining query. Loading replies
+  sends the thread ID and pagination cursor. The manager is asked to omit cookies.
+- For YouTube previews, Reader uses the video ID for thumbnails and missing titles.
+  To check for an app download, Reader sends the platform name to backchnnl.app.
 - Reddit sends the pages you visit to reddit.com, and if you're
 signed in to Reddit, those requests arrive as your account. Signed out, they carry a long-lived device identifier
 instead. In Safari's Userscripts extension, live reads happen in a temporary
@@ -105,9 +137,11 @@ Bluesky links, not to Bluesky. Bluesky is asked only about the posts
 Constellation names. No account is needed and neither host sets a cookie.
 - X is off by default. When enabled, Backchannel searches for the page address
 in a temporary X tab using your signed-in session, verifies matching public
-posts through X's public post service, and checks shortened links. Search results
-are incomplete and replies that don't link the page are not included. X does not
-yet provide a front-page feed or background Collection update checks.
+posts through X's public post and embed services, and checks shortened links. Search results
+are incomplete and replies that don't link the page are not included. Backchannel
+flags persistent search errors on Settings and Content and keeps X enabled. If X reports an account
+restriction or requires verification, searches pause until access is restored.
+Previously verified discussions and posts cited by the publisher may still appear.
 - Lobsters sends only the domain of each page you visit to lobste.rs, to find that domain's submissions. Signed in or out, the request
 carries no account.
 - Wikipedia sends the pages you visit to Wikipedia's API, to find the Talk and
@@ -183,10 +217,15 @@ npm test
 
 GitHub Actions runs the Reader regression tests, including Account settings,
 in Chromium, Firefox, and WebKit on pull requests and pushes to `main`.
-Additional local HTML tests run when present. Use `npm run test:slow` to include
-the slow tests or `npm run test:capture` to run only the browser regression tests.
+The core job runs the [portable HTML suites](tests/suites.json). Use `npm run test:capture`
+for the discussion and Reader fixtures. Local suites that need saved pages or
+provider captures are opt-in with `npm run test:slow`.
 
-The Account Worker check tests how the Reader handles account capabilities
+The browser sign-in page shares its account functions with the userscript.
+Run `python3 scripts/browser-account.py` from the repository root after
+changing them. CI checks the generated client against the script.
+
+The Account contract check tests how the Reader handles account capabilities
 and encrypted snapshot sync using [versioned API examples](contracts/README.md).
 Run it with `npm run test:account` in `tests/`. The hosted services, database
 migrations and deployment checks are maintained separately.

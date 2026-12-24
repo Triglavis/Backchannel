@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel app subject — "this page" follows the open article</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["setAppSubject", "pageHref", "pageDocumentTitle", "canonicalHint", "pageAddress", "pageAddresses", "pageTitle", "noteDocumentRef", "canonicalPageURL", "normalizeURL"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { setAppSubject, pageHref, pageDocumentTitle, pageAddress, pageAddresses, pageTitle, noteDocumentRef, canonicalPageURL, normalizeURL };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+await test("with no subject, this page is this document", () => {
+	api.setAppSubject(null);
+	assertEqual(api.pageHref(), location.href);
+	assertEqual(api.pageAddress(), api.canonicalPageURL(location.href, ""));
+	assertEqual(api.pageDocumentTitle(), document.title);
+	assertEqual(api.noteDocumentRef().id, api.normalizeURL(location.href) || location.href);
+});
+
+await test("with a subject, every reader of this page reads the article", () => {
+	const url = "https://example.com/post?utm_source=feed";
+
+	api.setAppSubject({ url, title: "A  post\n title" });
+	assertEqual(api.pageHref(), url);
+	assertEqual(api.pageAddress(), api.canonicalPageURL(url, ""));
+	assertEqual(api.pageTitle(), "A post title");
+	assertEqual(api.pageDocumentTitle(), "A  post\n title");
+	assertEqual(api.noteDocumentRef().id, api.normalizeURL(url));
+});
+
+await test("a subject's canonical is used the way a page's canonical link is", () => {
+	api.setAppSubject({ url: "https://example.com/amp/post", canonical: "https://example.com/post" });
+	assertEqual(api.pageAddress(), api.canonicalPageURL("https://example.com/amp/post", "https://example.com/post"));
+});
+
+await test("a subject with no title is named by its host", () => {
+	api.setAppSubject({ url: "https://www.example.com/post" });
+	assertEqual(api.pageTitle(), "example.com");
+});
+
+await test("a subject without a url is no subject", () => {
+	api.setAppSubject({ title: "orphan" });
+	assertEqual(api.pageHref(), location.href);
+});
+
+await test("the addresses of an archived subject include the original", () => {
+	api.setAppSubject({ url: "https://web.archive.org/web/2020/https://example.com/post" });
+
+	const addresses = api.pageAddresses();
+
+	assert(addresses.some((address) => address.includes("example.com/post")), JSON.stringify(addresses));
+});
+
+await test("clearing the subject restores this document", () => {
+	api.setAppSubject(null);
+	assertEqual(api.pageHref(), location.href);
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

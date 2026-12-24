@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel article root tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 78ch; }
+/* Offscreen rather than hidden: the index skips text that is not laid out. */
+iframe { width: 900px; height: 600px; border: 0; position: absolute; left: -10000px; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Which element <code>getArticleSearchRoot</code> hands the quote matcher. The
+function is sliced out of the userscript and run in a same-origin frame over
+pages shaped like the ones measured on 2026-10-05
+(<code>docs/spikes/annotation-root-rule-results.json</code>): 19 pages rooted
+at an <code>&lt;article&gt;</code>, and one live blog whose first
+<code>&lt;article&gt;</code> was a 957-character lead above entries of 4,000
+to 5,000.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+
+// The line-based slicer from tests/annotation-layout.html.
+function sliceClosure(src, seeds) {
+	const lines = src.split("\n");
+	const defs = new Map();
+	const order = new Map();
+
+	lines.forEach((l, i) => {
+		const fn = /^\tfunction (\w+)\(/.exec(l);
+
+		if (fn) {
+			const end = lines.findIndex((other, j) => j > i && other === "\t}");
+
+			if (end > i) {
+				defs.set(fn[1], lines.slice(i, end + 1).join("\n"));
+				order.set(fn[1], i);
+			}
+
+			return;
+		}
+
+		const decl = /^\t(?:const|let) (\w+)\s*=/.exec(l);
+
+		if (!decl) return;
+
+		if (l.trimEnd().endsWith(";")) {
+			defs.set(decl[1], l);
+			order.set(decl[1], i);
+			return;
+		}
+
+		for (let j = i + 1; j < Math.min(i + 80, lines.length); j++) {
+			if (/^\t[\])}]*;\s*$/.test(lines[j])) {
+				defs.set(decl[1], lines.slice(i, j + 1).join("\n"));
+				order.set(decl[1], i);
+				return;
+			}
+		}
+	});
+
+	const want = new Set();
+	const queue = [...seeds];
+
+	while (queue.length) {
+		const name = queue.pop();
+
+		if (want.has(name) || !defs.has(name)) continue;
+
+		want.add(name);
+
+		for (const id of new Set([...defs.get(name).matchAll(/\b(\w+)\b/g)].map((x) => x[1]))) {
+			if (defs.has(id) && !want.has(id)) queue.push(id);
+		}
+	}
+
+	return [...want]
+		.sort((a, b) => order.get(a) - order.get(b))
+		.map((name) => defs.get(name))
+		.join("\n");
+}
+
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const closure = sliceClosure(src, ["getArticleSearchRoot"]);
+
+const frame = document.createElement("iframe");
+frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>`;
+document.body.appendChild(frame);
+await new Promise((resolve) => { frame.onload = resolve; setTimeout(resolve, 5000); });
+
+const win = frame.contentWindow;
+const doc = frame.contentDocument;
+let getArticleSearchRoot;
+
+try {
+	getArticleSearchRoot = win.eval(`(() => {\n${closure}\nreturn getArticleSearchRoot;\n})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+let firstFailure = "";
+const lines = [];
+
+function escape(text) {
+	return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+}
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		if (!firstFailure) firstFailure = `${name}: ${error.message}`;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+const SENTENCE = "The committee met again on Tuesday and left the question where it had found it. ";
+const words = (length) => SENTENCE.repeat(Math.ceil(length / SENTENCE.length)).slice(0, length);
+const article = (id, length, inner = "") => `<article id="${id}"><p>${words(length)}</p>${inner}</article>`;
+
+function rootOf(html) {
+	doc.body.innerHTML = html;
+
+	const root = getArticleSearchRoot();
+
+	return root === doc.body ? "body" : root.id || root.tagName.toLowerCase();
+}
+
+function expectRoot(html, expected) {
+	const got = rootOf(html);
+
+	if (got !== expected) throw new Error(`expected the root to be ${expected}, got ${got}`);
+}
+
+test("one long article inside main is the root", () => {
+	expectRoot(`<header>${words(300)}</header><main>${article("story", 1200)}</main>`, "story");
+});
+
+// With no article to return, the root is the first of main, [role=main] and
+// body to hold the most text: main here, since it holds all of it.
+test("a short article is not; main is", () => {
+	expectRoot(`<main>${article("story", 300)}<p>${words(2000)}</p></main>`, "main");
+});
+
+test("a short article is not; the page is when main holds less of it", () => {
+	expectRoot(`<main>${article("story", 300)}</main><section><p>${words(2000)}</p></section>`, "body");
+});
+
+test("a story among short cards for other stories is the root", () => {
+	const cards = Array.from({ length: 6 }, (_, i) => article("card" + i, 110)).join("");
+
+	expectRoot(`<main>${article("story", 3300)}${cards}</main>`, "story");
+});
+
+test("a story with cards nested inside it is the root", () => {
+	const cards = Array.from({ length: 4 }, (_, i) => article("card" + i, 260)).join("");
+
+	expectRoot(`<main>${article("story", 8700, cards)}</main>`, "story");
+});
+
+test("a post is the root over the shorter comments marked up as articles under it", () => {
+	expectRoot(`<main>${article("post", 2000)}<section>${article("c1", 900)}${article("c2", 400)}</section></main>`, "post");
+});
+
+test("a live blog's lead is not the root when the entries under it are longer", () => {
+	const entries = [5016, 4988, 4808, 4162].map((length, i) => article("entry" + i, length)).join("");
+
+	expectRoot(`<main>${article("lead", 957)}${entries}</main>`, "main");
+});
+
+test("the same holds with no main element", () => {
+	expectRoot(`${article("lead", 900)}${article("entry", 3000)}`, "body");
+});
+
+test("the first article is still the root when a later one is shorter", () => {
+	expectRoot(`${article("story", 3000)}${article("aside", 900)}`, "story");
+});
+
+doc.body.innerHTML = "";
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed — ${firstFailure}` : `all ${passed} passed`;
+summary.className = failed ? "fail" : "pass";
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

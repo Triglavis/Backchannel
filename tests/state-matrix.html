@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere state matrix</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+.gap { color: #b26a00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+table { border-collapse: collapse; margin: 8px 0 18px; font-size: 12px; }
+th, td { border: 1px solid #ddd; padding: 2px 7px; text-align: left; }
+th { background: #f4f4f4; }
+h2 { font-size: 13px; margin: 20px 0 4px; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="out"></div>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"addToCollected", "removeFromCollected", "probeMarkChanged", "collectedDue",
+	"freshCollectedCount", "collectedIsFresh",
+	"COLLECTED_MISS_CEILING",
+	"addToSaved",
+	"addToQueue", "removeFromQueue", "clearReadFromQueue", "unreadQueueCount",
+	"sortQueue", "nextUnreadInQueue",
+]
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+
+let passed = 0, failed = 0, gaps = 0;
+const blocks = [];
+
+function check(name, condition, detail) {
+	if (condition) { passed += 1; return; }
+	failed += 1;
+	blocks.push(`<div class="fail">FAIL  ${name}${detail ? `\n      ${detail}` : ""}</div>`);
+}
+
+function gap(name) {
+	gaps += 1;
+	blocks.push(`<div class="gap">GAP   ${name}</div>`);
+}
+
+function section(title, rows, headers) {
+	blocks.push(`<h2>${title}</h2><table><thead><tr>${
+		headers.map((h) => `<th>${h}</th>`).join("")
+	}</tr></thead><tbody>${
+		rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")
+	}</tbody></table>`);
+}
+
+const HOUR = 3600000;
+const NOW = 100 * HOUR;
+const CEIL = H.COLLECTED_MISS_CEILING;
+
+// ─────────────────────────────────────────────────────────────
+// 1. Collected entry state space
+//
+// Five independent axes. Every combination is enumerated, including the
+// ones that should be unreachable, because a defensive answer for those
+// is part of the contract.
+// ─────────────────────────────────────────────────────────────
+
+const FOUND = [null, 50 * HOUR];
+const SEEN = [null, 40 * HOUR, 60 * HOUR];
+const MISSES = [0, CEIL - 1, CEIL];
+const CHECKED = [0, NOW - HOUR / 2, NOW - 2 * HOUR];
+const LEGACY_UNWATCHED = [false, true];
+
+const states = [];
+for (const foundAt of FOUND)
+	for (const seenAt of SEEN)
+		for (const misses of MISSES)
+			for (const checkedAt of CHECKED)
+				for (const unwatched of LEGACY_UNWATCHED)
+					states.push({
+						key: `k${states.length}`, url: "https://example.com/",
+						title: "t", site: "example.com", addedAt: 0, marks: {},
+						foundAt, seenAt, misses, checkedAt,
+						...(unwatched ? { unwatched: true } : {}),
+					});
+
+const reached = new Set();
+const rows = [];
+
+for (const s of states) {
+	const fresh = H.collectedIsFresh(s);
+	const due = H.collectedDue([s], NOW, HOUR).length === 1;
+	const counted = H.freshCollectedCount([s]) === 1;
+	const seenSince = Boolean(s.foundAt && s.seenAt && s.seenAt >= s.foundAt);
+	const impossible = !s.foundAt && s.seenAt;
+
+	reached.add(`${fresh}|${due}|${Boolean(s.unwatched)}`);
+
+	check("an update waiting ⟹ not checked again until it is seen", !(fresh && due), JSON.stringify(s));
+	check("stalled ⟹ not checked", !(s.misses >= CEIL && due), JSON.stringify(s));
+	const noLegacyFlag = { ...s, unwatched: false };
+	check("the old Unwatch flag has no effect on checks or freshness",
+		fresh === H.collectedIsFresh(noLegacyFlag) && due === (H.collectedDue([noLegacyFlag], NOW, HOUR).length === 1), JSON.stringify(s));
+	check("counted ⟺ fresh", counted === fresh, JSON.stringify(s));
+	check("fresh ⟹ found", !(fresh && !s.foundAt), JSON.stringify(s));
+	check("seen since it was found ⟹ not fresh", !(seenSince && fresh), JSON.stringify(s));
+	check("seen since it was found and answering ⟹ checked again once due",
+		!(seenSince && s.misses < CEIL && NOW - s.checkedAt >= HOUR) || due, JSON.stringify(s));
+
+	rows.push([
+		s.foundAt ? "found" : "–", s.seenAt ? (s.seenAt >= (s.foundAt || 0) ? "seen after" : "seen before") : "–",
+		String(s.misses), s.checkedAt === 0 ? "never" : (NOW - s.checkedAt) / HOUR + "h ago",
+		s.unwatched ? "set" : "–", fresh ? "✓" : "", due ? "✓" : "",
+		impossible ? "unreachable" : "",
+	]);
+}
+
+section(`Collected entry states (${states.length} combinations)`, rows,
+	["found", "seen", "misses", "checked", "legacy flag", "fresh", "due", "note"]);
+
+for (const [label, want] of [
+	["dark, checkable", "false|true|false"],
+	["lit, waiting to be seen", "true|false|false"],
+	["dark, waiting out its interval", "false|false|false"],
+	["lit with the old flag set", "true|false|true"],
+]) {
+	if (!reached.has(want)) gap(`no collected state produces: ${label}`);
+}
+
+// ─────────────────────────────────────────────────────────────
+// 3. Probe marks, across value kinds
+// ─────────────────────────────────────────────────────────────
+
+const MARKS = [undefined, null, 0, 1, 2, "", "a", "a,b"];
+const markRows = [];
+let firedOnBaseline = 0, firedOnUnanswered = 0;
+
+for (const before of MARKS) {
+	const line = [String(before)];
+	for (const after of MARKS) {
+		const changed = H.probeMarkChanged(before, after);
+		if ((after === undefined || after === null) && changed) firedOnUnanswered += 1;
+		if ((before === undefined || before === null) && changed) firedOnBaseline += 1;
+		line.push(changed ? "fire" : "·");
+	}
+	markRows.push(line);
+}
+
+section("probeMarkChanged (before ↓ / after →)", markRows,
+	["before", ...MARKS.map((m) => String(m))]);
+
+check("an unanswered probe never fires", firedOnUnanswered === 0);
+check("a baseline never fires", firedOnBaseline === 0);
+check("a changed count fires in both directions",
+	H.probeMarkChanged(8, 7) && H.probeMarkChanged(7, 8));
+check("0 is a real value, not an absent one", H.probeMarkChanged(0, 1));
+check('"" is a real value, not an absent one', H.probeMarkChanged("", "a"));
+
+// ─────────────────────────────────────────────────────────────
+// 4. Collection membership — an entry keeps one kind, and a key is held once
+// ─────────────────────────────────────────────────────────────
+
+const KINDS = [[undefined, "discussion"], ["discussion", "discussion"], ["comment", "comment"]];
+
+for (const [kind, stored] of KINDS) {
+	const list = H.addToSaved([], { key: "x", url: "u", title: "t", kind }, 1);
+
+	check(`kind ${String(kind)} is stored as ${stored}`,
+		list.length === 1 && list[0].kind === stored,
+		`stored=${list[0]?.kind}`);
+}
+
+check("a duplicate key never doubles an entry",
+	H.addToSaved(H.addToSaved([], { key: "x", url: "u" }, 1),
+		{ key: "x", url: "u2" }, 2).length === 1);
+
+// ─────────────────────────────────────────────────────────────
+// 5. clear-read × kept — the exemption, over the full cross product
+// ─────────────────────────────────────────────────────────────
+
+const clearRows = [];
+for (const readAt of [null, 500])
+	for (const kept of [false, true]) {
+		const entry = { id: 1, key: "k", url: "u", title: "t", addedAt: 1, readAt };
+		const survives = H.clearReadFromQueue([entry], kept ? new Set(["k"]) : undefined).length === 1;
+		const expected = !readAt || kept;
+
+		check(`clear-read: read=${Boolean(readAt)} kept=${kept}`, survives === expected,
+			`survives=${survives} expected=${expected}`);
+		clearRows.push([readAt ? "read" : "unread", kept ? "kept" : "–",
+			survives ? "kept" : "cleared"]);
+	}
+
+section("clear read × kept", clearRows, ["state", "kept", "outcome"]);
+
+// ─────────────────────────────────────────────────────────────
+// 6. Queue invariants
+// ─────────────────────────────────────────────────────────────
+
+const q = H.addToQueue(H.addToQueue([], { id: 1, key: "a", url: "u1", title: "t1" }, 10),
+	{ id: 2, key: "b", url: "u2", title: "t2" }, 20);
+
+check("a queued entry starts unread", H.unreadQueueCount(q) === 2);
+check("next-up is the oldest unread", H.nextUnreadInQueue(q)?.key === "a");
+check("adding a duplicate key is a no-op",
+	H.addToQueue(q, { id: 1, key: "a", url: "u1", title: "t1" }, 30).length === 2);
+check("sorting the queue loses nothing", H.sortQueue(q).length === 2);
+
+// ─────────────────────────────────────────────────────────────
+
+document.getElementById("summary").innerHTML =
+	`${failed ? `<span class="fail">${failed} failed</span>, ` : ""}` +
+	`${gaps ? `<span class="gap">${gaps} gaps</span>, ` : ""}` +
+	`<span class="pass">${passed} assertions passed</span> ` +
+	`over ${states.length} collected states, ${MARKS.length ** 2} mark pairs`;
+document.getElementById("out").innerHTML = blocks.join("\n");
+</script>
+</body>
+</html>

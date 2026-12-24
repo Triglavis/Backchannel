@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel comment-confirmation tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+const EXPORTS = ["commentMatchKey", "commentNodeText"];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+let H = null;
+
+try {
+	// no-store, or the browser happily serves a cached userscript and the suite
+	// silently reports on code you are no longer editing.
+	const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+	H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+} catch (error) {
+	failed += 1;
+	lines.push(`<span class="fail">FAIL</span>  harness could not load the userscript\n        ${error.message}`);
+}
+
+if (H) {
+	// Builds the node the bridge actually scans: a .commtext div as HN serves it.
+	const commtext = (html) => {
+		const node = document.createElement("div");
+		node.className = "commtext";
+		node.innerHTML = html;
+		return node;
+	};
+
+	// The check the bridge performs, in one place, so a test reads like the bug report.
+	const confirms = (typed, servedHTML) => {
+		const needle = H.commentMatchKey(typed);
+		return H.commentMatchKey(H.commentNodeText(commtext(servedHTML))).startsWith(needle.slice(0, 60));
+	};
+
+	// --- cause 1: a paragraph break is whitespace to a reader ---
+
+	test("paragraph: a blank line the author typed survives as a space", () => {
+		assertEqual(
+			H.commentNodeText(commtext(`Definition of public transport:<p>Cambridge Dictionary (UK)`)),
+			"Definition of public transport: Cambridge Dictionary (UK)",
+		);
+	});
+
+	test("paragraph: a two-paragraph comment confirms", () => {
+		assertEqual(
+			confirms(
+				"Definition of public transport:\n\nCambridge Dictionary (UK): a system of vehicles",
+				`Definition of public transport:<p>Cambridge Dictionary (UK): a system of vehicles`,
+			),
+			true,
+		);
+	});
+
+	test("paragraph: pre, div and br are block boundaries too", () => {
+		assertEqual(H.commentNodeText(commtext(`one<pre>two</pre>`)), "one two");
+		assertEqual(H.commentNodeText(commtext(`one<div>two</div>`)), "one two");
+		assertEqual(H.commentNodeText(commtext(`one<br>two`)), "one two");
+	});
+
+	// --- cause 2: HN eats the emphasis markers ---
+
+	test("emphasis: asterisks are dropped from both sides", () => {
+		assertEqual(H.commentMatchKey("puts the *minimum* at 1"), "puts the minimum at 1");
+	});
+
+	test("emphasis: underscores are dropped too", () => {
+		assertEqual(H.commentMatchKey("cars won _and_ it wasn't fair"), "cars won and it wasn't fair");
+	});
+
+	test("emphasis: an italicised comment confirms", () => {
+		assertEqual(
+			confirms(
+				"You're right, but that still puts the *minimum* at 1. Even with the many vehicles",
+				`You&#x27;re right, but that still puts the <i>minimum</i> at 1. Even with the many vehicles`,
+			),
+			true,
+		);
+	});
+
+	// --- both at once, which is the shape of a real comment ---
+
+	test("combined: emphasis across a paragraph break confirms", () => {
+		assertEqual(
+			confirms(
+				"So they *do have access* after all.\n\nThat process is fine, the best we have.",
+				`So they <i>do have access</i> after all.<p>That process is fine, the best we have.`,
+			),
+			true,
+		);
+	});
+
+	// --- the opposite error: a loosened check must not confirm the wrong comment ---
+
+	test("guard: a different comment does not confirm", () => {
+		assertEqual(
+			confirms(
+				"Definition of public transport:\n\nCambridge Dictionary (UK): a system of vehicles",
+				`Completely unrelated text about something else entirely, at length, to be sure`,
+			),
+			false,
+		);
+	});
+
+	test("guard: a comment that merely shares a short opening does not confirm", () => {
+		assertEqual(
+			confirms(
+				"I agree with this, and here is the long specific reason why I happen to agree",
+				`I agree with this, but here is a different long reason that diverges early on`,
+			),
+			false,
+		);
+	});
+
+	test("guard: an empty node confirms nothing", () => {
+		assertEqual(H.commentNodeText(null), "");
+		assertEqual(H.commentNodeText(commtext("")), "");
+	});
+}
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} failed</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

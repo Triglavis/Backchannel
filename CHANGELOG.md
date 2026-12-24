@@ -8,6 +8,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version in `HNewhere.user.js`'s `@version` header is what userscript managers
 use to detect updates, so every release bumps it.
 
+## [2.0.0] — 2026-12-24
+
+### Added
+
+- Open Search from the Sidebar or press ⌘K on Mac or Ctrl+K elsewhere to
+  find an article, topic, source or setting without losing your place.
+- Follow replies along curved lines, focus one branch of a conversation
+  or save a comment to revisit later.
+- Each article has a private notepad with formatted text and Markdown editing.
+- Select several links in the Timeline to hide them all at once.
+- Choose an article language and a refresh schedule in Settings → Content.
+  Settings → Notifications controls alerts for watched items.
+- Reader View in the Aa menu shows an article’s text and images. If the
+  original page crashes, the story reopens in Reader View with a note that can
+  switch it back.
+- X can be turned on without an account. Backchannel then shows X posts that an
+  article links to, if they link back to it. Signing in adds search.
+- Settings → Content shows whether you’re signed in to Hacker News, Reddit and
+  X, and lets you sign in from there.
+- The Sources menu says when Reddit blocked the search and lists sources whose
+  comments couldn’t be loaded. An empty discussion says why it’s empty.
+
+### Changed
+
+- Front Pages keeps stories for a week after they last appear in a feed. Choose
+  1 day to 30 days in Settings → Content. Turn off the unread filter to revisit
+  articles you’ve already read.
+- Switching lists and refreshing are faster, most of all on phones. The Timeline
+  no longer reads every saved feed again each time.
+- The Timeline shows publisher names for links and interest groups for topics.
+  Popular sorting takes discussion activity and recent coverage into account.
+- The Sidebar keeps discussions alongside the page you’re reading. Choose More
+  from the site in its … menu to find more to read in Reader.
+- Best scores each comment by its place in its own thread and by what it says,
+  and lets sources take turns. Pinned Reddit comments and bot comments go last,
+  and an active discussion no longer jumps ahead of better comments.
+- The Sidebar has one row of controls. Save, Refresh, Hide Sidebar, Queue and
+  Collection, and Settings are in its … menu. You vote from a comment’s … menu.
+- In the Sidebar and on phones, Sources opens one step at a time, from a source
+  to its discussions. The button to write a comment appears when you’re signed
+  in to a site you can reply on.
+- When a page belongs to a larger topic, a card above the comments links to it,
+  and a button leads back to the page’s own discussion.
+- On phones, a Sidebar replaces the row of icons below the Timeline, Search is
+  at the bottom left, and + shows the article’s other buttons. Stories slide in
+  from the right, and the discussion is a sheet you can drag to full height.
+- Loading messages sit under the animation instead of pushing comments down,
+  and a ring turns around Sources while a discussion refreshes. On phones, the
+  same ring turns around the Sidebar button while the Timeline refreshes.
+- Refresh discussions in Reader refreshes only the discussion you have open.
+- Backchannel no longer loads in about 90 more kinds of frames, most of them
+  for advertising, tracking and consent.
+- Menus, cards and Settings are a darker gray in dark mode.
+- Updates now come from github.com/Triglavis/Backchannel. The old address leads
+  to the same place.
+- Front Pages hides articles it recognizes as being in a language other than
+  your browser’s. To see them, choose All languages in Settings → Content.
+- After you update, X isn’t searched until you sign in to it from Settings →
+  Content. Reddit keeps loading, and Settings shows a dash beside it until
+  Backchannel sees that you’re signed in.
+
+### Fixed
+
+- When Reddit refuses the usual lookups, its discussions are found through
+  Reddit’s own search page.
+- One failed connection no longer pauses Reddit for a minute, and a slow Reddit
+  tab in Safari gets more time to answer.
+- When X refuses the usual check of a post, Backchannel tries another one before
+  dropping it. Finding posts on X or being signed out of it no longer makes a
+  sync end in Partial sync.
+- The number beside Front Pages counts unread articles even when the list shows
+  all of them. Switching between By topic and By link keeps your place.
+- More articles and topics have preview images, and YouTube links pick up the
+  video’s title.
+- Comments wait briefly for the other sources, so the conversation moves around
+  less as you start reading.
+- Enhanced PDF support no longer breaks PDFs. Scans and Asian text show up,
+  pages are sharp, links work, and long scans no longer use up an iPhone’s
+  memory.
+- The keyboard, zooming, Find and printing work in the enhanced PDF viewer.
+  Forms, locked files and other PDFs it can’t show stay in your browser’s own.
+- Quotes that run over several lines of a PDF are highlighted in full, and
+  selecting text in one no longer jumps when the pointer or your finger leaves
+  the text.
+- A PDF in Reader has a card that opens it in its own tab, instead of a blank
+  page or a broken-page picture.
+
+### Removed
+
+- The Add note button on selected text. Write notes in the Notes tab.
+- Front Pages and Interests in the Sidebar, and the Interests page on phones.
+  Reader lists your interests by name in its own Sidebar.
+
+### Security
+
+- When you turn on Reddit, it stays off until Backchannel confirms that you’re
+  signed in to it. Closing the sign-in tab early leaves it off.
+- X is searched only after you sign in to it from Backchannel. Before you do, a
+  warning says that X could suspend an account for automated searches.
+- Websites can no longer simply read what’s in the Sidebar, such as which
+  sources you’re signed in to. [SECURITY.md](SECURITY.md) says what a page
+  that sets out to can still learn in Chrome and Firefox.
+- The code of the enhanced PDF viewer is checked before it runs, and a changed
+  copy is refused.
+
 ## [1.6.21] — 2026-12-04
 
 ### Added

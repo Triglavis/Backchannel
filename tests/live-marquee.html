@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel live heading marquee tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 70ch; }
+#stage { position: absolute; left: -9000px; top: 0; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+"happening now in r/GeminiAI, r/ArtificialIntelligence, Blue…" — a run of live
+sources outgrows the heading and the names get cut. These mount the real
+stylesheet at a real width and check that the names scroll only when they
+actually overflow, and that "happening now in" never moves.
+</div>
+<div id="stage"></div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+import { sidebarFixtureCSS } from "./sidebar-fixture-css.mjs";
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const CSS = sidebarFixtureCSS(source);
+const liveBookend = new Function("window", `${sliceClosure(source, ["setLiveBookendNames"])}
+return setLiveBookendNames;`);
+
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assert(cond, message) { if (!cond) throw new Error(message); }
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+// The heading as the panel builds it, in a panel-width box.
+function mount(width = 300) {
+	const host = document.createElement("div");
+	document.getElementById("stage").appendChild(host);
+	const root = host.attachShadow({ mode: "open" });
+
+	root.innerHTML =
+		`<style>${CSS}</style>` +
+		`<div id="panel"><div id="comments" style="width:${width}px">` +
+		`<div class="live-bookend live-bookend-open" data-live-bookend="open">` +
+		`<span class="live-bookend-mark">LIVE</span>` +
+		`<span class="live-bookend-text">` +
+		`<span class="live-bookend-lead"></span>` +
+		`<span class="live-bookend-names"><span class="live-bookend-scroll"></span></span>` +
+		`</span></div></div></div>`;
+
+	return {
+		node: root.querySelector("[data-live-bookend]"),
+		lead: root.querySelector(".live-bookend-lead"),
+		names: root.querySelector(".live-bookend-names"),
+		scroll: root.querySelector(".live-bookend-scroll"),
+	};
+}
+
+async function fill(t, labels, reduced = false) {
+	const setNames = liveBookend({ matchMedia: () => ({ matches: reduced }) });
+	setNames(t.node, labels);
+	await frame();
+	return t.scroll.scrollWidth - t.names.clientWidth;
+}
+
+const MANY = ["r/GeminiAI", "r/ArtificialInteligence", "Bluesky", "r/singularity", "Lemmy", "Mastodon"];
+
+await test("the stylesheet mounted", () => {
+	assert(CSS.length > 5000, "css is substantial, got " + CSS.length);
+	assert(/\.live-bookend-names/.test(CSS), "the names box is styled");
+});
+
+await test("a long run of sources overflows and scrolls", async () => {
+	const t = mount(300);
+	const overflow = await fill(t, MANY);
+
+	assert(overflow > 1, "it really did not fit, overflow " + overflow);
+	assertEqual(t.names.classList.contains("is-marquee"), true, "so it scrolls:");
+	assert(
+		getComputedStyle(t.scroll).animationName.includes("live-bookend-marquee"),
+		"and the animation is on: " + getComputedStyle(t.scroll).animationName,
+	);
+});
+
+await test("one short source does not scroll", async () => {
+	const t = mount(300);
+	const overflow = await fill(t, ["Bluesky"]);
+
+	assert(overflow <= 1, "it fits, overflow " + overflow);
+	assertEqual(t.names.classList.contains("is-marquee"), false, "so it holds still:");
+	assertEqual(getComputedStyle(t.scroll).animationName, "none", "no animation:");
+});
+
+// The point of splitting the heading: the words before the names never move.
+await test("happening now in stays put", async () => {
+	const t = mount(300);
+	await fill(t, MANY);
+
+	assertEqual(t.lead.textContent, "happening now in", "the lead is whole:");
+	assertEqual(getComputedStyle(t.lead).animationName, "none", "and is not animated:");
+	assert(
+		t.lead.getBoundingClientRect().width > 0,
+		"and it is on screen rather than scrolled away",
+	);
+});
+
+await test("with no sources it does not say 'in' at all", async () => {
+	const t = mount(300);
+	await fill(t, []);
+
+	assertEqual(t.lead.textContent, "happening now");
+	assertEqual(t.names.classList.contains("is-marquee"), false);
+});
+
+// Speed is constant, so a longer list travels for longer rather than faster.
+await test("a longer run scrolls for longer, not faster", async () => {
+	const short = mount(300);
+	const long = mount(300);
+
+	const shortOverflow = await fill(short, MANY);
+	const longOverflow = await fill(long, [...MANY, ...MANY]);
+	assert(longOverflow > shortOverflow && shortOverflow > 78, "both lists overflow past the minimum duration");
+
+	const speed = (t) => {
+		const shift = Math.abs(parseFloat(t.scroll.style.getPropertyValue("--marquee-shift")));
+		const seconds = parseFloat(t.scroll.style.getPropertyValue("--marquee-duration"));
+		return shift / seconds;
+	};
+
+	assert(
+		Math.abs(speed(short) - speed(long)) < 1,
+		`same pixels per second: ${speed(short).toFixed(1)} vs ${speed(long).toFixed(1)}`,
+	);
+});
+
+await test("reduced motion keeps the ellipsis instead", async () => {
+	const t = mount(300);
+	await fill(t, MANY, true);
+
+	assertEqual(t.names.classList.contains("is-marquee"), false, "no marquee:");
+	assertEqual(getComputedStyle(t.names).textOverflow, "ellipsis", "the cut is still shown:");
+});
+
+// A wide panel has room, so nothing should move there either.
+await test("a wide panel fits the whole run", async () => {
+	const t = mount(900);
+	const overflow = await fill(t, MANY);
+
+	assert(overflow <= 1, "it fits at 900px, overflow " + overflow);
+	assertEqual(t.names.classList.contains("is-marquee"), false, "so it holds still:");
+});
+
+// The shift was measured once and kept. The panel is resizable, so widening it
+// left a value far larger than the run needed -- reported as -120px where -42px
+// was enough.
+await test("the shift follows the box when the panel is resized", async () => {
+	const t = mount(300);
+	const overflow = await fill(t, MANY);
+
+	assert(overflow > 1, "it overflows at 300px to begin with, got " + overflow);
+
+	t.names.getRootNode().querySelector("#comments").style.width = "900px";
+	await frame();
+	await frame();
+
+	const shift = Math.abs(
+		parseFloat(t.scroll.style.getPropertyValue("--marquee-shift") || "0"),
+	);
+	const needed =
+		t.scroll.getBoundingClientRect().width - t.names.getBoundingClientRect().width;
+
+	assert(
+		shift <= Math.max(needed, 0) + 1,
+		`shift ${shift}px overshoots what the run needs (${Math.round(needed)}px)`,
+	);
+});
+
+await test("narrowing it again brings the shift back", async () => {
+	const t = mount(900);
+
+	await fill(t, MANY);
+	t.names.getRootNode().querySelector("#comments").style.width = "300px";
+	await frame();
+	await frame();
+
+	const shift = Math.abs(
+		parseFloat(t.scroll.style.getPropertyValue("--marquee-shift") || "0"),
+	);
+
+	assert(shift > 1, "it scrolls once it no longer fits, got " + shift);
+	assertEqual(t.names.classList.contains("is-marquee"), true, "and is marked:");
+});
+
+document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
+document.getElementById("summary").className = failed ? "fail" : "pass";
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

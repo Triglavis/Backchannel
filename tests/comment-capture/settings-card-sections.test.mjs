@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {openSettings, launchApp, STORIES, waitFor} from './harness.mjs';
 
 const source = await readFile(process.env.BC_SCRIPT || new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
 const settingsFrameURL = 'https://backchnnl.app/sidebar-settings';
@@ -11,7 +11,7 @@ const newerVersion = `${Number(installedVersion.split('.')[0]) + 1}.0.0`;
 const release = {
   version: newerVersion,
   body: `# v${newerVersion}\n\n## Fixes\n\n- A release with useful changes.`,
-  url: `https://github.com/twalichiewicz/Backchannel/releases/tag/v${newerVersion}`,
+  url: `https://github.com/Triglavis/Backchannel/releases/tag/v${newerVersion}`,
 };
 
 const cases = [
@@ -45,7 +45,7 @@ async function openGeneral({reader, width, theme, found}) {
       await app.context.route('https://backchnnl.app/account/status', route => route.fulfill({json: {available: true}}));
     }
     await app.page.goto(reader ? 'https://backchnnl.app/' : STORIES[0].url);
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="general"]').click();
     await app.page.locator('#settings-cache-clear').waitFor({timeout: 3000});
     return app;
@@ -125,7 +125,7 @@ for (const fixture of cases) {
     } finally { await app.browser.close(); }
   });
 
-  test(`${fixture.name} separates Cached data from Updates while retaining its right-hand action`, {timeout: 15000}, async () => {
+  test(`${fixture.name} separates Cached data from Updates and aligns its action`, {timeout: 15000}, async () => {
     const app = await openGeneral(fixture);
     try {
       const layout = await app.page.locator('#settings-cache-clear').evaluate(action => {
@@ -157,6 +157,7 @@ for (const fixture of cases) {
           labelWeight: label && Number(getComputedStyle(label).fontWeight),
           sameRow: Boolean(row && label && row.contains(label)),
           group: box(group), updates: box(updates), label: box(label), action: box(action), divider: box(divider),
+          hint: box(row.querySelector('.appearance-row-hint')), control: box(updates.querySelector('input')),
           dividerStyle: dividerStyle && {width: dividerStyle.borderTopWidth, style: dividerStyle.borderTopStyle, color: dividerStyle.borderTopColor},
           themeDivider,
         };
@@ -172,7 +173,12 @@ for (const fixture of cases) {
       assert(layout.label.top >= layout.divider.top + 9, 'the heading has space below its divider');
       assert.equal(layout.sameRow, true, 'Cached data and Clear cache share one action row');
       assert(layout.label.right + 8 <= layout.action.left, 'the heading stays left of Clear cache');
-      assert(Math.abs(layout.action.right - layout.group.right) <= 2, 'Clear cache aligns with the right edge of its subsection');
+      if (layout.group.right - layout.group.left > 500) {
+        assert(Math.abs(layout.action.left - layout.control.left) <= 2, 'desktop controls share a leading edge');
+        assert(Math.abs(layout.action.left - layout.hint.left) <= 2, 'the hint starts under Clear cache');
+      } else {
+        assert(Math.abs(layout.action.right - layout.group.right) <= 2, 'compact actions align to the right');
+      }
       assert(layout.label.top < layout.action.bottom && layout.action.top < layout.label.bottom, 'heading and action share a row on phone and desktop');
       assert.deepEqual(app.errors, []);
       assert.deepEqual(app.consoleErrors, []);
@@ -181,19 +187,19 @@ for (const fixture of cases) {
 }
 
 for (const fixture of cases.slice(0, 2).concat(cases.at(-1))) {
-  test(`${fixture.name} can switch between Sources, Account sync, and General settings`, {timeout: 15000}, async () => {
+  test(`${fixture.name} can switch between Content, Account sync, and General settings`, {timeout: 15000}, async () => {
     const app = await openGeneral(fixture);
     try {
       const modal = app.page.locator('#app-settings-modal');
       const tab = modal.getByRole('button', {name: 'Account', exact: true});
       const account = modal.locator('#settings-account-sync');
       assert.equal(await account.isVisible(), false);
-      await modal.getByRole('button', {name: 'Sources', exact: true}).click();
+      await modal.getByRole('button', {name: 'Content', exact: true}).click();
       await modal.locator('#setting-source-refresh').waitFor();
       await tab.click();
       await account.waitFor();
       assert.equal(await tab.getAttribute('aria-current'), 'page');
-      assert.equal(await modal.locator('#app-settings-heading').innerText(), 'Account');
+      assert.equal(await modal.locator('#app-settings-content').getAttribute('aria-label'), 'Account');
       const getFrame = () => app.page.frame('backchannel-sidebar-settings');
       if (!fixture.reader) assert(await waitFor(getFrame));
       const details = fixture.reader ? account : getFrame();

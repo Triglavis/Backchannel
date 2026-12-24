@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {launchApp, STORIES, waitFor} from './harness.mjs';
+import {openSettings, launchApp, STORIES, waitFor} from './harness.mjs';
 
 const source = await readFile(process.env.BC_SCRIPT || new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
 const installedVersion = /^\/\/ @version\s+(\S+)/m.exec(source)?.[1];
 assert(installedVersion, 'the fixture runs with the actual installed script version');
 const newerVersion = `${Number(installedVersion.split('.')[0]) + 1}.0.0`;
 const updateKey = 'HNewhere:update_check';
-const releasesAPI = 'https://api.github.com/repos/twalichiewicz/Backchannel/releases';
-const installURL = 'https://raw.githubusercontent.com/twalichiewicz/Backchannel/main/HNewhere.user.js';
-const releaseURL = `https://github.com/twalichiewicz/Backchannel/releases/tag/v${newerVersion}`;
+const releasesAPI = 'https://api.github.com/repos/Triglavis/Backchannel/releases';
+const installURL = 'https://raw.githubusercontent.com/Triglavis/Backchannel/main/HNewhere.user.js';
+const releaseURL = `https://github.com/Triglavis/Backchannel/releases/tag/v${newerVersion}`;
 const releaseBody = `# v${newerVersion}\n\n## Fixes\n\n- The available release has useful changes.`;
 const available = {version: newerVersion, body: releaseBody, url: releaseURL};
 const releaseResponse = {tag_name: `v${newerVersion}`, body: releaseBody, html_url: releaseURL, draft: false, prerelease: false};
@@ -30,7 +30,7 @@ async function openUpdates({reader = true, width = 1440, found = false, response
   });
   try {
     await app.page.goto(reader ? 'https://backchnnl.app/' : STORIES[0].url);
-    await app.page.locator('#settings-toggle').click();
+    await openSettings(app.page);
     await app.page.locator('[data-settings-section="general"]').click();
     await app.page.locator('.settings-updates').waitFor({timeout: 3000});
     return app;
@@ -83,6 +83,7 @@ test('phone Reader opens the Settings modal on the first tap while section data 
   try {
     app.page.setDefaultTimeout(4500);
     await app.page.goto('https://backchnnl.app/');
+    await app.page.locator('#app-show-sidebar').tap();
     const gear = app.page.locator('#settings-toggle');
     await gear.waitFor();
     await app.page.waitForFunction(() => typeof document.querySelector('[data-hnewhere-app]')?.shadowRoot.getElementById('settings-toggle')?.onclick === 'function');
@@ -91,7 +92,7 @@ test('phone Reader opens the Settings modal on the first tap while section data 
     assert(await dialog.isVisible(), 'the first tap opens the modal');
     assert.equal(await dialog.locator('#settings-panel').count(),1);
     assert.equal(await app.page.locator('#app-settings-arrow, #settings-crumb-root').count(),0);
-    await dialog.getByRole('button',{name:'Sources',exact:true}).tap();
+    await dialog.getByRole('button',{name:'Content',exact:true}).tap();
     await dialog.locator('#setting-source-refresh-label').waitFor();
     await dialog.getByRole('button',{name:'Close settings',exact:true}).tap();
     assert.equal(await dialog.isVisible(),false);

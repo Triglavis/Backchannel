@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel Bluesky source tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+#note { color: #666; margin-bottom: 1rem; max-width: 62ch; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<div id="note">
+Bluesky contributes one collective discussion per URL, whose root comments are
+the posts that linked it. The numbers quoted in these tests were measured on
+2026-08-04 and are recorded in <code>docs/spikes/2026-08-04-bluesky-source-spike.md</code>.
+</div>
+<pre id="out"></pre>
+<script type="module">
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"sourceKey",
+	"parseSourceKey",
+	"shapeProblems",
+	"DISCUSSION_SHAPE",
+	"normalizeURL",
+	"bskyTarget",
+	"bskyKeyFromRecord",
+	"bskyKeyFromURI",
+	"bskyURIFromKey",
+	"bskyPostPasses",
+	"bskyTime",
+	"bskyCollective",
+	"COMMENT_SHAPE",
+	"bskyComment",
+	"authorDisplay",
+	"indexBskyThread",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+function assertDeep(actual, expected, message) {
+	const left = JSON.stringify(actual);
+	const right = JSON.stringify(expected);
+	if (left !== right) {
+		throw new Error(`${message || ""} expected ${right}, got ${left}`);
+	}
+}
+
+let H = null;
+
+try {
+	// no-store, or the browser happily serves a cached userscript and the suite
+	// silently reports on code you are no longer editing.
+	const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+	H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+} catch (error) {
+	failed += 1;
+	lines.push(`<span class="fail">FAIL</span>  harness could not load the userscript\n        ${error.message}`);
+}
+
+if (H) {
+	// --- the query string ---------------------------------------------------
+	// Constellation matches the target exactly. Measured on one article: with the
+	// trailing slash 29 posters, without it 1, without `www.` 0. So this must NOT
+	// use normalizeURL, which strips the slash.
+
+	test("target: the page's own URL is preserved, slash and all", () => {
+		assertEqual(
+			H.bskyTarget("https://www.seangoedecke.com/llms-reward-expertise/"),
+			"https://www.seangoedecke.com/llms-reward-expertise/",
+		);
+	});
+
+	test("target: a trailing slash is not stripped", () => {
+		assertEqual(H.bskyTarget("https://example.com/a/"), "https://example.com/a/");
+		assertEqual(H.bskyTarget("https://example.com/a"), "https://example.com/a");
+	});
+
+	test("target: www is not folded", () => {
+		assertEqual(H.bskyTarget("https://www.example.com/a"), "https://www.example.com/a");
+	});
+
+	test("target: tracking parameters come off, real ones stay", () => {
+		assertEqual(H.bskyTarget("https://example.com/a?utm_source=rss&id=7"), "https://example.com/a?id=7");
+	});
+
+	test("target: the fragment comes off", () => {
+		assertEqual(H.bskyTarget("https://example.com/a#section"), "https://example.com/a");
+	});
+
+	test("target: an unparseable URL yields empty, not a throw", () => {
+		assertEqual(H.bskyTarget("not a url"), "");
+		assertEqual(H.bskyTarget(""), "");
+	});
+
+	// --- keys and URIs ------------------------------------------------------
+
+	test("key: a Constellation record becomes a source key", () => {
+		assertEqual(
+			H.bskyKeyFromRecord({ did: "did:plc:abc", rkey: "3msbvbb" }),
+			"bsky:did:plc:abc/3msbvbb",
+		);
+	});
+
+	test("uri: a key becomes an at:// URI", () => {
+		assertEqual(
+			H.bskyURIFromKey("bsky:did:plc:abc/3msbvbb"),
+			"at://did:plc:abc/app.bsky.feed.post/3msbvbb",
+		);
+	});
+
+	// The key format has to survive the round trip, because parseSourceKey splits
+	// on the FIRST colon and a did is full of them.
+	test("uri: a did's own colons survive the round trip", () => {
+		const key = H.bskyKeyFromRecord({ did: "did:plc:z72i7hdynmk6r22z27h6tvur", rkey: "3msblqoh64s24" });
+		assertEqual(
+			H.bskyURIFromKey(key),
+			"at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.post/3msblqoh64s24",
+		);
+	});
+
+	test("uri: a malformed key yields null, not a broken URI", () => {
+		assertEqual(H.bskyURIFromKey("bsky:nostructure"), null);
+		assertEqual(H.bskyURIFromKey("hn:49124218"), null);
+		assertEqual(H.bskyURIFromKey(null), null);
+	});
+
+	// bskyKeyFromURI is the inverse used on the hydrated path, where a post
+	// arrives from getPosts already carrying its at:// URI.
+	test("uri: a hydrated post's URI becomes the same key its record would", () => {
+		assertEqual(
+			H.bskyKeyFromURI("at://did:plc:abc/app.bsky.feed.post/3msbvbb"),
+			H.bskyKeyFromRecord({ did: "did:plc:abc", rkey: "3msbvbb" }),
+		);
+	});
+
+	// --- timestamps ---------------------------------------------------------
+	// Seconds, because HN and Reddit publish seconds and the renderer does the
+	// arithmetic in seconds. Bluesky publishes an ISO string.
+
+	test("time: an ISO string becomes unix seconds", () => {
+		assertEqual(H.bskyTime({ record: { createdAt: "2026-08-04T20:50:35.000Z" } }), 1785876635);
+	});
+
+	test("time: a missing or unparseable date is 0, not NaN", () => {
+		assertEqual(H.bskyTime({ record: { createdAt: "nonsense" } }), 0);
+		assertEqual(H.bskyTime({}), 0);
+		assertEqual(H.bskyTime(null), 0);
+	});
+
+	// --- the admission rule -------------------------------------------------
+	// 79% of posts linking a page have no reply at all. They are bots dropping a
+	// link, and admitting them lights the button and delivers nothing.
+
+	const POST = (over) => Object.assign({
+		uri: "at://did:plc:abc/app.bsky.feed.post/3ms1",
+		author: { handle: "someone.bsky.social", did: "did:plc:abc" },
+		record: { text: "commentary", createdAt: "2026-08-04T20:50:35.000Z" },
+		replyCount: 6,
+		likeCount: 70,
+	}, over);
+
+	test("admission: a post with replies passes", () => {
+		assertEqual(H.bskyPostPasses(POST()), true);
+	});
+
+	test("admission: a link-dumping bot with no replies does not", () => {
+		assertEqual(H.bskyPostPasses(POST({ replyCount: 0 })), false);
+	});
+
+	test("admission: a missing reply count is not a reply", () => {
+		assertEqual(H.bskyPostPasses(POST({ replyCount: undefined })), false);
+		assertEqual(H.bskyPostPasses(null), false);
+	});
+
+	// --- the collective -----------------------------------------------------
+
+	test("collective: conforms to the shared shape", () => {
+		const value = H.bskyCollective("https://example.com/a", [POST(), POST({ uri: "at://did:plc:d/app.bsky.feed.post/3ms2", replyCount: 2 })]);
+		assertDeep(H.shapeProblems(H.DISCUSSION_SHAPE, value), []);
+	});
+
+	test("collective: has no permalink, because Bluesky has no page for this", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST()]).permalink, null);
+	});
+
+	test("collective: has no score, because summed likes across strangers is not one", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST()]).score, null);
+	});
+
+	test("collective: has no author, because nobody authored a collective", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST()]).author, "");
+	});
+
+	test("collective: one entry in the strip, whoever posted", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST()]).label, "Bluesky");
+	});
+
+	// Filtered to, the block names what it is. There is no submission to title it
+	// after, and repeating the article's own title there says nothing the header
+	// above has not already said.
+	test("collective: titles itself, having no submitter to borrow from", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST()]).title, "Bluesky comments");
+	});
+
+	test("collective: counts the posts and their replies", () => {
+		const value = H.bskyCollective("https://example.com/a", [POST({ replyCount: 6 }), POST({ uri: "at://did:plc:d/app.bsky.feed.post/3ms2", replyCount: 2 })]);
+		assertEqual(value.commentCount, 10);
+		assertEqual(value.rootKeys.length, 2);
+	});
+
+	test("collective: bots are excluded before anything is counted", () => {
+		const value = H.bskyCollective("https://example.com/a", [POST(), POST({ uri: "at://did:plc:d/app.bsky.feed.post/3ms2", replyCount: 0 })]);
+		assertEqual(value.rootKeys.length, 1);
+		assertEqual(value.commentCount, 7);
+	});
+
+	// The newest, not the oldest. A collective has no submission date -- it is not
+	// a thing that was posted -- so the only honest timestamp is when the
+	// conversation last moved, which is what the panel labels "Last comment".
+	//
+	// Only the roots are known here; replies arrive later, per root. So this is
+	// the most recent post rather than the most recent comment, and it can only
+	// be too old, never too new.
+	test("collective: the newest admitted post dates the discussion", () => {
+		const value = H.bskyCollective("https://example.com/a", [
+			POST({ record: { text: "later", createdAt: "2026-08-04T21:00:00.000Z" } }),
+			POST({ uri: "at://did:plc:d/app.bsky.feed.post/3ms2", record: { text: "earlier", createdAt: "2026-08-04T20:50:35.000Z" } }),
+		]);
+		assertEqual(value.createdAt, 1785877200);
+	});
+
+	test("collective: nothing admitted yields null, not an empty discussion", () => {
+		assertEqual(H.bskyCollective("https://example.com/a", [POST({ replyCount: 0 })]), null);
+		assertEqual(H.bskyCollective("https://example.com/a", []), null);
+		assertEqual(H.bskyCollective("https://example.com/a", null), null);
+	});
+
+	// Identity, not the query. The key uses normalizeURL where the query
+	// deliberately does not, so the trailing slash cannot split one page in two.
+	test("collective: the key is stable across spellings of the same page", () => {
+		const a = H.bskyCollective("https://example.com/a/", [POST()]);
+		const b = H.bskyCollective("https://example.com/a", [POST()]);
+		assertEqual(a.key, b.key);
+	});
+
+	// Why the www. case is NOT asserted above. normalizeURL folds hosts through
+	// HOST_ALIASES, which lists only x.com and twitter.com — there is no generic
+	// www. rule, and adding one would change how HN discussions are matched to a
+	// page, which is not this change's business. It costs nothing here: discover
+	// is called with the one URL the reader is actually on, so two spellings of a
+	// page never coexist in a session, and the key never leaves the panel.
+	test("key: normalizeURL folds the trailing slash but not www.", () => {
+		assertEqual(H.normalizeURL("https://example.com/a/"), "example.com/a");
+		assertEqual(H.normalizeURL("https://www.example.com/a"), "www.example.com/a");
+	});
+
+	// --- comments -----------------------------------------------------------
+
+	const THREAD = {
+		$type: "app.bsky.feed.defs#threadViewPost",
+		post: {
+			uri: "at://did:plc:root/app.bsky.feed.post/3ms1",
+			author: { handle: "carnage4life.bsky.social", did: "did:plc:root" },
+			record: { text: "The most important skill in prompting", createdAt: "2026-08-04T20:50:35.000Z" },
+			replyCount: 2,
+			likeCount: 70,
+		},
+		replies: [
+			{
+				$type: "app.bsky.feed.defs#threadViewPost",
+				post: {
+					uri: "at://did:plc:a/app.bsky.feed.post/3ms2",
+					author: { handle: "alfredtwo.bsky.social", did: "did:plc:a" },
+					record: { text: "Where will we get senior people", createdAt: "2026-08-04T20:57:03.000Z" },
+					replyCount: 0,
+					likeCount: 4,
+				},
+				replies: [],
+			},
+			{ $type: "app.bsky.feed.defs#notFoundPost", uri: "at://did:plc:gone/app.bsky.feed.post/3ms3", notFound: true },
+			{ $type: "app.bsky.feed.defs#blockedPost", uri: "at://did:plc:b/app.bsky.feed.post/3ms4", blocked: true },
+			{
+				$type: "app.bsky.feed.defs#threadViewPost",
+				post: {
+					uri: "at://did:plc:root/app.bsky.feed.post/3ms5",
+					author: { handle: "carnage4life.bsky.social", did: "did:plc:root" },
+					record: { text: "Replying to myself", createdAt: "2026-08-04T21:00:00.000Z" },
+					replyCount: 0,
+					likeCount: 1,
+				},
+				replies: [],
+			},
+		],
+	};
+
+	const DISCUSSION = { key: "bsky:example.com/a", source: "bsky" };
+
+	test("comment: conforms to the shared shape", () => {
+		const value = H.bskyComment(THREAD.post, DISCUSSION, null);
+		assertDeep(H.shapeProblems(H.COMMENT_SHAPE, value), []);
+	});
+
+	test("comment: carries the post's likes as its score", () => {
+		assertEqual(H.bskyComment(THREAD.post, DISCUSSION, null).score, 70);
+	});
+
+	// Bluesky is the one source where the name a person chose and the name a
+	// profile link needs are different strings. Both are kept: the handle
+	// resolves the link, the display name is what a reader recognises.
+	test("comment: a display name is kept alongside the handle", () => {
+		const post = {
+			...THREAD.post,
+			author: {
+				handle: "iosam.bsky.social",
+				did: "did:plc:x",
+				displayName: "IO Sam",
+			},
+		};
+		const comment = H.bskyComment(post, DISCUSSION, null);
+
+		assertEqual(comment.author, "iosam.bsky.social", "still resolves a link:");
+		assertEqual(comment.authorName, "IO Sam");
+	});
+
+	test("comment: no display name leaves nothing to prefer", () => {
+		assertEqual(H.bskyComment(THREAD.post, DISCUSSION, null).authorName, "");
+	});
+
+	test("byline: a display name is what shows, with the handle on the title", () => {
+		assertEqual(H.authorDisplay("iosam.bsky.social", "IO Sam").shown, "IO Sam");
+		assertEqual(H.authorDisplay("iosam.bsky.social", "IO Sam").title, "iosam.bsky.social");
+	});
+
+	// Every other source hands one string for both, and must read exactly as it
+	// did: no title, nothing repeated.
+	test("byline: one name means one name", () => {
+		assertEqual(H.authorDisplay("pg").shown, "pg");
+		assertEqual(H.authorDisplay("pg").title, "");
+		assertEqual(H.authorDisplay("pg", "").title, "");
+		assertEqual(H.authorDisplay("pg", "pg").title, "", "not repeated on itself:");
+	});
+
+	test("byline: nobody named is still nobody", () => {
+		assertEqual(H.authorDisplay("").shown, "");
+		assertEqual(H.authorDisplay("").title, "");
+		assertEqual(H.authorDisplay(undefined, undefined).shown, "");
+	});
+
+	// lemmy.world serves the string "[object Object]" as one federated user's
+	// display name, and the home instance stores the same. Stringified junk is
+	// never a name; the handle is.
+	test("byline: a display name that is stringified junk gives way to the handle", () => {
+		assertEqual(H.authorDisplay("panda_abyss@lemmy.ca", "[object Object]").shown, "panda_abyss@lemmy.ca");
+		assertEqual(H.authorDisplay("panda_abyss@lemmy.ca", "[object Object]").title, "");
+		assertEqual(H.authorDisplay("someone", "undefined").shown, "someone");
+		assertEqual(H.authorDisplay("someone", " [object Object] ").shown, "someone", "whitespace around it:");
+		assertEqual(H.authorDisplay("iosam.bsky.social", "Object").shown, "Object", "a real name that merely looks technical stays:");
+	});
+
+	test("comment: the author links to a Bluesky handle", () => {
+		assertEqual(H.bskyComment(THREAD.post, DISCUSSION, null).author, "carnage4life.bsky.social");
+	});
+
+	test("comment: the timestamp is seconds, like every other source", () => {
+		assertEqual(H.bskyComment(THREAD.post, DISCUSSION, null).createdAt, 1785876635);
+	});
+
+	// A post with no facets is still nothing but text, and markup inside it is the
+	// author's characters rather than the author's markup.
+	test("comment: the post's text is escaped, not trusted", () => {
+		const value = H.bskyComment(
+			{ ...THREAD.post, record: { text: "<img src=x onerror=alert(1)>", createdAt: "2026-08-04T20:50:35.000Z" } },
+			DISCUSSION,
+			null,
+		);
+		assertEqual(value.bodyHTML, "&lt;img src=x onerror=alert(1)&gt;");
+	});
+
+	// --- rich text ----------------------------------------------------------
+	// Verbatim records from app.bsky.feed.getAuthorFeed, read 2026-08-08. The byte
+	// offsets are Bluesky's own and are the whole point of the fixtures: nothing
+	// here is hand-written, because a hand-written offset would agree with
+	// whatever the code happened to do.
+
+	const LINK_POST = {
+		uri: "at://did:plc:kft6lu4trxowqmter2b6vg6z/app.bsky.feed.post/3msjr3mlnz22x",
+		author: { handle: "simonwillison.net", did: "did:plc:kft6lu4trxowqmter2b6vg6z" },
+		record: {
+			text: "Thanks to the video from the Black Hat security conference of OpenAI's presentation about \"The Hugging Face Incident\" we now have a detailed timeline of what happened from OpenAI's perspective - I wrote up the details here, it's pretty wild \nsimonwillison.net/2026/Aug/7/o...",
+			createdAt: "2026-08-07T23:57:08.652Z",
+			facets: [
+				{
+					features: [{ $type: "app.bsky.richtext.facet#link", uri: "https://simonwillison.net/2026/Aug/7/openai-timeline/" }],
+					index: { byteEnd: 275, byteStart: 242 },
+				},
+			],
+		},
+		likeCount: 106,
+	};
+
+	// The address is in the facet and nowhere else. Bluesky puts its own truncated
+	// display form in the text -- `simonwillison.net/2026/Aug/7/o...` -- so a post
+	// rendered from the text alone names a page it cannot reach.
+	test("richtext: a link facet becomes an anchor carrying the full address", () => {
+		const value = H.bskyComment(LINK_POST, DISCUSSION, null);
+		assertEqual(
+			value.bodyHTML.includes('href="https://simonwillison.net/2026/Aug/7/openai-timeline/"'),
+			true,
+			"expected the facet's uri in an href, got: " + value.bodyHTML,
+		);
+	});
+
+	// One emoji ahead of the link, which is where the two ways of reading an offset
+	// come apart: 🦕 is four bytes and two JS characters, so Bluesky's byteStart of
+	// 216 is character 213. Slicing the string on 216 eats "git" off the front of
+	// the anchor and strands it in the text before it.
+	const EMOJI_POST = {
+		uri: "at://did:plc:dijfw5anky2izdhc2y6hi73g/app.bsky.feed.post/3msgdefv3kk2w",
+		author: { handle: "deno.land", did: "did:plc:dijfw5anky2izdhc2y6hi73g" },
+		record: {
+			text: "Deno 2.9.5 is out 🦕\n\nNew: deno compile --engine quickjs, an experimental QuickJS backend for compiled binaries.\n\nSame CLI, same source:\nV8 -> 64 MB\nQuickJS -> 35 MB\n\n~45% smaller, and it cold-starts ~25% faster.\n\ngithub.com/denoland/den...",
+			createdAt: "2026-08-06T15:13:32.009Z",
+			facets: [
+				{
+					features: [{ $type: "app.bsky.richtext.facet#link", uri: "https://github.com/denoland/deno/releases/tag/v2.9.5" }],
+					index: { byteEnd: 242, byteStart: 216 },
+				},
+			],
+		},
+		likeCount: 100,
+	};
+
+	test("richtext: a facet after an emoji is sliced on bytes, not characters", () => {
+		const value = H.bskyComment(EMOJI_POST, DISCUSSION, null);
+		assertEqual(
+			value.bodyHTML.includes(">github.com/denoland/den...</a>"),
+			true,
+			"expected the whole link text inside the anchor, got: " + value.bodyHTML.slice(-120),
+		);
+	});
+
+	const MENTION_POST = {
+		uri: "at://did:plc:3mkmawtelml6rwbe4g2mzyks/app.bsky.feed.post/3msiuakle522m",
+		author: { handle: "cynthiadunlop.bsky.social", did: "did:plc:3mkmawtelml6rwbe4g2mzyks" },
+		record: {
+			text: "Waaaay back in January, @simonwillison.net was kind enough to share his thoughts on technical blogging with me. ICYMI... writethatblog.substack.com/p/simon-will...",
+			createdAt: "2026-08-07T15:20:55.803Z",
+			facets: [
+				{
+					$type: "app.bsky.richtext.facet",
+					features: [{ $type: "app.bsky.richtext.facet#mention", did: "did:plc:kft6lu4trxowqmter2b6vg6z" }],
+					index: { byteEnd: 42, byteStart: 24 },
+				},
+				{
+					features: [{ $type: "app.bsky.richtext.facet#link", uri: "https://writethatblog.substack.com/p/simon-willison-on-technical-blogging" }],
+					index: { byteEnd: 163, byteStart: 121 },
+				},
+			],
+		},
+		likeCount: 24,
+	};
+
+	// A mention carries a did and no uri. The did is the durable identity -- a
+	// handle is rented and can move -- so the profile is addressed by it.
+	test("richtext: a mention becomes a link to the profile", () => {
+		const value = H.bskyComment(MENTION_POST, DISCUSSION, null);
+		assertEqual(
+			value.bodyHTML.includes('href="https://bsky.app/profile/did:plc:kft6lu4trxowqmter2b6vg6z">@simonwillison.net</a>'),
+			true,
+			"expected the mention anchored to the did, got: " + value.bodyHTML,
+		);
+	});
+
+	// Bluesky sends this post's facets out of order -- three tags at byte 135 and
+	// up, then the link at byte 78 -- and the unused feature fields arrive as
+	// explicit nulls rather than absent. Both are Bluesky's own shape, not a
+	// contrivance, and both are things a naive walk gets wrong.
+	const TAG_POST = {
+		uri: "at://did:plc:a4pqq234yw7fqbddawjo7y35/app.bsky.feed.post/3msbob6gdwk2n",
+		author: { handle: "theonion.com", did: "did:plc:a4pqq234yw7fqbddawjo7y35" },
+		record: {
+			text: "Get a pair of DuckDuckGo's new sunglasses, which contain no smart technology. https://knockaround.com/products/duckduckgo-paso-robles\n\n#DuckDuckGo #knockaround #sponsored",
+			createdAt: "2026-08-04T18:45:15.977223325Z",
+			facets: [
+				{ features: [{ $type: "app.bsky.richtext.facet#tag", did: null, tag: "DuckDuckGo", uri: null }], index: { byteEnd: 146, byteStart: 135 } },
+				{ features: [{ $type: "app.bsky.richtext.facet#tag", did: null, tag: "knockaround", uri: null }], index: { byteEnd: 159, byteStart: 147 } },
+				{ features: [{ $type: "app.bsky.richtext.facet#tag", did: null, tag: "sponsored", uri: null }], index: { byteEnd: 170, byteStart: 160 } },
+				{ features: [{ $type: "app.bsky.richtext.facet#link", did: null, tag: null, uri: "https://knockaround.com/products/duckduckgo-paso-robles" }], index: { byteEnd: 133, byteStart: 78 } },
+			],
+		},
+		likeCount: 698,
+	};
+
+	test("richtext: a hashtag becomes a link to the tag", () => {
+		const value = H.bskyComment(TAG_POST, DISCUSSION, null);
+		assertEqual(
+			value.bodyHTML.includes('href="https://bsky.app/hashtag/DuckDuckGo">#DuckDuckGo</a>'),
+			true,
+			"expected the tag anchored, got: " + value.bodyHTML,
+		);
+	});
+
+	// The link is listed last and sits first in the text. Read in array order the
+	// first anchor out would be the DuckDuckGo tag, which puts the back half of the
+	// post ahead of its front half.
+	test("richtext: facets listed out of order are emitted in reading order", () => {
+		const value = H.bskyComment(TAG_POST, DISCUSSION, null);
+		assertEqual(
+			value.bodyHTML.match(/href="([^"]+)"/)[1],
+			"https://knockaround.com/products/duckduckgo-paso-robles",
+		);
+	});
+
+	// The record is somebody else's JSON. sanitizeHTML refuses a non-http scheme at
+	// render time, but bodyHTML is this mapper's contract and it should not be
+	// handing one on in the first place -- the text still shows, unlinked.
+	test("richtext: a facet uri that is not http(s) is not made into a link", () => {
+		const value = H.bskyComment(
+			{
+				...LINK_POST,
+				record: {
+					text: "click here",
+					createdAt: "2026-08-07T23:57:08.652Z",
+					facets: [
+						{
+							features: [{ $type: "app.bsky.richtext.facet#link", uri: "javascript:alert(1)" }],
+							index: { byteStart: 0, byteEnd: 5 },
+						},
+					],
+				},
+			},
+			DISCUSSION,
+			null,
+		);
+		assertEqual(value.bodyHTML.includes("href="), false, "got: " + value.bodyHTML);
+		assertEqual(value.bodyHTML.includes("click here"), true, "got: " + value.bodyHTML);
+	});
+
+	// --- indexing -----------------------------------------------------------
+
+	test("index: the whole subtree lands in one map", () => {
+		const byKey = new Map();
+		H.indexBskyThread(THREAD, DISCUSSION, byKey, null);
+		assertEqual(byKey.size, 3);
+	});
+
+	test("index: replies hang off their parent", () => {
+		const byKey = new Map();
+		H.indexBskyThread(THREAD, DISCUSSION, byKey, null);
+		const root = byKey.get("bsky:did:plc:root/3ms1");
+		assertEqual(root.replyKeys.length, 2);
+		assertEqual(root.parentKey, null);
+		assertEqual(byKey.get("bsky:did:plc:a/3ms2").parentKey, "bsky:did:plc:root/3ms1");
+	});
+
+	// Rendering these as authorless comments is the failure this prevents.
+	test("index: notFound and blocked nodes are skipped, not rendered", () => {
+		const byKey = new Map();
+		H.indexBskyThread(THREAD, DISCUSSION, byKey, null);
+		assertEqual(byKey.has("bsky:did:plc:gone/3ms3"), false);
+		assertEqual(byKey.has("bsky:did:plc:b/3ms4"), false);
+	});
+
+	// Bluesky aggregates many people's separate posts about a URL, so there is no
+	// single original poster -- and marking each post as its own OP put the pill on
+	// nearly every line. No Bluesky comment is OP: not a root, not a root author's
+	// own reply (bsky:did:plc:root/3ms5), not anyone else (bsky:did:plc:a/3ms2).
+	test("index: no Bluesky comment is marked OP", () => {
+		const byKey = new Map();
+		H.indexBskyThread(THREAD, DISCUSSION, byKey, null);
+		const opKeys = [...byKey.values()].filter((c) => c.isOP).map((c) => c.key);
+		assertDeep(opKeys, []);
+	});
+
+	// --- the tail of a deep thread ------------------------------------------
+	// getPostThread stops descending at the depth asked for and returns the same
+	// bytes whether 10, 50 or 1000 is requested, so the only way past it is a
+	// second call rooted at the deepest node.
+	//
+	// Two shapes look identical in the response and are not the same thing.
+	// Measured across fourteen roots: at the cap, a node reporting replies it did
+	// not return really has them -- one probed there gave 2 direct replies and 17
+	// nodes below. Above the cap the same shape is a dead end: three probed at
+	// depth 2 each returned zero replies when fetched directly, because replyCount
+	// counts replies the AppView will not serve at all. Offering a button for the
+	// second kind would be an offer that fetches nothing.
+
+	const deepPost = (level, replyCount) => ({
+		uri: `at://did:plc:deep/app.bsky.feed.post/d${level}`,
+		author: { handle: `d${level}.bsky.social`, did: "did:plc:deep" },
+		record: { text: `Level ${level}`, createdAt: "2026-08-04T20:50:35.000Z" },
+		replyCount,
+		likeCount: 0,
+	});
+
+	// Eleven levels: 0 through 10. The leaf sits at the cap with two replies the
+	// API did not return, and the node at depth 2 reports one it never will.
+	const CAPPED_THREAD = (() => {
+		let node = { $type: "app.bsky.feed.defs#threadViewPost", post: deepPost(10, 2) };
+
+		for (let level = 9; level >= 0; level -= 1) {
+			node = {
+				$type: "app.bsky.feed.defs#threadViewPost",
+				post: deepPost(level, level === 2 ? 2 : 1),
+				replies: [node],
+			};
+		}
+
+		return node;
+	})();
+
+	test("index: a node at the depth cap offers the replies it did not return", () => {
+		const byKey = new Map();
+		H.indexBskyThread(CAPPED_THREAD, DISCUSSION, byKey, null);
+
+		const leaf = byKey.get("bsky:did:plc:deep/d10");
+
+		assertEqual(Boolean(leaf.more), true, "expected a more record on the deepest node");
+		assertEqual(leaf.more.count, 2);
+		assertEqual(leaf.more.ids[0], "at://did:plc:deep/app.bsky.feed.post/d10");
+	});
+
+	test("index: a node above the cap offers nothing, because there is nothing to fetch", () => {
+		const byKey = new Map();
+		H.indexBskyThread(CAPPED_THREAD, DISCUSSION, byKey, null);
+
+		assertEqual(byKey.get("bsky:did:plc:deep/d2").more, undefined, "depth 2 should offer nothing");
+		assertEqual(byKey.get("bsky:did:plc:deep/d1").more, undefined, "depth 1 should offer nothing");
+	});
+
+	test("index: an empty or malformed node adds nothing and does not throw", () => {
+		const byKey = new Map();
+		H.indexBskyThread(null, DISCUSSION, byKey, null);
+		H.indexBskyThread({}, DISCUSSION, byKey, null);
+		assertEqual(byKey.size, 0);
+	});
+}
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} failed</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

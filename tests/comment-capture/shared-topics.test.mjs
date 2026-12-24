@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { frontPageHTML, launchApp, showAllFrontPages, waitFor } from "./harness.mjs";
+import { frontPageHTML, launchApp, openFrontPages, openSettings, showAllFrontPages, waitFor } from "./harness.mjs";
 import { reinstatement, otherDevelopments } from "./leadership-fixture.mjs";
 
 const catalogURL = "https://topics.backchnnl.app/api/topics";
@@ -202,7 +202,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		],
 	};
 	const app = await launchTopics({
-		stored: { "HNewhere:looks": {
+		stored: { "HNewhere:app_browse_topics": true, "HNewhere:looks": {
 			[catalog.pages[0].key]: { image: articlePreview, at: now * 1000 },
 		} },
 		responses: [
@@ -217,13 +217,12 @@ test("equivalent topics share a cached source image and count each discussion on
 		await context.route(articlePreview, (route) => route.fulfill({ contentType: "image/png", body: previewPNG }));
 		page.setDefaultTimeout(7000);
 		await page.goto("https://backchnnl.app/");
-		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const list = page.locator("#app-list-body");
 		const merged = topic(list, /extension permissions/i);
 		await merged.first().waitFor();
 		assert.equal(await merged.count(), 1);
 		assert.match(await merged.locator(".app-topic-name").textContent(), /^[^#]/);
-		await merged.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
+		await merged.getByText("9 comments", { exact: true }).waitFor();
 		assert.equal(await topic(list, "Browser privacy").count(), 0);
 		assert.equal(await list.getByRole("link", { name: guide.title, exact: true }).count(), 0);
 		const image = merged.locator('img[src="' + articlePreview + '"]');
@@ -231,7 +230,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		assert.equal(await image.getAttribute("referrerpolicy"), "no-referrer");
 		assert(await waitFor(() => image.evaluate((node) => node.naturalWidth > 0)));
 		assert.deepEqual(await image.evaluate((node) => [node.naturalWidth, node.getBoundingClientRect().width,
-			node.getBoundingClientRect().height, getComputedStyle(node).objectFit]), [1, 54, 44, "cover"]);
+			node.getBoundingClientRect().height, getComputedStyle(node).objectFit]), [1, 60, 60, "cover"]);
 		assert.equal(app.requests.filter(({ url }) => url === report.url).length, 0);
 		await openTopicLinkManagement(merged);
 		await list.getByRole("link", { name: guide.title }).waitFor();
@@ -239,7 +238,7 @@ test("equivalent topics share a cached source image and count each discussion on
 		const heading = page.locator("#app-list-topic");
 		assert.equal(await heading.getByRole("link", { name: /image credit/i }).count(), 0);
 		assert.match(await heading.locator(".app-topic-picture").getAttribute("title"), /framed\.example\.com/);
-		await heading.getByText("9 comments · 3 discussions in 2 links", { exact: true }).waitFor();
+		await heading.getByText("9 comments", { exact: true }).waitFor();
 		const firstLink = list.getByRole("link", { name: guide.title });
 		await firstLink.click({ modifiers: ["Shift"] });
 		await page.locator("#app-selection-actions").click();
@@ -283,7 +282,7 @@ test("saved topic counts use current public threads and update as the Queue refr
 		await rail(page, "queue").click();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText("39 comments · 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("39 comments", { exact: true }).waitFor();
 		await expectTopicPhoto(group, /source code/i);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -371,7 +370,7 @@ test("specific story cards show an icon when the only artwork is generic or brok
 	}
 });
 
-test("Reader asks Wikipedia for photos as wide as the widest card its screen can show, and asks again when a saved photo is narrower", async () => {
+test("Reader asks Wikipedia for photos as wide as a topic's cover on its screen, and asks again when a saved photo is narrower", async () => {
 	const url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/Flag_of_Iran_%28official%29.svg/960px-Flag_of_Iran_%28official%29.svg.png";
 	const file = "File:Flag of Iran (official).svg";
 	const stories = [
@@ -402,15 +401,19 @@ test("Reader asks Wikipedia for photos as wide as the widest card its screen can
 			...(saved && { "HNewhere:wikipedia_topic_images": saved }),
 		} });
 		try {
-			await app.context.route(url, (route) => route.fulfill({ contentType: "image/png", body: previewPNG }));
+			await app.context.route(url, (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="731"><path fill="#239f40" d="M0 0h1280v731H0z"/></svg>' }));
 			await app.page.goto("https://backchnnl.app/");
-			if (options.phone) {
-				await app.page.locator("#app-rail-interests").click();
-				await app.page.locator("#app-list-body .app-interest-card").first().waitFor({ timeout: 5000 });
-			}
 			await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().waitFor({ timeout: 5000 });
 			await app.page.waitForTimeout(300);
-			const box = await app.page.locator("#app-list-body .app-topic-picture[data-loaded]").first().evaluate((image) => image.closest(".app-topic-media").getBoundingClientRect().width);
+			let box = 0;
+			if (options.phone) {
+				await app.page.locator("#app-list-body .app-topic-row").first().tap();
+				const cover = app.page.locator("#app-article-body .app-topic-illustration img").first();
+				await cover.waitFor({ timeout: 5000 });
+				await app.page.locator('#app[data-stage="article"]:not([data-moving])').waitFor({ timeout: 5000 });
+				assert.equal(await cover.getAttribute("src"), url, "the cover reuses the list's photo");
+				box = (await cover.boundingBox()).width;
+			}
 			return { box, widths: app.requests.filter(({ url: value }) => isQuery(value, "commons.wikimedia.org", file)).map(({ url: value }) => new URL(value).searchParams.get("iiurlwidth")),
 				saved: app.store.get("HNewhere:wikipedia_topic_images") };
 		} finally {
@@ -418,7 +421,7 @@ test("Reader asks Wikipedia for photos as wide as the widest card its screen can
 		}
 	};
 	const phone = await open({ phone: true, viewport: { width: 390, height: 844 }, scale: 3, hasTouch: true });
-	assert.equal(Math.round(phone.box), 358);
+	assert(phone.box > 330 && phone.box <= 390, "the cover fills the phone's column: " + phone.box);
 	assert.deepEqual(phone.widths, ["1280"], "a 390-point screen at 3x needs 1170 pixels: Wikimedia's next size is 1280");
 	const desktop = await open({ viewport: { width: 1280, height: 800 } }, phone.saved);
 	assert.deepEqual(desktop.widths, [], "a saved photo at least as wide as this screen needs is used as is");
@@ -661,7 +664,7 @@ test("story groups stay separate when the same subject is used as a filter alias
 			await list.getByRole("link", { name: title, exact: true }).waitFor({ timeout: 5000 });
 		}
 		assert(await waitFor(async () => Boolean(await readerIndex(page))));
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		assert.equal(await list.locator(".app-topic-row").count(), 0);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -752,7 +755,7 @@ test("Clear cache removes the Reader's topic index, including from the Sidebar o
 		await page.goto(guide.url);
 		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor({ timeout: 10000 });
 		const clearedAt = Date.now();
-		await page.locator("#settings-toggle").click();
+		await openSettings(page);
 		await clearCache();
 		await page.goto("https://backchnnl.app/");
 		await list.getByRole("link", { name: guide.title, exact: true }).waitFor({ timeout: 5000 });
@@ -830,8 +833,8 @@ test("The daily cleanup removes a topic index an earlier release saved, on any s
 });
 
 async function openTopicFilters(page) {
-	await page.locator("#settings-toggle").click();
-	await page.getByRole("button", { name: "Filters", exact: true }).click();
+	await openSettings(page);
+	await page.getByRole("button", { name: "Content", exact: true }).click();
 	return page.getByRole("dialog", { name: "Settings" });
 }
 
@@ -850,18 +853,22 @@ test("topic filters hide the tabs for a single link and can be undone after relo
 		await guideLink.waitFor();
 
 		const settings = await openTopicFilters(page);
-		const search = settings.getByRole("searchbox", { name: "Search topics" });
+		await settings.getByRole("button", {name:"Add filter"}).click();
+		const search = settings.getByRole("searchbox", { name: "Topic or URL" });
 		await search.fill("PRIV brows");
 		const matches = settings.getByRole("group", { name: "Matching topics" });
 		await matches.getByRole("button", { name: "Hide Browser privacy", exact: true }).click();
-		const tags = settings.getByRole("group", { name: "Hidden topics", exact: true });
+		const tags = settings.getByRole("listbox", { name: "Hidden topics and links", exact: true });
 		await tags.getByRole("button", { name: "Show again, Browser privacy", exact: true }).waitFor();
-		assert.equal(await search.inputValue(), "");
+		assert.equal(await search.isVisible(), false);
+		assert.equal(await settings.locator("#settings-topic-search").inputValue(), "");
 		assert.equal(await matches.isVisible(), false);
+		await settings.getByRole("button", {name:"Add filter"}).click();
 		await search.fill("no such topic");
 		await settings.getByText("No matching topics.", { exact: true }).waitFor();
 		await search.press("Escape");
-		assert.equal(await search.inputValue(), "");
+		assert.equal(await search.isVisible(), false);
+		assert.equal(await settings.locator("#settings-topic-search").inputValue(), "");
 		assert.equal(await settings.isVisible(), true);
 		await settings.getByRole("button", { name: "Close settings" }).click();
 		assert(await waitFor(() => rail(page, "all").locator(".rail-badge").textContent().then((count) => count === "1")));
@@ -870,7 +877,7 @@ test("topic filters hide the tabs for a single link and can be undone after relo
 		await guideLink.waitFor({ state: "detached" });
 		await reportLink.waitFor();
 
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		assert.equal(await list.locator(".app-topic-row").count(), 0);
 		await page.getByRole("button", { name: "Mark all as read" }).click();
 		assert(await waitFor(() => Number(app.store.get("HNewhere:seen_comments")?.["lemmy:9361"]) > 0));
@@ -896,7 +903,7 @@ test("topic filters hide the tabs for a single link and can be undone after relo
 	}
 });
 
-test("Hidden links is managed in Filters and Settings search opens its new location", async () => {
+test("Content manages hidden links alongside sources and Settings search opens the hidden list", async () => {
 	const app = await launchTopics({ stored: { "HNewhere:hidden_stories": [{
 		key: "framed.example.com/post/260?v=1", url: guide.url, title: guide.title,
 		site: "framed.example.com", hiddenAt: now * 1000,
@@ -910,25 +917,26 @@ test("Hidden links is managed in Filters and Settings search opens its new locat
 		await front.getByRole("link", { name: report.title, exact: true }).waitFor();
 		assert.equal(await hidden.count(), 0);
 		await page.locator("#settings-toggle").click();
-		await page.getByRole("button", { name: "Sources", exact: true }).click();
+		await page.getByRole("button", { name: "Content", exact: true }).click();
 		const settings = page.getByRole("dialog", { name: "Settings" });
-		const links = settings.getByRole("listbox", { name: "Hidden links" });
-		const heading = settings.locator("#app-settings-heading");
-		const sourceHeadingMargin = await heading.evaluate((node) => getComputedStyle(node).marginBottom);
-		assert.equal(await links.isVisible(), false);
+		const links = settings.getByRole("listbox", { name: "Hidden topics and links" });
+		const pane = settings.locator("#app-settings-content");
+		assert.equal(await pane.getAttribute("aria-label"), "Content");
+		assert(await settings.locator("#setting-source-refresh").isVisible());
+		assert(await links.isVisible());
 		await settings.getByRole("button", { name: "Close settings" }).click();
 		await page.locator("#app-rail-search").click();
 		await page.locator("#app-search-input").fill("hidden links");
 		await page.locator(".app-search-item", { hasText: "Hidden links" }).click();
 		await links.getByText(guide.title, { exact: true }).click();
-		assert.equal(await page.locator("#app-settings-modal").getAttribute("data-section"), "filters");
+		assert.equal(await page.locator("#app-settings-modal").getAttribute("data-section"), "content");
 		const filters = settings.locator("#settings-topic-filters");
-		assert.match(await filters.locator(":scope > :first-child").getAttribute("class"), /\bsettings-section-hint\b/);
-		assert.equal(await filters.locator(":scope > .settings-section-hint").textContent(), "Choose which topics and links to hide from Front\u00a0Pages.");
-		assert.equal(await heading.evaluate((node) => getComputedStyle(node).marginBottom), sourceHeadingMargin);
-		assert.equal(await filters.getByText("Hidden topics", { exact: true }).first()
+		assert.match(await filters.locator("#settings-topic-hint").getAttribute("class"), /\bsources-subhint\b/);
+		assert.equal(await filters.getByRole("group", { name: "Filters", exact: true }).locator("#settings-topic-hint").textContent(), "Choose which topics and links to hide from Front\u00a0Pages.");
+		assert.equal(await pane.getAttribute("aria-label"), "Content");
+		assert.equal(await filters.getByRole("heading", { name: "Filters", exact: true })
 			.evaluate((heading) => getComputedStyle(heading).borderTopWidth), "0px");
-		await settings.getByRole("button", { name: "Show the chosen link again" }).click();
+		await settings.getByRole("button", { name: "Show selected item again" }).click();
 		await links.getByText("Nothing hidden yet.").waitFor();
 		await settings.getByRole("button", { name: "Close settings" }).click();
 		await hidden.waitFor();
@@ -955,7 +963,7 @@ test("a broad topic filter also hides more specifically grouped links", async ()
 		await list.getByText("No links match your topic filters.").waitFor();
 		assert.equal(await list.locator(".app-row").count(), 0);
 		assert.equal(app.requests.filter(({ url }) => url === catalogURL).length, 0);
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		assert.equal(await list.locator(".app-topic-row").count(), 0);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -980,7 +988,8 @@ test("indexed headlines still contribute inferred subjects to Filters", async ()
 		const headlineLink = list.getByRole("link", { name: headline.title, exact: true });
 		await headlineLink.waitFor();
 		const settings = await openTopicFilters(page);
-		await settings.getByRole("searchbox", { name: "Search topics" }).fill("Programming");
+		await settings.getByRole("button", {name:"Add filter"}).click();
+		await settings.getByRole("searchbox", { name: "Topic or URL" }).fill("Programming");
 		await settings.getByRole("button", { name: "Hide Programming", exact: true }).click({ timeout: 5000 });
 		await settings.getByRole("button", { name: "Close settings" }).click();
 		await list.getByRole("link", { name: report.title, exact: true }).waitFor();
@@ -1007,11 +1016,12 @@ test("an inferred topic stays hidden as its group shrinks and is editable from a
 		const topicLabel = "Ceramic Glazes";
 		await app.page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const ceramics = topic(list(app.page), topicLabel);
-		await ceramics.getByText(/in 2 links$/).waitFor();
+		await ceramics.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		await expectTopicPhoto(ceramics, /glazed pottery/i);
 		const restore = (settings) => settings.getByRole("button", { name: "Show again, " + topicLabel });
 		const settings = await openTopicFilters(app.page);
-		const search = settings.getByRole("searchbox", { name: "Search topics" });
+		await settings.getByRole("button", {name:"Add filter"}).click();
+		const search = settings.getByRole("searchbox", { name: "Topic or URL" });
 		await search.fill("ceramic");
 		await settings.getByRole("button", { name: "Hide " + topicLabel, exact: true }).waitFor();
 		await search.press("Enter");
@@ -1044,35 +1054,31 @@ test("Sidebar Front Pages edits hidden topics and links in its private Settings 
 		page.setDefaultTimeout(5000);
 		await page.goto(guide.url);
 		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
-		await page.locator("#browse-toggle .wordmark-root").click();
-		const list = page.locator("#browse-list");
-		const guideLink = list.getByRole("link", { name: guide.title, exact: true });
-		await list.getByRole("link", { name: report.title, exact: true }).waitFor();
-		assert.equal(await guideLink.count(), 0);
+		assert.equal(await page.locator("#browse-tab-all").count(), 0);
 
 		const settings = await openTopicFilters(page);
 		assert.equal(await settings.getByRole("button", { name: "Show again, Browser privacy", exact: true }).count(), 0);
-		assert.equal(await settings.getByRole("listbox", { name: "Hidden links" }).count(), 0);
+		assert.equal(await settings.getByRole("listbox", { name: "Hidden topics and links" }).count(), 0);
 		assert(await waitFor(() => page.frame("backchannel-sidebar-settings")));
 		const filters = page.frame("backchannel-sidebar-settings");
 		const showTopic = filters.getByRole("button", { name: "Show again, Browser privacy", exact: true });
 		await showTopic.click();
-		const search = filters.getByRole("searchbox", { name: "Search topics" });
+		await filters.getByRole("button", {name:"Add filter"}).click();
+		const search = filters.getByRole("searchbox", { name: "Topic or URL" });
 		await search.fill("Browser privacy");
 		await filters.getByRole("button", { name: "Hide Browser privacy", exact: true }).click();
 		await showTopic.click();
 		await showTopic.waitFor({ state: "hidden" });
 		const hidden = "https://private.example.org/a-saved-address";
-		await filters.getByRole("button", { name: "Hide a link", exact: true }).click();
-		const url = filters.getByRole("textbox", { name: "Paste a link to hide" });
+		await filters.getByRole("button", { name: "Add filter", exact: true }).click();
+		const url = filters.getByRole("searchbox", { name: "Topic or URL" });
 		await url.fill(hidden);
 		await url.press("Enter");
 		await filters.getByRole("option").filter({ hasText: hidden }).click();
-		await filters.getByRole("button", { name: "Show the chosen link again" }).click();
+		await filters.getByRole("button", { name: "Show selected item again" }).click();
 		await filters.getByText("Nothing hidden yet.").waitFor();
 		await settings.getByRole("button", { name: "Close settings" }).click();
-		await page.locator("#browse-home-unread-filter").click();
-		await guideLink.waitFor();
+		await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
 		assert.deepEqual(app.context.pages(), [page]);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1113,7 +1119,7 @@ test("By topic shows groups and By link restores the eligible individual links",
 	}
 });
 
-test("topic cards show link and discussion counts without a publisher count", async () => {
+test("topic cards show only the discussion count for multiple articles", async () => {
 	const secondReport = { ...guide, id: 9364, title: "More extension permissions for profiles",
 		url: "https://m.plain.example.org/post/263" };
 	const fixture = { ...catalog, pages: [...catalog.pages,
@@ -1130,7 +1136,8 @@ test("topic cards show link and discussion counts without a publisher count", as
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
-		await group.getByText(/· \d+ discussions in 3 links$/).waitFor();
+		await group.getByText("8 comments", { exact: true }).waitFor();
+		await expectTopicMembers(page.locator("#app-list-body"), group, [guide.title, report.title, secondReport.title]);
 		assert.equal(await group.getByText(/\bpublishers?$/).count(), 0);
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -1157,7 +1164,8 @@ test("the link-selection byline stays inside its pane above the links on desktop
 		for (const viewport of [{ width: 1100, height: 680 }, { width: 320, height: 580 }]) {
 			await page.setViewportSize(viewport);
 			await openTopicLinkManagement(page.locator('[data-shared-topic="story:long-heading"]'));
-			await header.getByText(/in 32 links$/).waitFor();
+			await header.locator(".app-topic-meta").getByText("96 comments", { exact: true }).waitFor();
+			assert.equal(await page.locator("#app-list-body .browse-title-link").count(), rows.length);
 			const geometry = await header.evaluate((bar) => {
 				const rect = bar.getBoundingClientRect();
 				const title = bar.querySelector("strong");
@@ -1197,7 +1205,7 @@ test("public Topics scopes normal link rows and preserves their discussions and 
 		await topicsTab.waitFor();
 		assert.equal(await linksTab.getAttribute("aria-selected"), "true");
 		await linksTab.press("ArrowRight");
-		await permissions.getByText(/in 2 links$/).waitFor();
+		await permissions.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		assert.equal(await topic(list, "Browser privacy").count(), 0);
 		assert.equal(await topicsTab.getAttribute("aria-selected"), "true");
 		assert(await topicsTab.evaluate((button) => button.getRootNode().activeElement === button));
@@ -1212,7 +1220,7 @@ test("public Topics scopes normal link rows and preserves their discussions and 
 
 		await showAllFrontPages(page);
 		await topicsTab.click();
-		await permissions.getByText(/in 2 links$/).waitFor();
+		await permissions.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		await rail(page, "source:hn").click();
 		await guideLink.waitFor();
 		assert.equal(await reportLink.count(), 0);
@@ -1254,14 +1262,14 @@ test("Headlines is an opt-in pill in the Front Pages Interests picker", async ()
 		const list = page.locator("#app-list-body");
 		const generalLink = list.getByRole("link", { name: general.title, exact: true });
 		const reportLink = list.getByRole("link", { name: report.title, exact: true });
-		const unread = page.getByRole("button", { name: "Unread only", exact: true });
+		const unread = page.getByRole("button", { name: "Filter and sort", exact: true });
 		const all = rail(page, "all");
 		const top = rail(page, "top-stories");
 		const technology = rail(page, "topic:technology");
 		const settings = page.getByRole("dialog", { name: "Settings" });
 		const openSources = async () => {
 			await page.locator("#settings-toggle").click();
-			await page.getByRole("button", { name: "Sources", exact: true }).click();
+			await page.getByRole("button", { name: "Content", exact: true }).click();
 		};
 		await page.goto("https://backchnnl.app/");
 		await reportLink.waitFor();
@@ -1289,16 +1297,19 @@ test("Headlines is an opt-in pill in the Front Pages Interests picker", async ()
 		await reportLink.waitFor();
 		await top.waitFor();
 		assert.equal(await top.getAttribute("aria-label"), "Headlines");
+		assert(await waitFor(async () => await top.locator(".rail-badge").textContent() === "3"));
 		assert((await top.boundingBox()).y < (await technology.boundingBox()).y);
 		await top.click();
 		await generalLink.waitFor();
 		assert.equal(await reportLink.count(), 0);
 		assert.equal(await top.getAttribute("aria-pressed"), "true");
+		assert.equal(await list.locator(".timeline-link.is-unread").count(), 3);
+		assert.equal(await top.locator(".rail-badge").textContent(), "3");
 		assert.equal(await all.locator(".rail-badge").textContent(), "4");
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		await technology.click();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
-		await topic(list, "Extension permissions").getByText(/in 2 links$/).waitFor();
+		await topic(list, "Extension permissions").locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		assert.equal(await generalLink.count(), 0);
 		await page.getByRole("tab", { name: "By link", exact: true }).click();
 		await top.click();
@@ -1313,7 +1324,7 @@ test("Headlines is an opt-in pill in the Front Pages Interests picker", async ()
 		await settings.getByRole("button", { name: "Close settings" }).click();
 		await top.waitFor({ state: "detached" });
 		await reportLink.waitFor();
-		assert.equal(await unread.getAttribute("aria-pressed"), "true");
+		assert.equal(await unread.getAttribute("data-unread"), "true");
 		assert.equal(await all.locator(".rail-badge").textContent(), "1");
 		await showAllFrontPages(page);
 		await list.getByRole("link", { name: guide.title }).waitFor();
@@ -1329,7 +1340,8 @@ test("Headlines is an opt-in pill in the Front Pages Interests picker", async ()
 		assert(await waitFor(() => world.evaluate((chip) => chip.classList.contains("is-uncovered"))));
 		assert.equal(await world.getAttribute("aria-pressed"), "true");
 		assert.deepEqual(app.store.get("HNewhere:settings").frontPageTopics, ["technology", "world"]);
-		await lemmy.check();
+		await lemmy.click();
+		assert(await waitFor(() => lemmy.isChecked()));
 		assert(await waitFor(() => world.evaluate((chip) => !chip.classList.contains("is-uncovered"))));
 		assert.equal(await world.getAttribute("aria-pressed"), "true");
 		assert.deepEqual(app.errors, []);
@@ -1342,7 +1354,7 @@ for (const surface of ["phone", "Sidebar"]) {
 	test(`${surface} Front Pages puts Headlines first when selected in Interests`, async () => {
 		const general = { ...unrelated, source: "lemmy" };
 		const app = await launchTopics({
-			...(surface === "phone" ? { viewport: { width: 390, height: 844 }, hasTouch: true } : { appHost: new URL(guide.url).hostname }),
+			viewport: { width: 390, height: 844 }, hasTouch: true, topHosts: [new URL(guide.url).hostname],
 			stored: {
 				"HNewhere:settings": {
 					updateCheck: false, autoOpenSidebar: true, sourceRefreshMinutes: 0, sources: { hn: true, lemmy: true },
@@ -1352,34 +1364,24 @@ for (const surface of ["phone", "Sidebar"]) {
 			},
 		});
 		try {
-			const { page } = app;
+			const direct = surface === "phone";
+			await app.page.goto(direct ? "https://backchnnl.app/" : guide.url);
+			const page = direct ? app.page : await openFrontPages(app.page);
 			page.setDefaultTimeout(6000);
-			const phone = surface === "phone";
-			await page.goto(phone ? "https://backchnnl.app/" : guide.url);
-			if (!phone) {
-				await page.locator("#comments-content .comment[data-comment-id]").first().waitFor();
-				await page.locator("#browse-toggle .wordmark-root").click();
-			}
-			const list = page.locator(phone ? "#app-list-body" : "#browse-list");
+			const list = page.locator("#app-list-body");
 			const generalLink = list.getByRole("link", { name: general.title, exact: true });
 			const interestLink = list.getByRole("link", { name: report.title, exact: true });
-			const cards = page.locator(phone ? "#app-list-body" : "#browse-home-filters");
-			const openInterests = () => page.locator(phone ? "#app-rail-interests" : "#browse-tab-interests").click();
-			const interestButton = (name) => cards.getByRole("button", { name, exact: true });
+			const interests = page.locator("#app-rail-sources .rail-button");
 			const pick = async (name) => {
-				await openInterests();
-				await interestButton(name).click();
+				await page.locator("#app-show-sidebar").click();
+				await interests.and(page.getByRole("button", { name, exact: true })).click();
+				await page.locator("#app-rail").waitFor({ state: "hidden" });
 			};
 			await generalLink.waitFor();
 			await interestLink.waitFor();
-			await openInterests();
-			await interestButton("Headlines").waitFor();
-			const names = phone
-				? await cards.locator(".app-interest-card").evaluateAll((items) => items.map((card) => card.getAttribute("aria-label")))
-				: await cards.locator("[data-browse-view]").evaluateAll((items) => items.map((item) => item.getAttribute("aria-label") || item.textContent.trim()));
-			assert.equal(names[0], "Headlines");
-			if (phone) assert.equal(await rail(page, "top-stories").isVisible(), false);
-			await page.locator(phone ? '#app-rail [data-app-view="all"]' : "#browse-tab-all").click();
+			await page.locator("#app-show-sidebar").click();
+			assert.equal(await interests.first().getAttribute("aria-label"), "Headlines");
+			await page.locator('#app-rail [data-app-view="all"]').click();
 			await generalLink.waitFor();
 			await pick("Technology");
 			await generalLink.waitFor({ state: "hidden" });
@@ -1387,13 +1389,8 @@ for (const surface of ["phone", "Sidebar"]) {
 			await pick("Headlines");
 			await generalLink.waitFor();
 			assert.equal(await interestLink.count(), 0);
-			if (phone) {
-				assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
-				assert.equal(await page.locator("#app-rail-interests").getAttribute("aria-pressed"), "true");
-			} else {
-				assert.equal(await page.locator("#browse-tab-interests").getAttribute("aria-selected"), "true");
-				assert.equal(await page.locator("#browse-tab-all").getAttribute("aria-selected"), "false");
-			}
+			assert.equal(await page.locator("#app-list-heading-text").textContent(), "Headlines");
+			assert.equal(await rail(page, "top-stories").getAttribute("aria-pressed"), "true");
 			assert.equal(app.store.get("HNewhere:settings").frontPageMode, "topics");
 			assert.equal(app.store.get("HNewhere:settings").frontPageIncludeTopLinks, true);
 			assert.deepEqual(app.errors, []);
@@ -1518,7 +1515,7 @@ test("switching Front Pages modes can reuse the other mode's existing front feed
 		const link = page.locator("#app-list-body").getByRole("link", { name: guide.title, exact: true });
 		await link.waitFor();
 		await page.locator("#settings-toggle").click();
-		await page.getByRole("button", { name: "Sources", exact: true }).click();
+		await page.getByRole("button", { name: "Content", exact: true }).click();
 		const settings = page.getByRole("dialog", { name: "Settings" });
 		await settings.getByRole("radio", { name: "Interests" }).check();
 		assert(await waitFor(() => app.store.get("HNewhere:settings").frontPageMode === "topics"));
@@ -1529,7 +1526,7 @@ test("switching Front Pages modes can reuse the other mode's existing front feed
 		app.store.delete(general);
 		app.store.set(technology, { ...cached, stories: [{ ...guide, topic: "technology" }] });
 		await page.locator("#settings-toggle").click();
-		await page.getByRole("button", { name: "Sources", exact: true }).click();
+		await page.getByRole("button", { name: "Content", exact: true }).click();
 		await settings.getByRole("radio", { name: "Top links from your sources" }).check();
 		assert(await waitFor(() => app.store.get("HNewhere:settings").frontPageMode === "sources"));
 		await settings.getByRole("button", { name: "Close settings" }).click();
@@ -1550,7 +1547,7 @@ test("a pending source change preserves a later followed-interest edit", async (
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		await page.locator("#settings-toggle").click();
-		await page.getByRole("button", { name: "Sources", exact: true }).click();
+		await page.getByRole("button", { name: "Content", exact: true }).click();
 		const settings = page.getByRole("dialog", { name: "Settings" });
 		const technology = settings.getByRole("button", { name: "Technology", exact: true });
 		await technology.waitFor();
@@ -1589,7 +1586,7 @@ test("indexed Bluesky discussion counts do not double-count cached interest-feed
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const group = topic(page.locator("#app-list-body"), "Extension permissions");
 		await group.waitFor();
-		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments · 3 discussions in 2 links");
+		assert.equal(await group.locator(".app-topic-meta").textContent(), "15 comments");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -1611,14 +1608,12 @@ test("right-clicking a topic row opens its menu and can select its links", async
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		await group.waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
-		await list.evaluate((body) => {
-			body.addEventListener("contextmenu", (event) => {
-				body.dataset.contextMenuHandled = String(event.defaultPrevented);
-			}, { once: true });
+		await list.evaluate(body => {
+			body.addEventListener("contextmenu", event => { body.contextMenuEvent = event; }, {capture:true, once:true});
 		});
 		await group.locator(".app-topic-media").click({ button: "right" });
 		await menu.waitFor();
-		assert.equal(await list.getAttribute("data-context-menu-handled"), "true");
+		assert.equal(await list.evaluate(body => body.contextMenuEvent.defaultPrevented), true);
 		assert.equal(await menu.getAttribute("aria-label"), "This topic");
 		assert.equal(await guideLink.count(), 0);
 		await page.keyboard.press("Escape");
@@ -1974,7 +1969,7 @@ test("an unread topic can reveal its read links without asking for public covera
 		await earlierLink.waitFor();
 		await expectSourceTitles(page, [guide.title, report.title, earlier.title]);
 		assert.equal(app.requests.filter(({ url }) => url.startsWith(coverageURL)).length, 0);
-		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2");
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
@@ -2066,9 +2061,9 @@ test("a single visible story stays a link and hides the topic tabs", async () =>
 		await rail(page, "source:hn").click();
 		const row = list.locator(".browse-row").filter({ hasText: guide.title });
 		await row.getByRole("link", { name: guide.title, exact: true }).waitFor();
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		assert.equal(await list.getAttribute("role"), "region");
-		await row.getByRole("button", { name: "More", exact: true }).click();
+		await row.click({ button: "right" });
 		assert.equal(await page.getByRole("menuitem", { name: "All coverage", exact: true }).count(), 0);
 		assert.equal(await loadHiddenLinks(page).count(), 0);
 		assert.deepEqual(app.errors, []);
@@ -2327,8 +2322,9 @@ test("right-clicking a link in a topic reports the link and the displayed assign
 			body: { url: guide.url, topic: "Extension permissions", suggestedTopic },
 		})));
 		await list.getByRole("link", { name: guide.title, exact: true }).waitFor();
-		assert(await row.locator(".browse-more").evaluate((button) => button.getRootNode().activeElement === button));
+		assert(await waitFor(() => row.locator(".browse-title-link").evaluate((button) => button.getRootNode().activeElement === button)));
 
+		await page.locator("#app-show-sidebar").click();
 		await rail(page, "collection").click();
 		await list.locator(".browse-row").filter({ hasText: privateVariant.title }).click({ button: "right" });
 		await menu.waitFor();
@@ -2351,7 +2347,7 @@ test("the row menu offers topic reporting to signed-out readers and links to Acc
 		});
 		await page.goto("https://backchnnl.app/");
 		const row = page.locator("#app-list-body .browse-row").filter({ hasText: guide.title });
-		await row.locator(".browse-more").click();
+		await row.click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Report incorrect topic…" }).click();
 		const dialog = page.getByRole("dialog", { name: "Report incorrect topic" });
 		await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -2490,7 +2486,7 @@ test("offline Collection regroups stale automatic assignments while preserving r
 	await withBookmarkTopics(links, async (list, app) => {
 		const group = list.locator('.app-topic-row[data-shared-topic^="reader-story:"]');
 		assert.equal(await group.count(), 1, (await list.locator(".app-topic-name").allTextContents()).join(", "));
-		await group.getByText("43 comments · 2 discussions in 2 links", { exact: true }).waitFor();
+		await group.getByText("43 comments", { exact: true }).waitFor();
 		const editorial = list.locator('[data-shared-topic="story:editorial"]');
 		await editorial.getByText("Access Denied", { exact: true }).waitFor();
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
@@ -2640,16 +2636,16 @@ test("an empty source on a phone leaves the other filter chips tappable", async 
 		page.setDefaultTimeout(5000);
 		await page.goto("https://backchnnl.app/");
 		await showAllFrontPages(page);
-		const pick = async (name) => {
-			await page.locator("#app-rail-interests").tap();
-			await page.locator("#app-list-body .app-interest-card").filter({ has: page.locator(".app-interest-eyebrow", { hasText: name }) }).tap();
+		const pick = async (view) => {
+			await page.locator("#app-show-sidebar").tap();
+			await page.locator(`#app-rail-sources [data-app-view="${view}"]`).tap();
 		};
-		await pick("Lemmy");
+		await pick("source:lemmy");
 		const list = page.locator("#app-list-body");
 		await list.locator(".browse-empty").waitFor();
-		await pick(/Hacker.News/);
+		await pick("source:hn");
 		await list.getByRole("link", { name: guide.title }).waitFor();
-		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).count(), 0);
+		await page.getByRole("tab", { name: "By topic", exact: true }).waitFor({ state: "hidden", timeout: 5000 });
 		await list.getByRole("link", { name: guide.title, exact: true }).tap();
 		await page.locator('#app[data-stage="article"]').waitFor();
 	} finally {
@@ -2700,7 +2696,7 @@ test("Collection finds subjects in unindexed bookmark titles and URL paths witho
 		await expectLinkTitles(list, bookmarks.map(({ title }) => title));
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const archives = topic(list, "Offline Web Archives");
-		await archives.getByText(/in 2 links$/).waitFor();
+		await archives.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		await expectTopicPhoto(archives, /library shelves/i);
 		assert.equal(await list.locator(".app-topic-row").count(), 1);
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
@@ -2739,7 +2735,7 @@ test("Collection matches a saved headline to the exact public topic before alias
 		await list.getByRole("link", { name: additional.title }).waitFor();
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const privacy = topic(list, "Browser privacy");
-		await privacy.getByText(/in 2 links$/).waitFor();
+		await privacy.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		assert.equal(await privacy.count(), 1);
 		await privacy.click();
 		await topicSources(page).getByRole("link", { name: additional.title }).waitFor();
@@ -2782,9 +2778,9 @@ test("Collection groups different wording with cached page metadata and specific
 		await expectLinkTitles(list, bookmarks.map(({ title }) => title));
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const authentication = topic(list, "Authentication");
-		await authentication.getByText(/in 2 links$/).waitFor({ timeout: 5000 });
+		await authentication.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor({ timeout: 5000 });
 		const urbanPlanning = topic(list, /Urban planning/i);
-		await urbanPlanning.getByText(/in 2 links$/).waitFor();
+		await urbanPlanning.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
 		await expectTopicMembers(list, authentication, bookmarks.slice(0, 2).map(({ title }) => title));
@@ -2839,7 +2835,7 @@ test("Unread groups closely matching headlines from different publishers without
 		await expectLinkTitles(list, [first.title, second.title, other.title]);
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const coverage = topic(list, first.title);
-		await coverage.getByText(/in 2 links$/).waitFor({ timeout: 5000 });
+		await coverage.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor({ timeout: 5000 });
 		await expectTopicMembers(list, coverage, [first.title, second.title]);
 		assert.equal(await list.locator(".app-topic-row").count(), 1);
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
@@ -2874,6 +2870,7 @@ test("Front Pages and saved lists reserve topic cards for shared coverage and ke
 		url: "https://publisher" + i + ".example/news/" + i, descendants: i + 1 }));
 	const app = await launchTopics({ status: 503, stored: {
 		"HNewhere:app_browse_topics": true,
+		"HNewhere:app_unread_filters": { "source:hn": false },
 		"HNewhere:frontpage_feed:technology/hn/front/": { timestamp: now * 1000, stories: rows },
 		"HNewhere:frontpage_feed:technology/lemmy/community/technology@lemmy.world": { timestamp: now * 1000, stories: [] },
 		"HNewhere:collected": rows.map((row) => ({ ...row, key: row.url.slice(8), addedAt: now * 1000 })),
@@ -2928,7 +2925,8 @@ test("a published person's name stays available as a filter when the stories des
 		assert.deepEqual(new Set(await list.locator(".browse-title-link").allTextContents()), new Set(rows.map((row) => row.title)));
 		assert.equal(await page.getByRole("tab", { name: "By topic", exact: true }).isVisible(), false);
 		const settings = await openTopicFilters(page);
-		await settings.getByRole("searchbox", { name: "Search topics" }).fill(person.label);
+		await settings.getByRole("button", {name:"Add filter"}).click();
+		await settings.getByRole("searchbox", { name: "Topic or URL" }).fill(person.label);
 		await settings.getByRole("button", { name: "Hide " + person.label, exact: true }).waitFor();
 		assert.deepEqual(app.errors, []);
 	} finally {
@@ -3017,7 +3015,7 @@ test("Topics put separate developments under specific headlines with or without 
 			const expected = [[0, 1, 76], [3, 2, 37], [5, 6, 115]];
 			for (const [lead, other, count] of expected) {
 				const card = topic(list, rows[lead].title);
-				await card.getByText(count + " comments · 2 discussions in 2 links", { exact: true }).waitFor({ timeout: 5000 });
+				await card.getByText(count + " comments", { exact: true }).waitFor({ timeout: 5000 });
 				assert.equal(await list.locator(".app-topic-row").count(), 3);
 				await card.click();
 				await topicHeading(page).getByText(rows[lead].title, { exact: true }).waitFor();
@@ -3082,7 +3080,7 @@ test("Topics gives a shared change of status one headline across differently wor
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
 		assert(titles.slice(0, 3).some((title) => title === headings[0]), headings[0]);
-		await list.getByText("10 comments · 4 discussions in 4 links", { exact: true }).waitFor();
+		await list.getByText("10 comments", { exact: true }).waitFor();
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
 		await expectTopicMembers(list, list.locator(".app-topic-row"), titles.slice(0, 4));
 		await app.page.getByRole("tab", { name: "By link", exact: true }).click();
@@ -3120,7 +3118,7 @@ test("Unread keeps standalone links in their original rows with an empty shared 
 		await list.getByRole("link", { name: football.title }).waitFor();
 		assert(await waitFor(async () => {
 			const linkThumb = await list.locator(".browse-thumb-wrap").first().boundingBox();
-			return linkThumb?.width === 30 && linkThumb.height === 30;
+			return linkThumb?.width === 60 && linkThumb.height === 60;
 		}));
 		for (const { title } of stories) {
 			await list.locator(".browse-row").getByRole("link", { name: title, exact: true }).waitFor();
@@ -3159,7 +3157,8 @@ test("feed tags, communities, and preview descriptions reach the topic classifie
 		assert.equal(await mastodonLink.getByText(/12\+? comments/).count(), 0);
 		assert.equal(await list.locator(".app-topic-row").count(), 0);
 		const settings = await openTopicFilters(page);
-		const search = settings.getByRole("searchbox", { name: "Search topics" });
+		await settings.getByRole("button", {name:"Add filter"}).click();
+		const search = settings.getByRole("searchbox", { name: "Topic or URL" });
 		for (const label of ["Programming", "Animals", "Environment"]) {
 			await search.fill(label);
 			await settings.getByRole("button", { name: "Hide " + label, exact: true }).waitFor();
@@ -3192,9 +3191,9 @@ test("Collection groups corroborated subjects and keeps unrelated repeated words
 		await expectLinkTitles(list, bookmarks.map(({ title }) => title));
 		await page.getByRole("tab", { name: "By topic", exact: true }).click();
 		const latches = topic(list, /Latch/);
-		await latches.getByText(/in 2 links$/).waitFor({ timeout: 5000 });
+		await latches.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor({ timeout: 5000 });
 		const project = topic(list, "acme/magpie");
-		await project.getByText(/in 2 links$/).waitFor();
+		await project.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		assert.equal(await topic(list, "Disclose · Government").count(), 0);
 		assert.equal(await list.locator(".app-topic-row").count(), 2);
 		assert.equal(await list.locator(".browse-title-link").count(), 0);
@@ -3376,7 +3375,7 @@ test("a published status change and newly imported coverage open as one topic wi
 	await withBookmarkTopics(links, async (list) => {
 		assert.deepEqual(await list.locator(".app-topic-name").allTextContents(), [story.label]);
 		const card = list.locator('[data-shared-topic="story:public-announcement"]');
-		await card.getByText(/in 4 links$/).waitFor();
+		await card.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		await card.click();
 		await topicSources(list.page()).getByRole("link", { name: links[3][0], exact: true }).waitFor();
 		assert.deepEqual(new Set(await topicSources(list.page()).locator(".app-topic-source-title").allTextContents()), new Set(links.slice(0, 4).map(([title]) => title)));
@@ -3397,7 +3396,7 @@ test("a status headline covers early reporting and keeps its explanatory follow-
 		const headings = await list.locator(".app-topic-name").allTextContents();
 		assert.equal(headings.length, 1, headings.join(", "));
 		assert.match(headings[0], /^(?:The U\.S\. (?:has |just )?lost|US loses) (?:its )?measles elimination status$/);
-		await list.getByText(/in 5 links$/).waitFor();
+		await list.locator(".app-topic-meta").getByText(/^\d+ comments?$/).waitFor();
 		await list.locator(".app-topic-row").click();
 		await topicSources(list.page()).getByRole("link", { name: links[3][0], exact: true }).waitFor();
 		assert.deepEqual(new Set(await topicSources(list.page()).locator(".app-topic-source-title").allTextContents()), new Set(links.slice(0, 5).map(([title]) => title)));
@@ -3555,7 +3554,7 @@ test("Queue and Collection reunite a cached split edition and keep its read stat
 		await current.waitFor();
 		const labels = await list.locator(".app-topic-name").allTextContents();
 		assert.deepEqual(labels.filter((label) => /CEO/.test(label)), [originalDecision.label], view + " " + labels.join("\n"));
-		await current.getByText("15 comments · 5 discussions in 5 links", { exact: true }).waitFor();
+		await current.getByText("15 comments", { exact: true }).waitFor();
 		await expectTopicStatus(current, "Read");
 		await expectTopicMembers(list, current, decisionReports.map(([title]) => title));
 		assert.equal(new URL(page.url()).searchParams.get("topic"), originalDecision.id);
@@ -3765,11 +3764,9 @@ async function expectTopicStatus(card, status) {
 	await card.waitFor();
 	assert(await waitFor(() => card.evaluate((button, expected) => {
 		if (!button.isConnected || button.getAttribute("aria-description") !== expected) return false;
-		const media = button.querySelector(".app-topic-media");
-		const dot = getComputedStyle(media, "::after");
-		if (expected === "Read") return dot.content === "none" || dot.content === "normal";
-		return dot.content === '\"\"' && parseFloat(dot.width) > 0 && parseFloat(dot.height) > 0 &&
-			dot.backgroundColor !== "rgba(0, 0, 0, 0)" && getComputedStyle(media).overflow === "visible";
+		const dot = getComputedStyle(button, "::before");
+		const visible = dot.backgroundColor !== "rgba(0, 0, 0, 0)";
+		return visible === (expected !== "Read") && parseFloat(dot.flexBasis) === 7 && parseFloat(dot.height) === 7;
 	}, status)), "Expected the topic to display its " + status.toLowerCase() + " status");
 }
 
@@ -3791,7 +3788,7 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 		await group.press("Enter");
 		await expectSourceTitles(page, [guide.title, report.title]);
 		assert.equal(await group.getAttribute("aria-current"), "true");
-		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2");
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		await page.keyboard.press("Escape");
 		await expectTopicStatus(group, "Read");
 		const checkView = async (view, heading) => {
@@ -3806,10 +3803,13 @@ test("opening a topic clears its unread dot across Reader views and reloads whil
 		await checkView("queue", "Queue");
 		await checkView("collection", "Collection");
 		await page.reload();
+		await expectTopicStatus(group, "Read");
+		await page.getByRole("button", { name: "Filter and sort", exact: true }).click();
+		await page.getByRole("menuitemradio", { name: "Unread only", exact: true }).click();
 		await list.getByText("All caught up.", { exact: true }).waitFor();
 		await showAllFrontPages(page);
 		await expectTopicStatus(group, "Read");
-		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2");
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "the Sidebar counts unread links independently of the topic read state");
 		await page.evaluate(() => {
 			const today = Date.now;
 			Date.now = () => today() + 120 * 86_400_000;
@@ -3934,7 +3934,7 @@ test("direct and search visits mark their own topics independently of earlier ar
 		releaseVisit();
 		assert(await waitFor(() => app.store.get("HNewhere:topic_visits")?.[observatory.id]));
 		await showAllFrontPages(page, true);
-		assert(await waitFor(async () => await rail(page, "all").locator(".rail-badge").textContent() === "2"));
+		assert.equal(await rail(page, "all").locator(".rail-badge").textContent(), "2", "reading topics leaves the two unread links in the Sidebar count");
 		assert.deepEqual(app.errors, []);
 	} finally {
 		releaseVisit();
@@ -4067,8 +4067,8 @@ test("Settings lists hidden topics without a leading #", async () => {
 		await page.goto("https://backchnnl.app/");
 		await page.getByRole("button", { name: "Open Backchannel settings" }).click();
 		const settings = page.getByRole("dialog", { name: "Settings" });
-		await settings.getByRole("button", { name: "Filters", exact: true }).click();
-		const chips = settings.locator("#settings-topic-list .settings-topic-chip");
+		await settings.getByRole("button", { name: "Content", exact: true }).click();
+		const chips = settings.locator("#settings-hidden-list .restore-topic");
 		await chips.first().waitFor();
 		assert.deepEqual(await chips.evaluateAll((nodes) => nodes.map((node) => node.textContent.trim())), ["Browser privacy", "Tagged topic"]);
 		assert.deepEqual(app.errors, []);

@@ -7,7 +7,7 @@ const settings = { sources: { hn: true }, frontPageMode: "sources", updateCheck:
 const collectedKey = "HNewhere:collected";
 
 async function beginSelection(page, row) {
-	await row.locator(".browse-more").click();
+	await row.click({ button: "right" });
 	await page.getByRole("menuitem", { name: "Select link", exact: true }).click();
 }
 
@@ -49,7 +49,7 @@ test("Shift-click on row padding enters selection and extends it across the visi
 		await bar.getByText("3 selected", { exact: true }).waitFor();
 		assert(await waitFor(() => bar.evaluate((node) => {
 			const root = node.getRootNode();
-			const bottom = root.getElementById("app-chin").getBoundingClientRect().top;
+			const bottom = root.getElementById("app").getBoundingClientRect().bottom;
 			const bounds = node.getBoundingClientRect();
 			return node.parentElement.id === "app" && bounds.bottom <= bottom && bottom - bounds.bottom <= 20;
 		}), 1500), "the shared selection bar sits just above the desktop footer");
@@ -72,7 +72,7 @@ test("Shift-click on row padding enters selection and extends it across the visi
 	}
 });
 
-test("Right-click opens the same article menu as More, without view names", async () => {
+test("Right-click opens the same article menu as Shift+F10, without view names", async () => {
 	const story = STORIES[7];
 	const key = "framed.example.com/post/8";
 	const app = await launchApp({
@@ -92,18 +92,22 @@ test("Right-click opens the same article menu as More, without view names", asyn
 		for (const [view, section, action] of [["all", "Front Pages", "Hide"], ["queue", "Queue", "Unqueue"], ["collection", "Collection", "Remove"]]) {
 			await page.locator(`#app-rail [data-app-view="${view}"]`).click();
 			const row = page.locator("#app-list-body .browse-row").filter({ has: page.getByRole("link", { name: story.title, exact: true }) });
-			const more = row.locator(".browse-more");
+			const more = row.locator(".browse-title-link");
 			await more.waitFor();
 			assert.equal(await more.getAttribute("aria-controls"), "app-row-menu", view);
 			assert.equal(await more.getAttribute("aria-expanded"), "false", view);
-			await more.click();
+			await more.press("Shift+F10");
 			const menu = page.locator("#app-row-menu");
 			await menu.waitFor();
 			assert.equal(await more.getAttribute("aria-expanded"), "true", view);
 			const items = await menu.getByRole("menuitem").allTextContents();
+			assert.equal(await menu.locator('[role="menuitem"] svg').count(), items.length);
 			assert.deepEqual(items.slice(0, 3), ["Open", "Open in new tab", action], view);
 			assert.deepEqual(items.slice(-2), ["Copy link", "Select link"], view);
-			assert.equal(await menu.getByRole("separator").count(), 2);
+			const report = menu.getByRole("menuitem", { name: "Report incorrect topic…" });
+			assert.equal(await menu.getByRole("separator").count(), 2 + await report.count());
+			if (await report.count()) assert(await report.evaluate(item =>
+				[item.previousElementSibling, item.nextElementSibling].every(node => node.matches('[role="separator"]'))));
 			await menu.getByRole("menuitem", { name: action, exact: true }).waitFor();
 			assert.equal(await menu.getByRole("menuitem", { name: /^(un)?watch$/i }).count(), 0);
 			await page.keyboard.press("Escape");
@@ -143,7 +147,10 @@ test("The toolbar selection button starts empty, reuses row selection, and exits
 		await rows.nth(1).waitFor();
 		assert(await toggle.evaluate((node) => Boolean(node.closest("#app-list .app-pane-actions") && node.querySelector("svg"))));
 		assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+		assert.equal(await toggle.locator("svg circle").count(), 2);
 		await toggle.click();
+		assert.equal(await toggle.getAttribute("title"), "Done");
+		assert.equal(await toggle.locator("svg circle").count(), 0);
 		const first = rows.first().getByRole("checkbox");
 		await first.waitFor();
 		assert.equal(await toggle.getAttribute("aria-pressed"), "true");
@@ -197,7 +204,7 @@ test("Unqueue immediately removes each row and updates the Queue badge and empty
 		const body = page.locator("#app-list-body");
 		for (const [index, story] of stories.entries()) {
 			const row = body.locator(".browse-row.app-row").filter({ has: page.getByRole("link", { name: story.title, exact: true }) });
-			await row.locator(".browse-more").click();
+			await row.click({ button: "right" });
 			await page.getByRole("menuitem", { name: "Unqueue", exact: true }).click();
 			const remaining = stories.length - index - 1;
 			assert(await waitFor(() => app.store.get("HNewhere:queue").length === remaining, 2000));
@@ -226,10 +233,10 @@ test("returning to Unread on a phone removes the link just read", async () => {
 		const list = page.locator("#app-list-body");
 		const article = list.getByRole("link", { name: first.title, exact: true });
 		const next = list.getByRole("link", { name: second.title, exact: true });
-		const unread = page.getByRole("button", { name: "Unread only", exact: true });
+		const unread = page.getByRole("button", { name: "Filter and sort", exact: true });
 		await page.goto(url);
 		await next.waitFor();
-		assert.equal(await unread.getAttribute("aria-pressed"), "true");
+		assert.equal(await unread.getAttribute("data-unread"), "true");
 		await article.tap();
 		await page.locator('#app[data-stage="article"]:not([data-moving])').waitFor();
 		assert(await waitFor(() => app.store.get("HNewhere:seen_comments")?.[`hn:${first.id}`] > 0));
@@ -260,7 +267,7 @@ test("an article read in Reader stays out of Unread when the same link is repost
 		page.setDefaultTimeout(5000);
 		const list = page.locator("#app-list-body");
 		const link = (story) => list.getByRole("link", { name: story.title, exact: true });
-		const unread = page.getByRole("button", { name: "Unread only", exact: true });
+		const unread = page.getByRole("button", { name: "Filter and sort", exact: true });
 		await page.goto(url);
 		await link(first).click();
 		assert(await waitFor(() => app.store.get("HNewhere:seen_comments")?.[`hn:${first.id}`] > 0));
@@ -268,9 +275,10 @@ test("an article read in Reader stays out of Unread when the same link is repost
 		app.store.set(feedKey, feed(repost));
 		await page.reload();
 		await link(second).waitFor();
-		assert.equal(await unread.getAttribute("aria-pressed"), "true");
+		assert.equal(await unread.getAttribute("data-unread"), "true");
 		assert.equal(await link(repost).count(), 0);
 		await unread.click();
+		await page.getByRole("menuitemradio", { name: "All items", exact: true }).click();
 		await link(repost).waitFor();
 		assert.equal(app.store.get("HNewhere:seen_comments")[`hn:${repost.id}`], undefined, "the new discussion has its own comment history");
 		assert.deepEqual(app.errors, []);
@@ -309,6 +317,48 @@ test("marking selected Unread articles read leaves another article unread", asyn
 	}
 });
 
+test("hiding selected links takes them out together and one undo brings them back", async () => {
+	const [first, second, other, earlier] = STORIES.slice(7, 11);
+	const hiddenKey = "HNewhere:hidden_stories";
+	const key = (story) => new URL(story.url).hostname + new URL(story.url).pathname;
+	const hiddenEarlier = { key: key(earlier), title: earlier.title, url: earlier.url, site: "", source: "hn", hiddenAt: 1700000000000 };
+	const app = await launchApp({ sharedStore: true, settings, values: { [hiddenKey]: [hiddenEarlier] } });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(5000);
+		await page.goto(url);
+		await page.locator("#app-list-sync").click();
+		const rows = page.locator("#app-list-body .browse-row");
+		const row = (story) => rows.filter({ has: page.getByRole("link", { name: story.title, exact: true }) });
+		await row(other).waitFor();
+		assert.equal(await row(earlier).count(), 0);
+		await beginSelection(page, row(first));
+		await row(second).getByRole("checkbox").check();
+		await selectionBar(page).getByRole("button", { name: "Actions" }).click();
+		const menu = page.getByRole("menu", { name: "Selected link actions" });
+		assert.deepEqual(await menu.locator(":scope > *").evaluateAll((items) => items.map((item) => item.getAttribute("role") === "separator" ? "separator" : item.textContent)), [
+			"Mark selected as read", "separator", "Hide selected", "Add selected to queue",
+		]);
+		await menu.getByRole("menuitem", { name: "Hide selected", exact: true }).click();
+		await row(first).waitFor({ state: "hidden" });
+		await row(second).waitFor({ state: "hidden" });
+		await selectionBar(page).waitFor({ state: "hidden" });
+		assert(await row(other).isVisible());
+		const keys = () => app.store.get(hiddenKey).map((entry) => entry.key).sort();
+		assert.deepEqual(keys(), [first, second, earlier].map(key).sort());
+		const toast = page.locator("#toast");
+		assert.match(await toast.textContent(), /^2 articles hidden from Front\sPages/);
+		await toast.getByRole("button", { name: "undo" }).click();
+		await row(first).waitFor();
+		await row(second).waitFor();
+		assert.deepEqual(app.store.get(hiddenKey), [hiddenEarlier], "undo restores only the links it hid");
+		assert.equal(await row(earlier).count(), 0);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
 test("Mark all as read stays available during selection and includes unselected links", async () => {
 	for (const phone of [false, true]) {
 		const app = await launchApp({
@@ -319,7 +369,7 @@ test("Mark all as read stays available during selection and includes unselected 
 			const { page } = app;
 			page.setDefaultTimeout(4000);
 			await page.goto(url);
-			const heading = page.locator("#app-list-heading-button");
+			const filter = page.locator("#app-heading-unread-filter");
 			if (phone) {
 				await page.evaluate(() => {
 					const request = window.__gmXHR;
@@ -328,16 +378,14 @@ test("Mark all as read stays available during selection and includes unselected 
 						? ready.then(() => request(options)) : request(options);
 				});
 				await showAllFrontPages(page);
-				await heading.click();
-				await page.getByRole("menuitem", { name: "Sync", exact: true }).click();
+				await page.locator("#app-show-sidebar").click();
+				await page.locator("#app-list-sync").click();
+				await page.touchscreen.tap(page.viewportSize().width - 8, 160);
+				await page.locator("#app-rail").waitFor({state:"hidden"});
 			} else {
 				await page.locator("#app-list-sync").click();
 			}
-			if (phone) {
-				assert.equal(await page.getByRole("button", { name: "Select links", exact: true }).count(), 0);
-				await heading.click();
-			}
-			const select = page.getByRole(phone ? "menuitem" : "button", { name: "Select links", exact: true });
+			const select = page.getByRole("button", { name: "Select links", exact: true });
 			if (phone) {
 				assert(await select.isDisabled());
 				await page.evaluate(() => window.finishFrontPage());
@@ -348,7 +396,7 @@ test("Mark all as read stays available during selection and includes unselected 
 			await checkbox(selected).check();
 			assert.equal(await checkbox(unselected).isChecked(), false);
 			await selectionBar(page).getByText("1 selected", { exact: true }).waitFor();
-			if (phone) await heading.click();
+			if (phone) await filter.click();
 			await page.getByRole(phone ? "menuitem" : "button", { name: "Mark all as read", exact: true }).click();
 			assert(await waitFor(() => app.store.get("HNewhere:seen_comments")?.[`hn:${unselected.id}`] > 0));
 			if (phone) {
@@ -378,22 +426,21 @@ test("Collection selection works on a phone and applies actions only to selected
 		const { page } = app;
 		page.setDefaultTimeout(5000);
 		await page.goto(url);
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="collection"]').click();
 		const rows = page.locator("#app-list-body .reader-collection-row");
 		const row = (number) => rows.filter({ has: page.getByRole("link", { name: `Saved link ${number}`, exact: true }) });
 		const filter = page.getByRole("button", { name: "Filter and sort Collection" });
 		await filter.waitFor();
-		assert.equal(await page.getByRole("button", { name: "Select links", exact: true }).count(), 0);
-		await page.locator("#app-list-heading-button").tap();
-		await page.getByRole("menuitem", { name: "Select links", exact: true }).tap();
+		await page.getByRole("button", { name: "Select links", exact: true }).tap();
 		await row(1).getByRole("checkbox").check();
 		await row(2).getByRole("checkbox").check();
 		const bar = selectionBar(page);
 		assert(await waitFor(() => bar.evaluate((node) => {
-			const rail = node.getRootNode().getElementById("app-rail").getBoundingClientRect();
+			const search = node.getRootNode().getElementById("app-search");
 			const bounds = node.getBoundingClientRect();
-			return bounds.bottom <= rail.top && rail.top - bounds.bottom <= 20 && bounds.x >= 0 && bounds.right <= innerWidth;
-		}), 1500), "the phone bar fits just above the bottom navigation");
+			return !search.getClientRects().length && bounds.bottom <= innerHeight && innerHeight - bounds.bottom <= 20 && bounds.x >= 0 && bounds.right <= innerWidth;
+		}), 1500), "the phone bar replaces Search and floats above the bottom edge");
 		await bar.getByRole("button", { name: "Actions" }).click();
 		const menu = page.getByRole("menu", { name: "Selected link actions" });
 		const barBounds = await bar.boundingBox();
@@ -405,8 +452,10 @@ test("Collection selection works on a phone and applies actions only to selected
 		assert(app.store.get(collectedKey)[0].seenAt >= when);
 		assert.equal(app.store.get(collectedKey)[2].seenAt, undefined);
 		await beginSelection(page, row(1));
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="all"]').click();
 		await selectionBar(page).waitFor({ state: "hidden" });
+		await page.locator('#app-show-sidebar').tap();
 		await page.locator('#app-rail [data-app-view="collection"]').click();
 		assert.equal(await rows.getByRole("checkbox").count(), 0);
 	} finally {
@@ -431,7 +480,7 @@ test("All, source, and topic views offer the same selection mode and keyboard ex
 			await selectionBar(page).getByText("1 selected", { exact: true }).waitFor();
 			await row.getByRole("checkbox").press("Escape");
 			await selectionBar(page).waitFor({ state: "hidden" });
-			assert(await row.locator(".browse-more").evaluate((button) => button.getRootNode().activeElement === button));
+			assert(await row.locator(".browse-title-link").evaluate((button) => button.getRootNode().activeElement === button));
 		}
 	} finally {
 		await app.browser.close();
@@ -461,8 +510,9 @@ test("a selected article can still be queued after it rolls off the refreshed fe
 		await row(second).getByRole("checkbox").check();
 		refreshed = true;
 		await sync.click();
-		await row(first).waitFor({ state: "detached" });
-		await row(second).waitFor();
+		assert(await waitFor(() => app.store.get("HNewhere:frontpage_feed:/hn/front/")?.stories?.length === 1));
+		assert(await row(first).getByRole("checkbox").isChecked());
+		assert(await row(second).getByRole("checkbox").isChecked());
 		await selectedAction(page, "Add selected to queue");
 		assert(await waitFor(() => app.store.get("HNewhere:queue")?.length === 2));
 		assert.deepEqual(app.store.get("HNewhere:queue").map((entry) => entry.url).sort(), [first.url, second.url].sort());
@@ -501,6 +551,79 @@ test("sharing from Collection previews only the selected rows and preserves sele
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await bar.getByText("2 selected", { exact: true }).waitFor();
 		assert(await share.evaluate((button) => button.getRootNode().activeElement === button));
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Front Pages keeps its links after eight days without opening Reader", { timeout: 45000 }, async () => {
+	const prefix = "HNewhere:frontpage_feed:";
+	const [listed, earlier, current] = STORIES.slice(7, 10).map(story => ({ ...story, source: "hn", descendants: story.comments }));
+	const daysAgo = days => Date.now() - days * 86400000;
+	const app = await launchApp({
+		topHosts: ["backchnnl.app", new URL(STORIES[0].url).hostname], sharedStore: true, settings: { ...settings, linkRetentionDays: 30 },
+		values: {
+			"HNewhere:last_sweep": 0,
+			[prefix + "/hn/front/"]: { timestamp: daysAgo(8), lastSuccessAt: daysAgo(8), stories: [listed], history: [{ story: earlier, lastListed: daysAgo(20) }] },
+			[prefix + "/lobsters/front/"]: { timestamp: daysAgo(31), stories: [] },
+		},
+		responses: [{ match: url => url === "https://news.ycombinator.com/news", text: frontPageHTML([current]) }],
+	});
+	try {
+		const { page, store } = app;
+		await page.goto(STORIES[0].url);
+		assert(await waitFor(() => !store.has(prefix + "/lobsters/front/"), 25000), "the daily clean-up removes a feed unused for more than 30 days");
+		await page.goto(url);
+		await showAllFrontPages(page);
+		const shows = story => page.locator("#app-list-body").getByRole("link", { name: story.title, exact: true }).waitFor({ timeout: 6000 });
+		await shows(listed);
+		await shows(earlier);
+		await page.locator("#app-list-sync").click();
+		await shows(current);
+		await shows(listed);
+		await shows(earlier);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
+test("Front Pages keeps read and unread links through refresh and reload", async () => {
+	const key = "HNewhere:frontpage_feed:/hn/front/";
+	const [read, unread, current] = STORIES.slice(7, 10).map(story => ({ ...story, source: "hn", descendants: story.comments }));
+	const app = await launchApp({
+		sharedStore: true, settings,
+		values: { [key]: {
+			timestamp: Date.now(), stories: [read, unread, { ...current, title: "Original title" }],
+			history: [{ story: { ...STORIES[10], source: "hn" }, lastListed: Date.now() - 31 * 86400000 }],
+		} },
+		responses: [{ match: url => url === "https://news.ycombinator.com/news", text: frontPageHTML([current]) }],
+	});
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(4500);
+		const list = page.locator("#app-list-body");
+		const link = story => list.getByRole("link", { name: story.title, exact: true });
+		await page.goto(url);
+		await link(read).click();
+		assert(await waitFor(() => app.store.get("HNewhere:seen_comments")?.["hn:" + read.id] > 0));
+		await page.locator("#app-list-sync").click();
+		await link(current).waitFor();
+		for (const reload of [false, true]) {
+			if (reload) await page.reload();
+			await showAllFrontPages(page);
+			await link(current).waitFor();
+			await link(read).waitFor();
+			assert.equal(await link(STORIES[10]).count(), 0);
+			assert.equal(await link(read).count(), 1);
+			assert.equal(await link(unread).count(), 1);
+			assert.equal(await list.getByText("Original title", { exact: true }).count(), 0);
+			await link(current).click();
+			await showAllFrontPages(page, true);
+			await link(unread).waitFor();
+			await link(read).waitFor({ state: "detached" });
+		}
+		assert.deepEqual(app.errors, []);
 	} finally {
 		await app.browser.close();
 	}

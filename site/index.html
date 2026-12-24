@@ -895,7 +895,7 @@
   <a
     class="song-button"
     id="songButton"
-    href="https://raw.githubusercontent.com/twalichiewicz/Backchannel/refs/heads/main/HNewhere.user.js"
+    href="https://raw.githubusercontent.com/Triglavis/Backchannel/refs/heads/main/HNewhere.user.js"
   >
     Install Backchannel
   </a>
@@ -906,7 +906,7 @@
     <a
       class="github-button"
       id="githubButton"
-      href="https://github.com/twalichiewicz/Backchannel#install"
+      href="https://github.com/Triglavis/Backchannel#install"
     >
       Learn more
     </a>
@@ -980,16 +980,16 @@
       <span>&copy; 2026 <a href="https://triglavis.com/">Triglavis&nbsp;LLC</a></span>
     </span>
     <span class="chin-side">
-      <a class="chin-link" href="https://github.com/twalichiewicz/Backchannel">GitHub</a>
+      <a class="chin-link" href="https://github.com/Triglavis/Backchannel">GitHub</a>
       <a class="chin-link" href="#privacy" data-privacy aria-expanded="false" aria-controls="privacy">Privacy</a>
-      <a class="chin-install" href="https://raw.githubusercontent.com/twalichiewicz/Backchannel/refs/heads/main/HNewhere.user.js" data-backchannel-promo>Install</a>
+      <a class="chin-install" href="https://raw.githubusercontent.com/Triglavis/Backchannel/refs/heads/main/HNewhere.user.js" data-backchannel-promo>Install</a>
     </span>
   </div>
   <div class="privacy-drawer" id="privacy">
     <div class="privacy-scroll" role="region" aria-label="Privacy policy" tabindex="-1">
       <div class="privacy-body">
         <h2>Privacy</h2>
-        <p class="privacy-meta">Triglavis&nbsp;LLC &middot; backchnnl.app &middot; Last updated 24 November 2026</p>
+        <p class="privacy-meta">Triglavis&nbsp;LLC &middot; backchnnl.app &middot; Last updated 23 December 2026</p>
 
         <h3>What this site collects</h3>
         <p>The promotional page uses no cookies, analytics, tracking pixels or third-party scripts. <strong>Cloudflare</strong> hosts Backchannel, handles network requests, and records operational logs.</p>
@@ -998,17 +998,18 @@
         <p>Account&nbsp;sync and diagnostic sharing are optional.</p>
         <ul>
           <li>Your settings, queue, Collection, votes, notes, hidden sites and the comments you have seen are saved in your userscript manager on this device.</li>
-          <li>If you set up Account&nbsp;sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key stays on your devices.</li>
-          <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. A link you open in the reader from Mastodon's front page is looked up on mastodon.social by its address. A source you have turned off is asked nothing.</li>
-          <li>Backchannel checks saved Collection links for new discussion through Hacker&nbsp;News, Bluesky's link index and the Reddit archive, when those sources are on. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it.</li>
-          <li>Reader downloads a public topic index and matches links on your device. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics&nbsp;Worker uses public publisher material for the brief. If a brief is empty, Reader may request previews directly from the linked publishers. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia and image credits on Wikimedia&nbsp;Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
+          <li>If you set up Account&nbsp;sync, Backchannel uploads an encrypted copy of your settings, reading queue, saved items and notes to Cloudflare, which holds that copy and the one before it. The service stores your passkey's public credential, session records, and browser and platform labels for linked devices. Backchannel stores your verified recovery email, uses it to label new passkeys, and sends verification and recovery codes through Cloudflare. Your recovery key leaves your devices only as a copy encrypted with your passkey.</li>
+          <li>To find discussions, it asks each source you have turned on about the page you are on. Most are told its address; Lobsters and Mastodon's search are told only its domain. When Reddit cannot be asked directly, an independent archive of Reddit is told the address instead. A page that Mastodon's front page listed is looked up on mastodon.social by its address when you open it. A source you have turned off is not asked about any page.</li>
+          <li>Without an account, Backchannel asks X only about posts the page itself links to. If you sign in to X from Backchannel, a temporary tab searches for the page's address using that session. Backchannel checks public posts and shortened links with X. On a Mac, iPhone or iPad, the web Reader can also send the platform name to backchnnl.app to check for an app download.</li>
+          <li>Backchannel checks saved Collection links for new discussion through Hacker&nbsp;News, Bluesky's link index and the Reddit archive, when those sources are on. When a check finds something new, every source you have turned on is asked about that page. Background checks omit fragments, tracking parameters and save dates. Imported bookmarks, previously unwatched links and links with other query parameters are looked up when you open them. Remove a page from Collection to stop checking it, or turn off notifications for watched items to stop all checks.</li>
+          <li>Reader downloads a public topic index and matches links on your device. Reader and the Sidebar also download a public placement file to place links and the page you are on in their topics and events, and Best downloads a public file of comment grades. Both files are the same for everyone, and nothing about the page or discussion you open is sent to Backchannel. Opening a published topic sends its public topic ID to Backchannel for a shared brief. The Topics&nbsp;Worker uses public publisher material for the brief. Reader may request previews directly from linked publishers for public Timeline rows, empty briefs and pages in your Collection that have no preview yet. For YouTube links, Reader may request a thumbnail and a missing title from YouTube using the video ID. Imported bookmarks marked for preview on open use saved metadata until you open the bookmark. Topics based only on your own links are assembled on your device. Reader can look up a topic subject on Wikipedia, even with Wikipedia turned off, and image credits on Wikimedia&nbsp;Commons. Reader loads photos from the hosts named by cited publishers and from Wikimedia without a referrer. Those hosts can see the request and any cookies sent by your browser.</li>
           <li>When you submit a topic report, Reader gets a five-minute reporting credential from Backchannel&nbsp;Accounts. Older Reader and Account versions use your session for this request. Backchannel stores the link without its query or fragment, the displayed topic, your suggestion, and a hashed account identifier for internal review. Reports expire after 90 days and are queued for removal when you delete your account.</li>
-          <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker&nbsp;News</strong> can tell who you are. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
+          <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker&nbsp;News</strong> can tell who you are, and so can <strong>X</strong> once you sign in to it from Backchannel. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
           <li>Voting and replying happen in a window on that source's own site, using the session you already have there.</li>
-          <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, the script fetches it once, without cookies, to see whether it can be shown there and, if not, to show its text.</li>
-          <li>Enhanced&nbsp;PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you.</li>
+          <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, or you choose Reader View, the script fetches it once, without cookies, to see whether it can be shown there or to show its text. If that copy has too little text, Reader View reads the text from the page you have open, on your device.</li>
+          <li>Enhanced&nbsp;PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong> along with any fonts and decoders a PDF needs. Those requests carry nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
         </ul>
-        <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/twalichiewicz/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+        <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/Triglavis/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 
         <h3>Optional diagnostics</h3>
         <p>If you choose to share diagnostics, Reader sends reliability reports to help us find slow or failed refreshes, discussion loads, and Account syncs. Each report contains the Backchannel version, operation, outcome, approximate duration, and the source name when relevant. Reports exclude account and device identifiers, email addresses, article URLs, searches, notes, and comment content. Cloudflare handles these requests and records operational logs. It retains the diagnostic reports for three months.</p>
@@ -1019,7 +1020,7 @@
         <p>Turn any source off in Settings, or hide Backchannel on any site. Removing the script or clearing your userscript manager's data removes the local copy. Delete account in Settings → Account removes the active account and synced data. Cloudflare database backups may retain earlier copies for up to 30 days.</p>
 
         <h3>Changes</h3>
-        <p>This policy changes in the open, alongside the code, and the date above moves with it. Questions go to <a href="https://github.com/twalichiewicz/Backchannel/issues">GitHub issues</a>.</p>
+        <p>This policy changes in the open, alongside the code, and the date above moves with it. Questions go to <a href="https://github.com/Triglavis/Backchannel/issues">GitHub issues</a>.</p>
       </div>
     </div>
   </div>

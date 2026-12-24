@@ -74,23 +74,32 @@ async function sidebarSurface({story,colorScheme,theme='auto'}){
     await app.page.locator('#comments-content .comment[data-comment-id] .text').first().waitFor();
     assert.deepEqual(app.errors,[]);
     assert.deepEqual(app.consoleMessages,[]);
-    return await surface(app);
+    const result=await surface(app);
+    result.background=await app.page.locator('#panel').evaluate(panel=>{
+      const chip=document.createElement('span');
+      chip.style.backgroundColor='var(--bg)';
+      panel.append(chip);
+      const color=getComputedStyle(chip).backgroundColor;
+      chip.remove();
+      return color;
+    });
+    return result;
   }finally{await app.browser.close()}
 }
 
 for(const {story,colorScheme,name,bg} of [
   {story:DARK_STORY,colorScheme:'light',name:'dark article on a light system',bg:'rgb(23, 43, 58)'},
   {story:LIGHT_STORY,colorScheme:'dark',name:'light article on a dark system',bg:'rgb(248, 234, 211)'},
-])test(`Reader Discussion Auto matches Sidebar for a ${name}`,{timeout:25000},async()=>{
-  const expected=await sidebarSurface({story,colorScheme});
+])test(`Reader Discussion Auto matches Reader for a ${name}`,{timeout:25000},async()=>{
   const app=await launch({colorScheme});
   try{
+    const expected=await surface(app);
     const before=await chrome(app);
     await openStory(app,story);
     const messages=await app.page.evaluate(()=>window.__discussionThemeMessages);
     assert(messages.some(message=>message.url===story.url&&message.look?.bg===bg),'the real article frame sends its computed page palette');
-    assert.deepEqual(await surface(app),expected,'the visible Discussion uses the same palette as Sidebar');
-    assert.deepEqual(await chrome(app),before,'article matching is local to Discussion; rail, list, Settings and page chrome keep their theme');
+    assert.deepEqual(await surface(app),expected,'Discussion keeps the system palette');
+    assert.deepEqual(await chrome(app),before,'the entire Reader keeps its theme');
     assert.deepEqual(app.errors,[]);
     assert.deepEqual(app.consoleMessages,[]);
   }finally{await app.browser.close()}
@@ -122,9 +131,7 @@ test('Reader clears the previous article theme before loading another article an
   try{
     const fallback=await surface(app);
     await openStory(app,LIGHT_STORY);
-    const light=await surface(app);
-    const dark=await sidebarSurface({story:DARK_STORY,colorScheme:'dark'});
-    assert.notEqual(light.background,dark.background,'the first article has its light palette before navigation');
+    assert.deepEqual(await surface(app),fallback);
     await app.context.route(DARK_STORY.url,async route=>{
       await new Promise(resolve=>{app.releaseArticle=resolve});
       await route.fulfill({status:200,contentType:'text/html',body:pages[DARK_STORY.url].html});
@@ -141,41 +148,41 @@ test('Reader clears the previous article theme before loading another article an
     assert(await waitFor(()=>Boolean(app.releaseArticle),3000));
     app.releaseArticle();
     assert(await waitFor(async()=>await app.page.locator('#app-article-body').getAttribute('data-mode')==='frame-agent',10000));
-    assert.deepEqual(await surface(app),dark,'the new active frame determines the final Discussion palette');
+    assert.deepEqual(await surface(app),fallback,'the active frame cannot override the Reader palette');
     assert.deepEqual(app.errors,[]);
     assert.deepEqual(app.consoleMessages,[]);
   }finally{app.releaseArticle?.();await app.browser.close()}
 });
 
-test('Reader Auto keeps following a known article when the OS theme changes',{timeout:20000},async()=>{
-  const expected=await sidebarSurface({story:DARK_STORY,colorScheme:'light'});
+test('Reader Auto updates Discussion when the OS theme changes',{timeout:20000},async()=>{
+  const expected=await sidebarSurface({story:DARK_STORY,colorScheme:'dark',theme:'dark'});
+  const light=await sidebarSurface({story:LIGHT_STORY,colorScheme:'light',theme:'light'});
   const app=await launch({colorScheme:'dark'});
   try{
     await openStory(app,DARK_STORY);
     assert.deepEqual(await surface(app),expected);
     await app.page.emulateMedia({colorScheme:'light'});
     assert(await waitFor(async()=>await app.page.evaluate(()=>!document.querySelector('[data-hnewhere-app]').classList.contains('hnewhere-dark')),3000),'the app theme responds to the OS change');
-    assert.deepEqual(await surface(app),expected,'the Discussion continues matching the article while the rest of the app responds to the OS');
+    assert.deepEqual(await surface(app),light,'Discussion changes with the rest of Reader');
     assert.deepEqual(app.errors,[]);
     assert.deepEqual(app.consoleMessages,[]);
   }finally{await app.browser.close()}
 });
 
-test('fetched Reader article Discussion follows its displayed Paper and Night choices',{timeout:25000},async()=>{
-  const dark=await sidebarSurface({story:DARK_STORY,colorScheme:'light'});
-  const light=await sidebarSurface({story:LIGHT_STORY,colorScheme:'light'});
+test('Paper and Night only change the extracted article',{timeout:25000},async()=>{
   const app=await launch({colorScheme:'light'});
   try{
     const before=await chrome(app);
+    const light=await surface(app);
     await openStory(app,READER_STORY,'reader');
     assert.equal(await app.page.locator('.bc-reader').count(),1,'the refused frame becomes the shipped extracted article reader');
     assert.deepEqual(await surface(app),light,'Auto Paper uses the light Sidebar palette');
     await app.page.locator('#app-view-toggle').click();
     await app.page.locator('[data-reader-page="night"]').click();
     assert.equal(await app.page.locator('.app-reader-scroll').evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(18, 18, 18)','the article actually changes to Night');
-    assert.deepEqual(await surface(app),dark,'Discussion follows the displayed Night page');
+    assert.deepEqual(await surface(app),light,'Discussion keeps the light Reader colors on Night pages');
     await app.page.locator('[data-reader-page="paper"]').click();
-    assert.deepEqual(await surface(app),light,'returning to Paper clears the dark Discussion palette');
+    assert.deepEqual(await surface(app),light,'returning to Paper keeps the light Discussion palette');
     assert.deepEqual(await chrome(app),before);
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}

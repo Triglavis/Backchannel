@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HNewhere favorite surface tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { userscriptFixture } from "./userscript-fixture.mjs";
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = userscriptFixture(source, `
+	const link = "https://example.com/an-article?utm_source=fixture";
+	openPageContext = () => ({ link, title: "An article", site: "example.com", addresses: [link] });
+	return {
+		mountSidebarPageSave, renderBrowseRow, normalizeURL, link,
+		inReader(on) { appState = on ? {} : null; },
+	};
+`);
+
+const lines = [];
+let failed = 0;
+const check = (name, ok, detail = "") => {
+	if (!ok) failed++;
+	lines.push(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : "\n        " + detail}`);
+};
+
+const header = document.createElement("div");
+const shadow = header.attachShadow({ mode: "open" });
+shadow.innerHTML = '<div id="sidebar-article-actions"></div>';
+H.mountSidebarPageSave(shadow);
+const fave = shadow.getElementById("sidebar-save-page");
+check("the Sidebar header offers Save to Collection",
+	fave?.getAttribute("aria-label") === "Save to Collection" && fave.classList.contains("app-head-icon"));
+check("the save control reflects the unsaved state", fave?.getAttribute("aria-pressed") === "false");
+check("the save key is the canonical page address",
+	fave?.dataset.saveKey === "example.com/an-article" && fave.dataset.saveKey === H.normalizeURL(H.link),
+	fave?.dataset.saveKey);
+check("the save carries the page title and site",
+	fave?.dataset.saveTitle === "An article" && fave?.dataset.saveSite === "example.com");
+check("the save carries the page URL and kind",
+	fave?.dataset.saveUrl === H.link && fave?.dataset.saveKind === "discussion");
+check("the click handler can find it", Boolean(fave?.dataset.itemActionId));
+
+// --- browse rows, every source ---
+
+const row = (source, options = {}) => {
+	const list = document.createElement("div");
+	H.renderBrowseRow(
+		{ id: "s1", key: source + ":s1", source, url: "https://example.com/a",
+		  title: "A story", site: "example.com", score: 10, by: "someone",
+		  time: 1, descendants: 3 },
+		list, 1, options,
+	);
+	return list.querySelector(".browse-row");
+};
+
+for (const source of ["hn", "reddit", "bsky", "lobsters", "mastodon", "lemmy", "wikipedia"]) {
+	const button = row(source).querySelector('[data-item-action="save"]');
+	check(`a ${source} row offers favorite`, Boolean(button),
+		row(source).querySelector(".story-meta")?.textContent.trim());
+	check(`a ${source} row keys it source:id`,
+		button?.dataset.saveKey === `${source}:s1`, button?.dataset.saveKey);
+}
+
+check("no row offers flag", !/flag/.test(row("hn").innerHTML + row("bsky").innerHTML));
+
+check("no row offers watch; favorite is how a page joins the Collection", (() => {
+	const r = row("bsky", { inQueue: true });
+	return !r.querySelector(".browse-watch-link") && !/\bwatch\b/.test(r.querySelector(".story-meta").textContent) &&
+		Boolean(r.querySelector('[data-item-action="save"]'));
+})(), row("bsky", { inQueue: true }).querySelector(".story-meta")?.textContent.trim());
+
+// --- the two row kinds that are a page rather than a discussion ---
+
+const rowKey = (story, options = {}) => {
+	const list = document.createElement("div");
+	H.renderBrowseRow(story, list, 1, options);
+	return list.querySelector('[data-item-action="save"]')?.dataset.saveKey;
+};
+
+// A row for an entry in HNewhere:notes_index: no source,
+// and an id that is the notes storage key.
+const NOTED = {
+	id: "HNewhere:notes:url:example.com/an-article",
+	key: "HNewhere:notes:url:example.com/an-article",
+	source: "",
+	url: "https://example.com/an-article",
+	title: "An article",
+	site: "example.com",
+	time: 1,
+	descendants: 0,
+	noteCount: 2,
+};
+
+// A row for a page with no discussion of its own.
+const PAGE_ROW = {
+	id: "example.com/an-article",
+	key: "example.com/an-article",
+	source: "",
+	url: "https://example.com/an-article",
+	title: "An article",
+	site: "example.com",
+	time: 1,
+	descendants: 0,
+};
+
+check("a noted row is not keyed as a Hacker News item",
+	rowKey(NOTED, { noted: true }) === "example.com/an-article",
+	rowKey(NOTED, { noted: true }));
+
+check("a page row is not keyed as a Hacker News item",
+	rowKey(PAGE_ROW, {}) === "example.com/an-article",
+	rowKey(PAGE_ROW, {}));
+
+check("a noted row, a page row and the Sidebar header save to the same page",
+	fave?.dataset.saveKey === rowKey(NOTED, { noted: true }) &&
+	fave?.dataset.saveKey === rowKey(PAGE_ROW, {}));
+
+// A real discussion keeps its own key: two sources can carry the same page.
+check("a discussion row is still keyed on its source and id",
+	rowKey({ id: "s1", source: "bsky", url: "https://example.com/an-article",
+	         title: "A story", site: "example.com", time: 1, descendants: 3 }) === "bsky:s1");
+
+// --- a row that is a piece of writing rather than a headline ---
+
+const built = (story, options = {}) => {
+	const list = document.createElement("div");
+	H.renderBrowseRow(story, list, "rank" in options ? options.rank : 1, options);
+	const row = list.querySelector(".browse-row");
+	return {
+		row,
+		rank: row.querySelector(".browse-rank").textContent.trim(),
+		title: row.querySelector(".browse-title-link").textContent.trim(),
+		quoted: row.querySelector(".browse-quote") !== null,
+		meta: row.querySelector(".story-meta").textContent.replace(/\s+/g, " ").trim(),
+	};
+};
+
+const COMMENT = {
+	id: "c9",
+	key: "bsky:c9",
+	source: "",
+	kind: "comment",
+	url: "https://bsky.app/profile/a/post/xyz",
+	title: "The interesting thing here is that nobody measured it first.",
+	context: "A story about measuring things",
+	by: "someone",
+	site: "bsky.app",
+	time: 1,
+	descendants: 0,
+};
+
+const NOTE_ROW = {
+	id: "HNewhere:notes:url:example.com/an-article",
+	key: "HNewhere:notes:url:example.com/an-article",
+	source: "",
+	kind: "noted",
+	url: "https://example.com/an-article",
+	title: "My own note about the third paragraph.",
+	context: "An article",
+	site: "example.com",
+	time: 1,
+	descendants: 0,
+	noteCount: 2,
+};
+
+// A: the comment itself is the main line, and the discussion sits under it.
+const comment = built(COMMENT);
+
+check("a comment row shows the comment as its main text",
+	comment.title === "The interesting thing here is that nobody measured it first.",
+	comment.title);
+check("the discussion it came from is named in the byline",
+	/in A story about measuring things/.test(comment.meta), comment.meta);
+check("the comment is set as a quote", comment.quoted, comment.row.innerHTML);
+check("a comment row is not queueable", !/queue/.test(comment.meta), comment.meta);
+check("a comment row does not claim to have comments",
+	!/\bcomments?\b/.test(comment.meta), comment.meta);
+check("a comment row still carries its byline controls",
+	Boolean(comment.row.querySelector('.story-meta [data-item-action="save"]')) && /ago|hour|minute|second|day/.test(comment.meta),
+	comment.meta);
+check("a comment row names who wrote it", /someone/.test(comment.meta), comment.meta);
+
+// D: a note reads the same way — the note, then the page it is on.
+const note = built(NOTE_ROW, { noted: true });
+
+check("a noted row shows the note as its main text",
+	note.title === "My own note about the third paragraph.", note.title);
+check("the page it is on is named in the byline",
+	/in An article/.test(note.meta), note.meta);
+check("the note is set as a quote", note.quoted, note.row.innerHTML);
+check("a noted row offers delete", /delete/.test(note.meta), note.meta);
+check("a noted row is not queueable", !/queue/.test(note.meta), note.meta);
+
+// C: neither is a numbered position in a list.
+// The collection numbers nothing and marks nothing; the rows are told apart
+// by the space between them.
+check("a comment row carries no marker",
+	built(COMMENT, { rank: null }).rank === "",
+	JSON.stringify(built(COMMENT, { rank: null }).rank));
+check("a noted row carries no marker",
+	built(NOTE_ROW, { rank: null, noted: true }).rank === "",
+	JSON.stringify(built(NOTE_ROW, { rank: null, noted: true }).rank));
+check("a row with no marker is given room instead",
+	built(COMMENT, { rank: null }).row.classList.contains("browse-row-loose"));
+check("a numbered row is not",
+	!built(COMMENT, { rank: 2 }).row.classList.contains("browse-row-loose"));
+check("a favorite discussion keeps its number",
+	built({ id: "s1", source: "bsky", url: "https://example.com/a", title: "A story",
+	        site: "example.com", time: 1, descendants: 3 }, { rank: 4 }).rank === "4.");
+
+// A discussion is a headline, not a piece of writing.
+check("a discussion row is not set as a quote",
+	!built({ id: "s1", source: "bsky", url: "https://example.com/a", title: "A story",
+	         site: "example.com", time: 1, descendants: 3 }).quoted);
+
+// A row with no discussion behind it has nothing to favorite.
+check("a row with no id of its own gets no favorite button", (() => {
+	const list = document.createElement("div");
+	H.renderBrowseRow(
+		{ id: "", source: "", url: "https://example.com/a", title: "A page",
+		  site: "example.com", time: 1, descendants: 0 },
+		list, 1, {},
+	);
+	return !list.querySelector('[data-item-action="save"]') && !list.querySelector(".browse-watch-link");
+})());
+
+// Reader attribution and comment count occupy separate columns.
+
+const attribution = (time) => {
+	const list = document.createElement("div");
+
+	H.inReader(true);
+	H.renderBrowseRow({ id: 7, source: "hn", title: "A story", url: "https://example.com/a", site: "example.com", time, by: "someone", score: 3, descendants: 2 }, list, 1, {});
+	H.inReader(false);
+
+	return {
+		publisher: list.querySelector(".timeline-publisher")?.textContent,
+		age: list.querySelector(".timeline-heading .item-age")?.textContent,
+		comments: list.querySelector(".timeline-art .browse-comments-total")?.getAttribute("aria-label"),
+	};
+};
+
+const dated = attribution(Math.floor(Date.now() / 1000) - 3 * 3600 - 60);
+const undated = attribution(0);
+
+check("a Reader row shows publisher and age above its headline and comments under its image",
+	dated.publisher === "Example" && dated.age === "3 hours ago" && dated.comments === "2 comments", JSON.stringify(dated));
+check("an undated Reader row keeps its publisher and comment count",
+	undated.publisher === "Example" && !undated.age && undated.comments === "2 comments", JSON.stringify(undated));
+
+document.getElementById("summary").textContent = failed ? `${failed} FAILED` : `all ${lines.length} passed`;
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body>
+</html>

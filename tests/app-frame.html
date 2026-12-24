@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel frame agent — which messages count, which clicks go to the app</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const out = document.getElementById("out");
+const summary = document.getElementById("summary");
+const src = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const SEEDS = ["appFrameMessageVerdict", "frameLinkTarget"];
+const closure = sliceClosure(src, SEEDS);
+
+let api;
+
+try {
+	api = window.eval(`(() => {
+		${closure}
+		return { appFrameMessageVerdict, frameLinkTarget, APP_MESSAGE_VERSION };
+	})()`);
+} catch (error) {
+	summary.textContent = "harness is broken, not the source: " + error.message;
+	throw error;
+}
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+const escape = (text) => String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+async function test(name, fn) {
+	try {
+		await fn();
+		passed += 1;
+		lines.push(`<span class="pass">ok</span>   ${escape(name)}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span> ${escape(name)}\n       ${escape(error.message)}`);
+	}
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function assertEqual(got, want, label = "") {
+	if (got !== want) throw new Error(`${label}expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+}
+
+const link = (href, attributes = {}) => {
+	const a = document.createElement("a");
+
+	a.setAttribute("href", href);
+
+	for (const [name, value] of Object.entries(attributes)) a.setAttribute(name, value);
+
+	document.body.appendChild(a);
+	return a;
+};
+
+const click = (target, extra = {}) => ({ target, button: 0, defaultPrevented: false, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...extra });
+const HERE = "https://framed.example.com/gc?x=1";
+const version = api.APP_MESSAGE_VERSION;
+
+await test("a hi is accepted only from the origin its url names", () => {
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "https://a.example.com/p" }, "https://a.example.com"), "hi");
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "https://b.example.com/p" }, "https://a.example.com"), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "not a url" }, "https://a.example.com"), null);
+});
+
+await test("a hi from an opaque origin or a non-web page is refused", () => {
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "chrome-error://chromewebdata/" }, "null"), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "about:blank" }, "null"), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "data:text/html,x" }, "null"), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "hi", url: "https://a.example.com/p" }, "null"), null);
+});
+
+await test("anything else needs the origin a hi already established", () => {
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "annotated" }, "https://a.example.com", "https://a.example.com"), "ok");
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "annotated" }, "https://a.example.com", null), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version, type: "open" }, "https://evil.example.org", "https://a.example.com"), null);
+});
+
+await test("messages that are not ours are ignored", () => {
+	assertEqual(api.appFrameMessageVerdict(null, "https://a.example.com", "https://a.example.com"), null);
+	assertEqual(api.appFrameMessageVerdict("hi", "https://a.example.com", "https://a.example.com"), null);
+	assertEqual(api.appFrameMessageVerdict({ type: "hi", url: "https://a.example.com/" }, "https://a.example.com"), null);
+	assertEqual(api.appFrameMessageVerdict({ bc: version + 1, type: "hi", url: "https://a.example.com/" }, "https://a.example.com"), null);
+});
+
+await test("a plain click on a link to another document is handed to the app", () => {
+	assertEqual(api.frameLinkTarget(click(link("https://other.example.com/x")), HERE), "https://other.example.com/x");
+	assertEqual(api.frameLinkTarget(click(link("/about")), HERE), "https://framed.example.com/about");
+	assertEqual(api.frameLinkTarget(click(link("?x=2")), HERE), "https://framed.example.com/gc?x=2");
+});
+
+await test("a click inside a link's text still finds the link", () => {
+	const a = link("https://other.example.com/y");
+	const span = document.createElement("span");
+
+	a.appendChild(span);
+	assertEqual(api.frameLinkTarget(click(span), HERE), "https://other.example.com/y");
+});
+
+await test("modified, secondary and already-handled clicks are left to the page", () => {
+	const a = link("https://other.example.com/x");
+
+	for (const extra of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { defaultPrevented: true }]) {
+		assertEqual(api.frameLinkTarget(click(a, extra), HERE), null, JSON.stringify(extra) + ": ");
+	}
+});
+
+await test("links meant for another window, downloads, fragments and scripts are left alone", () => {
+	assertEqual(api.frameLinkTarget(click(link("https://other.example.com/x", { target: "_blank" })), HERE), null);
+	assertEqual(api.frameLinkTarget(click(link("https://other.example.com/x", { target: "_self" })), HERE), "https://other.example.com/x");
+	assertEqual(api.frameLinkTarget(click(link("https://other.example.com/x", { download: "" })), HERE), null);
+	assertEqual(api.frameLinkTarget(click(link("#section")), HERE), null);
+	assertEqual(api.frameLinkTarget(click(link("javascript:void 0")), HERE), null);
+	assertEqual(api.frameLinkTarget(click(link("mailto:a@example.com")), HERE), null);
+});
+
+await test("a click that is not on a link is ignored", () => {
+	assertEqual(api.frameLinkTarget(click(document.body), HERE), null);
+});
+
+await test("the guard's literal and APP_FRAME_NAME are the same name", () => {
+	const guard = /window\.name !== "([^"]+)"/.exec(src)?.[1];
+	const named = /const APP_FRAME_NAME = "([^"]+)";/.exec(src)?.[1];
+
+	assert(guard && named, "guard or constant missing");
+	assertEqual(guard, named);
+});
+
+await test("the script no longer opts out of frames", () => {
+	assert(!/^\/\/ @noframes/m.test(src), "@noframes is still in the header");
+});
+
+summary.textContent = failed ? `${passed} passed, ${failed} failed` : `all ${passed} passed`;
+out.innerHTML = lines.join("\n");
+</script>
+</body>
+</html>

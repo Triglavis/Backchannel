@@ -87,6 +87,7 @@ test("sync preserves already expanded replies and keeps the remaining replies lo
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await waitFor(async () => await app.page.locator('#comments-content .comment[data-comment-id]').count() === 101, 15000));
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(async () => await app.page.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true', 15000));
     assert.equal(await app.page.locator('#comments-content .comment[data-comment-id]').count(), 101, 'expanded comments remain visible after sync');
@@ -111,6 +112,7 @@ test("a reply expansion interrupted by sync remains retryable", { timeout: 45000
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await more.isDisabled());
+    await app.page.locator("#sidebar-more").click();
     await app.page.locator('#browse-home-sync').click();
     assert(await waitFor(async () => await app.page.locator('#browse-home-sync').getAttribute('aria-busy') !== 'true', 15000));
     assert(await waitFor(async () => await more.count() === 1 && !(await more.isDisabled()), 10000), 'the interrupted expansion can be retried');
@@ -144,6 +146,7 @@ test("sync keeps expanded Bluesky replies without restoring an exhausted more bu
     await more.waitFor({ timeout: 15000 });
     await more.click();
     assert(await waitFor(async () => (await app.page.locator('#comments-content').textContent()).includes('Bluesky depth 11'), 15000));
+    await app.page.locator("#sidebar-more").click();
     const sync = app.page.locator('#browse-home-sync');
     await sync.click();
     assert(await waitFor(async () => await sync.getAttribute('aria-busy') !== 'true', 15000));
@@ -226,7 +229,7 @@ test("partial archive expansions show available replies and retry only the missi
   expanded.push(comment("missing", "t3_fixture0", "Missing reply now available"));
   await page.keyboard.press("Enter");
   await more.waitFor({ state: "detached" });
-  const focus = page.locator('[data-comment-id="reddit:missing"] .focus-link');
+  const focus = page.locator('[data-comment-id="reddit:missing"] .comment-more');
   assert(await focus.evaluate(node => node.matches(":focus")), "focus moves to a nearby reply when the button is exhausted");
   assert.deepEqual(await roots.evaluateAll(nodes => nodes.map(node => node.dataset.commentId)),
     ["reddit:root", "reddit:availablea", "reddit:availableb", "reddit:missing"]);
@@ -271,7 +274,9 @@ for (const [surface, commentSort, expected] of [
     const initial = [timed("old", 1000), timed("recent", 100)];
     if (commentSort === "oldest") initial[1].data.body = "A long comment with enough text to scroll. ".repeat(140);
     const additional = [timed("earliest", 1500), timed("latest", 50), timed("middle", 500)];
-    const app = await openArchive([...initial, rootMore(additional.map(node => node.data.id))], [...initial, ...additional],
+    const {promise: gate, resolve: release} = Promise.withResolvers();
+    t.after(release);
+    const app = await openArchive([...initial, rootMore(additional.map(node => node.data.id))], {json: {data: [...initial, ...additional]}, gate},
       { handler: "Tampermonkey", reader: surface === "Reader", commentSort });
     t.after(() => app.browser.close());
     const { page } = app;
@@ -293,6 +298,10 @@ for (const [surface, commentSort, expected] of [
       });
     }
     await more.click();
+    if (commentSort === "oldest") {
+      await page.locator("#comments-content .discussion-loading").waitFor({state: "detached"});
+    }
+    release();
     await more.waitFor({ state: "detached" });
     if (commentSort === "oldest") {
       const { before, after } = await recentText.evaluate(text => ({

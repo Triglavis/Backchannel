@@ -81,15 +81,18 @@ test('a stalled source recovery does not discard another recovered discussion', 
   } finally {await app.browser.close()}
 });
 
-test('a slow Reddit response followed by a successful archive recovery is retained', {timeout:15000}, async()=>{
+test('a slow oversized Reddit response followed by a successful archive recovery is retained', {timeout:15000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   source=source.replace('const NETWORK_REQUEST_TIMEOUT_MS = 10000;','const NETWORK_REQUEST_TIMEOUT_MS = 1000;');
   source=source.replace('const DISCOVER_CEILING_MS = 12000;','const DISCOVER_CEILING_MS = 250;');
   source=source.replace('const RECOVER_CEILING_MS = 30000;','const RECOVER_CEILING_MS = 1500;');
   source=source.replace('init().catch(console.error);','globalThis.__recoverTimeoutTest = { recoverAppRowThreads };');
+  const liveRequest='await requestWithMeta("https://www.reddit.com" + path, undefined, { parse: redditResponseParser(path) })';
+  assert(source.includes(liveRequest));
+  source=source.replace(liveRequest,`(${liveRequest}, redditReadFailure("response-too-large"))`);
   const post={id:'large123',title:'A Reddit discussion',url:'https://example.com/article',permalink:'/r/news/comments/large123/article/',subreddit:'news',num_comments:4000};
   const app=await launchApp({source,sharedStore:true,handler:'Tampermonkey',settings:{sources:{hn:true,reddit:true},updateCheck:false},responses:[
-    {match:url=>url.startsWith('https://www.reddit.com/api/info.json'),delay:300,status:403,json:{}},
+    {match:url=>url.startsWith('https://www.reddit.com/api/info.json'),delay:300,status:200,json:{}},
     {match:url=>url.includes('/api/posts/ids?ids=large123'),delay:300,status:200,json:{data:[post]}},
   ]});
   try {
@@ -105,8 +108,8 @@ test('a slow Reddit response followed by a successful archive recovery is retain
 
 test('a suspended Reddit helper does not hold up an available Hacker News discussion', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  source=source.replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 500;');
-  const seam='const identity = await fetchJSON("/api/me.json");';
+  source=source.replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 4100;').replace('const REDDIT_READ_ALIVE_TIMEOUT_MS = 30000;','const REDDIT_READ_ALIVE_TIMEOUT_MS = 100;');
+  const seam='const [identity] = await Promise.all([fetchJSON("/api/me.json"), registered]);';
   assert(source.includes(seam));
   source=source.replace(seam,'if (globalThis.__pauseRedditIdentity) await new Promise(resolve => { globalThis.__resumeRedditIdentity = resolve; }); '+seam);
   source=source.replace('init().catch(console.error);',`if (location.hostname === 'www.reddit.com') globalThis.__pauseRedditIdentity = true; init().catch(console.error);`);
@@ -122,15 +125,18 @@ test('a suspended Reddit helper does not hold up an available Hacker News discus
     assert(await waitFor(()=>opened.length>0,5000),'the Reddit helper opens');
     const helper=opened[0];
     await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000});
-    assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').count()>0,5000),'Hacker News comments render while the Reddit helper is paused');
-    assert(await waitFor(async()=>await app.page.locator('#toast').textContent()==='Partial sync',5000),'the stalled helper has the standard incomplete result');
-    assert(await waitFor(()=>helper.isClosed(),5000),'the timed-out helper closes without foreground resumption');
+    assert(await waitFor(async()=>await app.page.locator('#comments-content .comment[data-comment-id^="hn:"]').count()>0,3000),'Hacker News comments render before Reddit times out');
+    assert(!helper.isClosed(),'the helper is still paused when the first comments appear');
+    assert(await waitFor(()=>helper.isClosed(),7000),'the timed-out helper closes without foreground resumption');
+    await app.page.locator('#panel .page-header-disclosure[aria-busy=true]').waitFor({state:'hidden',timeout:5000});
+    await app.page.locator('#panel .discussion-loading').waitFor({state:'hidden',timeout:5000});
+    assert.notEqual(await app.page.locator('#toast').textContent(),'Partial sync','reading a story did not request a feed sync');
   } finally {await app.browser.close()}
 });
 
 test('an automatic Reddit refresh shows the Reader sync activity while it is running', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  const seam='const identity = await fetchJSON("/api/me.json");';
+  const seam='const [identity] = await Promise.all([fetchJSON("/api/me.json"), registered]);';
   assert(source.includes(seam));
   source=source.replace(seam,'if (globalThis.__pauseRedditIdentity) await new Promise(resolve => { globalThis.__resumeRedditIdentity = resolve; }); '+seam);
   source=source.replace('init().catch(console.error);',`if (location.hostname === 'www.reddit.com') globalThis.__pauseRedditIdentity = true; init().catch(console.error);`);
@@ -152,7 +158,7 @@ test('an automatic Reddit refresh shows the Reader sync activity while it is run
 
 test('a manual Reader Sync requested during an automatic refresh runs afterward', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  const seam='const identity = await fetchJSON("/api/me.json");';
+  const seam='const [identity] = await Promise.all([fetchJSON("/api/me.json"), registered]);';
   assert(source.includes(seam));
   source=source.replace(seam,'if (globalThis.__pauseRedditIdentity) await new Promise(resolve => { globalThis.__resumeRedditIdentity = resolve; }); '+seam);
   source=source.replace('init().catch(console.error);',`if (location.hostname === 'www.reddit.com') globalThis.__pauseRedditIdentity = true; init().catch(console.error);`);
@@ -165,21 +171,27 @@ test('a manual Reader Sync requested during an automatic refresh runs afterward'
     const helper=opened[0];
     await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000});
     const feedRequests=()=>app.requests.filter(request=>request.url==='https://news.ycombinator.com/news').length;
-    assert.equal(feedRequests(),1,'the automatic refresh has already started Hacker News');
+    assert(await waitFor(()=>feedRequests()===1,8000),'the automatic refresh starts Hacker News');
     await app.page.locator('#app-list-sync').click();
     await helper.evaluate(()=>window.__resumeRedditIdentity());
-    assert(await waitFor(async()=>{
+    const releaseTabs=async()=>{
       for(const tab of opened.slice(1)) if(!tab.isClosed()) await tab.evaluate(()=>{window.__pauseRedditIdentity=false;window.__resumeRedditIdentity?.()}).catch(()=>{});
+    };
+    assert(await waitFor(async()=>{
+      await releaseTabs();
       return feedRequests()===2;
     },12000),'both the automatic refresh and the requested Sync fetch the feed');
-    assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',15000));
+    assert(await waitFor(async()=>{
+      await releaseTabs();
+      return await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true';
+    },15000),'the requested Sync finishes');
   } finally {await app.browser.close()}
 });
 
 test('an automatic Reddit timeout shows a transient Partial sync result', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  source=source.replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 500;');
-  const seam='const identity = await fetchJSON("/api/me.json");';
+  source=source.replace('const REDDIT_READ_CONNECT_TIMEOUT_MS = 10000;','const REDDIT_READ_CONNECT_TIMEOUT_MS = 500;').replace('const REDDIT_READ_ALIVE_TIMEOUT_MS = 30000;','const REDDIT_READ_ALIVE_TIMEOUT_MS = 100;');
+  const seam='const [identity] = await Promise.all([fetchJSON("/api/me.json"), registered]);';
   assert(source.includes(seam));
   source=source.replace(seam,'if (globalThis.__pauseRedditIdentity) await new Promise(resolve => { globalThis.__resumeRedditIdentity = resolve; }); '+seam);
   source=source.replace('init().catch(console.error);',`if (location.hostname === 'www.reddit.com') globalThis.__pauseRedditIdentity = true; init().catch(console.error);`);
@@ -190,7 +202,7 @@ test('an automatic Reddit timeout shows a transient Partial sync result', {timeo
     await app.page.goto('https://backchnnl.app/');
     assert(await waitFor(()=>opened.length>0,8000));
     const helper=opened[0];
-    await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000});
+    await helper.waitForFunction(()=>typeof window.__resumeRedditIdentity==='function',null,{timeout:5000}).catch(()=>assert(helper.isClosed(),'the helper starts, unless its time is already up'));
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',10000));
     assert.equal(await app.page.locator('#toast').textContent(),'Partial sync');
     await new Promise(resolve=>setTimeout(resolve,1000));

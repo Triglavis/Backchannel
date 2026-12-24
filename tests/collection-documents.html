@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backchannel collection document tests</title>
+<style>
+body { font: 13px/1.5 ui-monospace, monospace; margin: 2rem; }
+.pass { color: #197a19; }
+.fail { color: #c00; font-weight: bold; }
+#summary { font-size: 16px; font-weight: bold; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<div id="summary">running…</div>
+<pre id="out"></pre>
+<script type="module">
+import { sliceClosure } from "./slice-closure.mjs";
+
+const MARK_OPEN = "// #region hnewhere-test-export";
+const MARK_CLOSE = "// #endregion hnewhere-test-export";
+
+const EXPORTS = [
+	"documentKeyFor",
+	"collectDocuments",
+	"documentExcerpt",
+	"collectionHaystack",
+	"addToSaved",
+	"SAVED_TEXT_CHARS",
+	"keptLooks",
+	"lookFor",
+	"LOOKS_LIMIT",
+	"isSavedComment",
+	"foundCommentCount",
+	"collectionTabState",
+];
+
+function extractRegions(source) {
+	const parts = [];
+	let cursor = 0;
+
+	for (;;) {
+		const open = source.indexOf(MARK_OPEN, cursor);
+		if (open < 0) break;
+		const close = source.indexOf(MARK_CLOSE, open);
+		if (close < 0) throw new Error("unclosed hnewhere-test-export region");
+		parts.push(source.slice(open + MARK_OPEN.length, close));
+		cursor = close + MARK_CLOSE.length;
+	}
+
+	if (!parts.length) throw new Error("no hnewhere-test-export regions found");
+	return parts.join("\n");
+}
+
+const source = await (await fetch("../HNewhere.user.js", { cache: "no-store" })).text();
+const H = new Function(`${extractRegions(source)}\nreturn {${EXPORTS.join(",")}};`)();
+const safeLook = new Function(`${sliceClosure(source, ["safeLook"])}\nreturn safeLook;`)();
+
+let passed = 0;
+let failed = 0;
+const lines = [];
+
+function test(name, fn) {
+	try {
+		fn();
+		passed += 1;
+		lines.push(`<span class="pass">PASS</span>  ${name}`);
+	} catch (error) {
+		failed += 1;
+		lines.push(`<span class="fail">FAIL</span>  ${name}\n        ${error.message}`);
+	}
+}
+
+function assertEqual(actual, expected, message) {
+	if (actual !== expected) {
+		throw new Error(`${message || ""} expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+	}
+}
+
+// Favorites as addToSaved stores them: a discussion, a quote on the same
+// page with full text, and a quote on another page from before `text` existed.
+const saved = [
+	{ key: "hn:1", url: "https://example.com/a", title: "Story A", site: "example.com", kind: "discussion", context: "", by: "ann", time: 100, focus: "", source: "hn", id: "1", parent: "", addedAt: 2000 },
+	{ key: "hn:11", url: "https://example.com/a", title: "quote excerpt", text: "the full quote mentions georgism at length", site: "HN", kind: "comment", context: "Story A on HN", by: "bob", time: 110, focus: "hn:11", source: "hn", id: "11", parent: "1", addedAt: 3000 },
+	{ key: "reddit:7", url: "https://b.example/post?x=1", title: "older excerpt", site: "Reddit", kind: "comment", context: "B thread", by: "cy", time: 50, focus: "reddit:7", source: "reddit", id: "7", parent: "p", addedAt: 1000 },
+];
+
+const index = [
+	{ key: "HNewhere:notes:url:example.com/a", kind: "url", id: "example.com/a", url: "https://example.com/a", title: "Page A title", excerpt: "", count: 1, updated: 4000 },
+	{ key: "HNewhere:notes:pdf:abc", kind: "pdf", id: "abc", url: "", title: "A PDF", excerpt: "", count: 1, updated: 500 },
+	{ key: "HNewhere:notes:url:gone.example/x", kind: "url", id: "gone.example/x", url: "https://gone.example/x", title: "Gone", excerpt: "", count: 1, updated: 9000 },
+];
+
+const notesByKey = new Map([
+	["HNewhere:notes:url:example.com/a", { version: 1, notes: [{ id: "n1", text: "my note about georgism", created: 5 }] }],
+	["HNewhere:notes:pdf:abc", { version: 1, notes: [{ id: "n2", text: "pdf note", exact: "quoted passage", created: 1 }] }],
+]);
+
+const docs = H.collectDocuments(saved, index, notesByKey);
+const byKey = Object.fromEntries(docs.map((doc) => [doc.key, doc]));
+
+test("one document per page; a missing notes value is skipped", () => {
+	assertEqual(docs.length, 3);
+	assertEqual(Object.keys(byKey).sort().join(","), "b.example/post?x=1,example.com/a,pdf:abc");
+});
+
+test("a page's discussion, quote and note sit under one document", () => {
+	const doc = byKey["example.com/a"];
+	assertEqual(doc.discussions.length, 1);
+	assertEqual(doc.quotes.length, 1);
+	assertEqual(doc.notes.length, 1);
+	assertEqual(doc.noteDocument.key, "HNewhere:notes:url:example.com/a");
+});
+
+test("title precedence: notes index, then discussion, then the quote's context", () => {
+	assertEqual(byKey["example.com/a"].title, "Page A title");
+	assertEqual(H.collectDocuments([saved[0]], [], new Map())[0].title, "Story A");
+	assertEqual(byKey["b.example/post?x=1"].title, "B thread");
+});
+
+test("site is the page's host; a PDF without a URL has none", () => {
+	assertEqual(byKey["example.com/a"].site, "example.com");
+	assertEqual(byKey["b.example/post?x=1"].site, "b.example");
+	assertEqual(byKey["pdf:abc"].site, "");
+	assertEqual(byKey["pdf:abc"].url, "");
+});
+
+test("touched is the newest keep in ms, and newest comes first", () => {
+	assertEqual(byKey["example.com/a"].touched, 5000);
+	assertEqual(byKey["b.example/post?x=1"].touched, 1000);
+	assertEqual(docs[0].key, "example.com/a");
+});
+
+test("the excerpt is the newest quote or note, with title as the fallback for an old quote", () => {
+	assertEqual(byKey["example.com/a"].excerpt, "my note about georgism");
+	assertEqual(byKey["b.example/post?x=1"].excerpt, "older excerpt");
+});
+
+test("http and https merge; www stays apart", () => {
+	const two = H.collectDocuments([
+		{ ...saved[0], key: "hn:1", url: "http://x.test/p" },
+		{ ...saved[1], key: "hn:2", url: "https://x.test/p" },
+		{ ...saved[0], key: "hn:3", url: "https://www.x.test/p" },
+	], [], new Map());
+	assertEqual(two.length, 2);
+	assertEqual(two.find((doc) => doc.key === "x.test/p").quotes.length, 1);
+});
+
+test("an entry with no usable URL keys to itself", () => {
+	assertEqual(H.documentKeyFor({ key: "hn:9", url: "" }), "hn:9");
+	const one = H.collectDocuments([{ ...saved[0], key: "hn:9", url: "" }], [], new Map());
+	assertEqual(one[0].key, "hn:9");
+	assertEqual(one[0].url, "");
+	assertEqual(one[0].site, "");
+});
+
+test("the haystack carries title, site, discussion titles, quotes and notes", () => {
+	const hay = H.collectionHaystack(byKey["example.com/a"]);
+	for (const part of ["Page A title", "example.com", "Story A", "mentions georgism", "my note"]) {
+		assertEqual(hay.includes(part), true, part);
+	}
+});
+
+test("a favorited comment keeps its full text", () => {
+	assertEqual(H.SAVED_TEXT_CHARS, 2000);
+	assertEqual(H.addToSaved([], { key: "hn:5", url: "https://e.test", kind: "comment", text: "full" }, 1)[0].text, "full");
+	assertEqual(H.addToSaved([], { key: "hn:6", url: "https://e.test", kind: "discussion" }, 1)[0].text, "");
+});
+
+test("a collected entry joins its document and makes it fresh and first", () => {
+	const collected = [
+		{ key: "b.example/post?x=1", url: "https://b.example/post?x=1", title: "B", site: "b.example", addedAt: 100, checkedAt: 900, marks: {}, misses: 0, foundAt: 950, seenAt: null, count: 12 },
+	];
+	const docs = H.collectDocuments(saved, index, notesByKey, collected, {});
+	assertEqual(docs[0].key, "b.example/post?x=1");
+	assertEqual(docs[0].fresh, true);
+	assertEqual(docs[0].found, 12);
+	assertEqual(docs[0].collected.key, "b.example/post?x=1");
+	assertEqual(docs[1].key, "example.com/a");
+	assertEqual(docs[1].fresh, false);
+	assertEqual(docs[1].collected, null);
+});
+
+test("a page collected with nothing kept is a document of its own", () => {
+	const collected = [{ key: "w.example/only", url: "https://w.example/only", title: "Only collected", site: "w.example", addedAt: 7000, checkedAt: 0, marks: {}, misses: 0, foundAt: null, seenAt: null }];
+	const docs = H.collectDocuments([], [], new Map(), collected, {});
+	assertEqual(docs.length, 1);
+	assertEqual(docs[0].title, "Only collected");
+	assertEqual(docs[0].site, "w.example");
+	assertEqual(docs[0].discussions.length + docs[0].quotes.length + docs[0].notes.length, 0);
+	assertEqual(docs[0].excerpt, "");
+	assertEqual(docs[0].touched, 7000);
+});
+
+test("a seen update is not fresh and sorts by touched", () => {
+	const collected = [{ key: "example.com/a", url: "https://example.com/a", title: "A", site: "example.com", addedAt: 1, checkedAt: 2, marks: {}, misses: 0, foundAt: 3, seenAt: 4, count: 2 }];
+	const docs = H.collectDocuments(saved, index, notesByKey, collected, {});
+	assertEqual(docs[0].key, "example.com/a");
+	assertEqual(docs[0].fresh, false);
+});
+
+test("a look joins by key", () => {
+	const looks = { "example.com/a": { image: "https://example.com/og.png", bg: "rgb(255, 255, 255)", at: 1 } };
+	const docs = H.collectDocuments(saved, index, notesByKey, [], looks);
+	assertEqual(docs.find((doc) => doc.key === "example.com/a").look.image, "https://example.com/og.png");
+	assertEqual(docs.find((doc) => doc.key === "b.example/post?x=1").look, null);
+	assertEqual(H.lookFor(looks, "example.com/a").bg, "rgb(255, 255, 255)");
+	assertEqual(H.lookFor(looks, "nope"), null);
+	assertEqual(H.lookFor(null, "example.com/a"), null);
+});
+
+test("keptLooks drops junk and the oldest past the cap", () => {
+	assertEqual(H.LOOKS_LIMIT, 500);
+	const stored = { a: { at: 1, bg: "x" }, b: "junk", c: { at: 3 }, d: { at: 2 } };
+	assertEqual(Object.keys(H.keptLooks(stored)).sort().join(","), "a,c,d");
+	assertEqual(Object.keys(H.keptLooks(stored, 2)).sort().join(","), "c,d");
+	assertEqual(Object.keys(H.keptLooks(null)).length, 0);
+	assertEqual(Object.keys(H.keptLooks([1, 2])).length, 0);
+});
+
+test("safeLook keeps only values that are what they claim to be", () => {
+	const hostile = { image: "javascript:alert(1)", bg: "red;position:fixed;inset:0", text: "rgb(1, 2, 3)", font: "Charter, serif", weight: "600", color: "#123456", bar: "red;position:fixed;inset:0;z-index:2147483647;background-image:url(https://evil.example.net/px.png)", icon: "data:text/html,hi", site: "<b>Site</b>", at: 5 };
+	const safe = safeLook(hostile);
+	assertEqual(safe.image, "");
+	assertEqual(safe.bg, "");
+	assertEqual("bar" in safe, false);
+	assertEqual(safe.icon, "");
+	assertEqual(safe.text, "rgb(1, 2, 3)");
+	assertEqual(safe.font, "Charter, serif");
+	assertEqual(safe.weight, "600");
+	assertEqual(safe.color, "#123456");
+	assertEqual(safe.site, "");
+	assertEqual(safeLook({ site: "Site Test" }).site, "Site Test");
+	assertEqual(safeLook({ bg: "var(--x, url(https://evil.test/p.png))" }).bg, "");
+	assertEqual(safeLook({ font: "var(--f)" }).font, "");
+	assertEqual(safeLook({ color: "attr(data-c color)" }).color, "");
+	assertEqual(safeLook({ bg: "rgb(1 2 3 / 50%)" }).bg, "rgb(1 2 3 / 50%)");
+	assertEqual(safeLook({ bg: "color-mix(in srgb, red 40%, blue)" }).bg, "color-mix(in srgb, red 40%, blue)");
+	assertEqual(safe.at, 5);
+	const fine = safeLook({ image: "https://cdn.example.com/og.png", bg: "rgb(206, 222, 238)", font: '"SF Pro Display", -apple-system, sans-serif', weight: "bold", bar: "#cedeee", icon: "https://cdn.example.com/favicon.ico" });
+	assertEqual(fine.image, "https://cdn.example.com/og.png");
+	assertEqual(fine.bg, "rgb(206, 222, 238)");
+	assertEqual(fine.font, '"SF Pro Display", -apple-system, sans-serif');
+	assertEqual(fine.weight, "bold");
+	assertEqual("bar" in fine, false);
+	assertEqual(safeLook({ image: "http://cdn.example.com/og.png" }).image, "");
+	assertEqual(safeLook({ icon: "http://cdn.example.com/i.png" }).icon, "");
+	assertEqual(safeLook({ image: "https://x.test/og.png" }).image, "");
+	assertEqual(fine.icon, "https://cdn.example.com/favicon.ico");
+	assertEqual(safeLook({ font: "Charter; position:fixed", weight: "7000" }).font, "");
+	assertEqual(safeLook({ font: "Charter; position:fixed", weight: "7000" }).weight, "");
+	assertEqual(safeLook(null), null);
+});
+
+test("a kept comment is matched by the key its favorite focused", () => {
+	const quotes = [{ key: "mastodon:123", focus: "mastodon:https://m.test/@a/123" }, { key: "hn:11", focus: "hn:11" }];
+	assertEqual(H.isSavedComment(quotes, "mastodon:https://m.test/@a/123"), true);
+	assertEqual(H.isSavedComment(quotes, "hn:11"), true);
+	assertEqual(H.isSavedComment(quotes, "mastodon:123"), true);
+	assertEqual(H.isSavedComment(quotes, "hn:12"), false);
+	assertEqual(H.isSavedComment([], "hn:11"), false);
+	assertEqual(H.isSavedComment(null, "hn:11"), false);
+});
+
+test("a page's new count is the comments of discussions that appeared after it was last seen", () => {
+	const since = 1000;
+	const found = [
+		{ key: "hn:old", createdAt: 900, commentCount: 335 },
+		{ key: "hn:new", createdAt: 1200, commentCount: 10 },
+		{ key: "reddit:new", createdAt: 1500, commentCount: 0 },
+	];
+	assertEqual(H.foundCommentCount(found, since * 1000), 10);
+	assertEqual(H.foundCommentCount([{ key: "hn:old", createdAt: 900, commentCount: 335 }], since * 1000), 0);
+	assertEqual(H.foundCommentCount([], since * 1000), 0);
+});
+
+test("the sidebar's collection tab counts collected pages and knows what is fresh", () => {
+	const collected = [{ key: "a", foundAt: 5, seenAt: null }, { key: "b", foundAt: null, seenAt: null }];
+	assertEqual(H.collectionTabState([], [], collected).has, true);
+	assertEqual(H.collectionTabState([], [], collected).fresh, 1);
+	assertEqual(H.collectionTabState([], [], []).has, false);
+	assertEqual(H.collectionTabState([{ key: "hn:1" }], [], []).has, true);
+	assertEqual(H.collectionTabState([], [{ key: "k", kind: "url", id: "x" }], []).has, true);
+});
+
+document.getElementById("summary").innerHTML = failed
+	? `<span class="fail">${failed} FAILED</span>, ${passed} passed`
+	: `<span class="pass">all ${passed} passed</span>`;
+document.getElementById("out").innerHTML = lines.join("\n");
+</script>
+</body>
+</html>
