@@ -29,11 +29,13 @@ Quoted passages can be highlighted in the article. Click a highlight to focus th
 
 ### Make your own front page
 
-Click **Backchannel** above the discussion for more to read. Recognized sites such as Reddit open their enabled source Timeline. Otherwise, Front Pages puts stories from the same publisher first when available. From Queue or Collection, the same link opens regular Front Pages. The Safari extension opens the installed app and the userscript uses the web link. Your original page and discussion stay open.
+Open the **More (…)** menu above the discussion and choose **More from** the current site. Recognized sites such as Reddit open their enabled source Timeline. Otherwise, Front Pages puts stories from the same publisher first when available. From Queue or Collection, the same link opens regular Front Pages. The Safari extension opens the installed app and the userscript uses the web link. Your original page and discussion stay open.
 
 Blend the sources you choose into a custom front page at [backchnnl.app](https://backchnnl.app), and open articles in the Reader alongside their discussions.
 
 Front Pages keeps links on this device for 30 days after they last appear in a feed. Its Sidebar badge counts unread articles in both **By topic** and **By link**. Opening a topic leaves its individual articles unread. Turn off **Unread only** to see links you’ve already read. Save a link to Collection to keep it longer.
+
+Hacker News is available without an account. To comment or vote, select the account icon beside Hacker News in **Settings → Content → Sources** and sign in on Hacker News. The tab closes once Backchannel confirms the session. Signing out leaves public stories and discussions available.
 
 To enable Reddit or X in the userscript, sign in on the provider’s site. The sign-in tab closes when Backchannel confirms the session. Closing it early leaves the source off. If a saved source needs attention, follow the badges to **Settings → Content**. A dash in the checkbox means the browser has no confirmed sign-in. Select the account icon to reconnect.
 
@@ -65,6 +67,8 @@ Install a userscript manager for your browser, then select **Install** above:
 - **Chrome or Edge:** [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/)
 - **Firefox:** [Tampermonkey](https://www.tampermonkey.net/), [Violentmonkey](https://violentmonkey.github.io/), or [Greasemonkey](https://www.greasespot.net)
 - **Safari:** [Tampermonkey](https://www.tampermonkey.net/) or [Userscripts](https://apps.apple.com/us/app/userscripts/id1463298887)
+
+On iPhone or iPad, enable Userscripts in Safari and allow access to the sites you want to use. Reload an article and tap the Backchannel toggle. The first time, choose your sources and how to build Front Pages. The discussion opens over the article. If you also have the native Backchannel extension, use just one extension at a time.
 
 ### What exactly is the script doing with my information?
 
@@ -109,8 +113,10 @@ public subjects. Reader can look up a short subject name directly on Wikipedia
 when it needs a thumbnail, and caches the result on your device. The Commons
 file page gives the image credit and license.
 
-- Hacker News talks to the HN API, Algolia search, and news.ycombinator.com, with
-no persistent identifier attached.
+- Hacker News uses the HN API, Algolia search and news.ycombinator.com.
+  Backchannel checks the account status on Hacker News when you open Content
+  settings and when it loads the front page or a discussion for voting. These
+  requests use your browser session. Backchannel stores the sign-in status locally.
 - For Reddit and X, Backchannel can also query its public discussion index at
   `discussions.backchnnl.app`. The request includes the source and eligible
   article URL, including its path. Backchannel removes fragments and known
