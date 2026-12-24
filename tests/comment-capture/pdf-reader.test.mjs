@@ -695,17 +695,20 @@ test("a selection may begin and end beside the text, as on any page", OPTIONS, a
 
 	const { left: start, width } = await app.word("alpha one "), two = [start + width + 1, alpha.y];
 
-	for (const [name, ...path] of [
+	// Selected text can be dragged away at once on Windows and Linux, and 0.15 seconds after the press on a Mac.
+	for (const held of [0, 300]) for (const [name, ...path] of [
 		["out of the text with the first movement and back into it", [alpha.left - 40, bravo.y], [charlie.right - 2, charlie.y]],
+		["into the gap between two lines and on", [charlie.right - 2, (alpha.y + bravo.y) / 2], [charlie.right - 2, charlie.y]],
 		["out of the text with the only movement", [charlie.right + 60, charlie.y]],
 	]) {
 		await clear();
 		await app.page.waitForTimeout(600);
 		await mouse.move(...two);
 		await mouse.down();
+		await app.page.waitForTimeout(held);
 		for (const point of path) await mouse.move(...point);
 		await mouse.up();
-		assert.equal(await selected(), ["two three four five", ...left.slice(1, 3)].join(" / "), name);
+		assert.equal(await selected(), ["two three four five", ...left.slice(1, 3)].join(" / "), `${name}, ${held} ms after the press`);
 	}
 
 	for (const [place, x, y] of [["on the gray", sheet.left / 2, alpha.y], ["in the margin", alpha.left - 40, alpha.y]]) {
@@ -1371,6 +1374,7 @@ test("a drag whose end nobody reports does not leave the Sidebar dead", OPTIONS,
 	await page.locator(".comment[data-comment-id]").first().waitFor();
 	const from = await app.word("begin first"), to = await app.word("begin third");
 	const drag = async () => {
+		await page.evaluate(() => getSelection().removeAllRanges());
 		await mouse.move(from.left + 20, from.top + 5);
 		await mouse.down();
 		await mouse.move(to.left + 60, to.top + 5, { steps: 6 });

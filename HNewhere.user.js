@@ -39164,10 +39164,11 @@ if (typeof ImageDecoder === "undefined" && typeof createImageBitmap === "functio
 			let others = null;
 			let first = null;
 			let last = event;
+			const isHeld = () => selection.rangeCount > 0 && selection.getRangeAt(0) === held;
 			const reach = () => {
 				const letter = letterAt(last.clientX, last.clientY, true);
 
-				if (!letter || !selection.rangeCount || selection.getRangeAt(0) === held) {
+				if (!letter || !selection.rangeCount || isHeld()) {
 					return;
 				}
 
@@ -39247,9 +39248,11 @@ if (typeof ImageDecoder === "undefined" && typeof createImageBitmap === "functio
 			}, { signal });
 			host.addEventListener("scroll", () => others && reach(), { signal });
 
-			for (const name of ["pointerup", "pointercancel", "dragstart", "blur"]) {
+			for (const name of ["pointerup", "pointercancel", "blur"]) {
 				window.addEventListener(name, stop, { signal });
 			}
+
+			window.addEventListener("dragstart", (drag) => (isHeld() ? stop(drag) : drag.preventDefault()), { signal });
 
 			if (from) {
 				event.preventDefault();
