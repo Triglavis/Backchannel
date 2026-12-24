@@ -188,6 +188,25 @@
   "choose-topic-note-source": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/topic-article-discussions.test.mjs", "test": "the mixed topic message bar keeps its draft and saves a note to the selected article", "scope": "the mixed topic message bar keeps its draft and saves a note to the selected article."}
   ],
+  "enhanced-pdf-reader": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "pages are drawn with every dot the screen has", "scope": "Pages are as sharp as the screen allows."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "a fax scan is drawn", "scope": "Scanned pages in fax formats show up."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "text in an Asian font the file only names is there", "scope": "Japanese text whose font the file does not bring along shows up."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "links lead where they say, also under a highlight", "scope": "Links inside the PDF and to the web work."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "every page can be searched at once, while only the pages in reach are drawn", "scope": "All text is there for Find while only nearby pages take up memory."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "the wheel zooms around the pointer and the keys go back, without losing text or place", "scope": "Zooming keeps the place and the text."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "closing the viewer brings back the browser's own and ends its work", "scope": "The menu gives the PDF back to the browser."},
+    {"surfaces": ["manager-reader"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "a PDF story says so at once and opens in its own tab: https://papers.example.org/attention.pdf", "scope": "A PDF in Reader has a card that opens it in its own tab."},
+    {"surfaces": ["manager-reader"], "engines": ["firefox"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "Firefox still shows a PDF story in place", "scope": "Firefox shows the PDF inside Reader."}
+  ],
+  "pdf-community-highlights": [
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "quotes are marked on far pages, on their words, and follow a zoom", "scope": "Quoted passages are marked on their words on pages one has not reached yet and stay there after zooming."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "quotes are marked when comments arrive after the pages", "scope": "Marks appear when the discussion loads later than the PDF."}
+  ],
+  "configure-enhanced-pdf": [
+    {"surfaces": ["manager-reader"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-stories.test.mjs", "test": "Enhanced PDF support sits with the websites setting it needs", "scope": "The option is below Annotations on websites and is saved with it."},
+    {"surfaces": ["manager-sidebar"], "engines": ["chromium", "webkit"], "file": "tests/comment-capture/pdf-reader.test.mjs", "test": "switching Backchannel off on a page gives its PDF back", "scope": "Turning Backchannel off for the site closes the enhanced viewer."}
+  ],
   "pdf-private-quotation": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/reader-trust-boundary.test.mjs", "test": "Notes saved on a PDF open once in Reader and stay apart from another edition", "scope": "Shows a saved PDF quotation once with its page number and keeps another edition's notes separate."}
   ],

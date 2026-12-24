@@ -511,6 +511,66 @@ await testAsync("boxes follow the text when something above it changes height an
 	}
 });
 
+// The usual side menu makes room with padding, "#wrapper.toggled { padding-left: 250px }". No box changes
+// its outer size, the article only moves over.
+await testAsync("boxes follow the text when a menu moves it aside and every outer box keeps its size", async () => {
+	const lefts = () => [...new Set([...overlay.querySelectorAll("button")].map((node) => Math.round(node.getBoundingClientRect().left)))];
+	const textLeft = () => Math.round(rangeOver("p2").getClientRects()[0].left);
+	const sizes = () => [doc.documentElement, doc.body, doc.querySelector("main"), doc.getElementById("p2")].map((each) => { const { width, height } = each.getBoundingClientRect(); return `${width}x${height}`; }).join(" ");
+
+	try {
+		build(rangeOver("p2"));
+		await new Promise((r) => setTimeout(r, 300));
+
+		const before = textLeft();
+		const size = sizes();
+
+		assert(lefts().includes(before), `the boxes start at ${lefts().join(",")}, the text at ${before}`);
+		doc.body.style.paddingLeft = "120px";
+		assert(textLeft() === before + 60, `the menu did not move the text: ${before} to ${textLeft()}`);
+		assert(sizes() === size, `a box changed its size, so this measured the wrong thing: ${size} to ${sizes()}`);
+
+		const deadline = Date.now() + 2000;
+
+		while (Date.now() < deadline && !lefts().includes(textLeft())) {
+			await new Promise((r) => setTimeout(r, 50));
+		}
+
+		assert(lefts().includes(textLeft()), `the boxes stayed at ${lefts().join(",")}, the text is at ${textLeft()}`);
+	} finally {
+		doc.body.style.paddingLeft = "";
+	}
+});
+
+// Less than a pixel a frame: no single step is worth a redraw, all of them together are.
+await testAsync("boxes follow a menu that opens slowly", async () => {
+	const left = () => Math.round(overlay.querySelector("button").getBoundingClientRect().left);
+	const textLeft = () => Math.round(rangeOver("p2").getClientRects()[0].left);
+
+	try {
+		build(rangeOver("p2"));
+		await new Promise((r) => setTimeout(r, 300));
+
+		const before = textLeft();
+
+		for (let step = 1; step <= 60; step += 1) {
+			doc.body.style.paddingLeft = `${step * 0.8}px`;
+			await new Promise((r) => win.requestAnimationFrame(r));
+		}
+		assert(textLeft() === before + 24, `the menu did not move the text: ${before} to ${textLeft()}`);
+
+		const deadline = Date.now() + 1000;
+
+		while (Date.now() < deadline && Math.abs(left() - textLeft()) > 1) {
+			await new Promise((r) => setTimeout(r, 50));
+		}
+
+		assert(Math.abs(left() - textLeft()) <= 1, `the boxes are at ${left()}, the text is at ${textLeft()}`);
+	} finally {
+		doc.body.style.paddingLeft = "";
+	}
+});
+
 await testAsync("scrolling a page that has not grown schedules no render", async () => {
 	build(rangeOver("p2"));
 	await new Promise((r) => setTimeout(r, 300));

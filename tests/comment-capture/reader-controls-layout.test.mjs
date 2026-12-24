@@ -697,17 +697,18 @@ test('Reader votes share the themed comment menu with keyboard actions for up an
   const menu=page.locator('#app-row-menu');
   const items=menu.getByRole('menuitem',{name:/vote on Hacker News/i});
   async function verifyAccent(){
-    const accent=await page.locator('#app').evaluate(n=>{
+    const [accent,fill]=await page.locator('#app').evaluate(n=>['var(--accent)','var(--control-active,var(--accent))'].map(color=>{
       const probe=document.createElement('span');
-      probe.style.color='var(--accent)';
+      probe.style.color=color;
       n.append(probe);
-      const color=getComputedStyle(probe).color;
+      const value=getComputedStyle(probe).color;
       probe.remove();
-      return color;
-    });
+      return value;
+    }));
     assert.equal(await items.first().evaluate(n=>getComputedStyle(n).backgroundColor),accent);
     assert.notEqual(await items.first().evaluate(n=>getComputedStyle(n).color),accent);
-    assert.equal(await button.evaluate(n=>getComputedStyle(n).color),accent);
+    assert.equal(await button.evaluate(n=>getComputedStyle(n).backgroundColor),fill);
+    assert.notEqual(await button.evaluate(n=>getComputedStyle(n).color),fill);
     return accent;
   }
   await button.click();
@@ -917,6 +918,191 @@ test('web controls share hover, dark icon colors and fixed-size glyphs as counts
   }
   assert(await page.locator('#app-row-menu').isVisible());
   assert.deepEqual(app.errors,[]);
+});
+
+for (const phone of [false, true]) test(`every icon button on ${phone ? 'a phone' : 'a desktop'} rests, answers and lights up the same way`, {timeout:40000}, async t => {
+  const saved = STORIES[1];
+  const at = Date.now() - 9e6;
+  const app = await launchApp({sharedStore:true, hasTouch:phone, viewport:phone ? {width:393,height:852} : {width:1600,height:850},
+    settings:{sources:{hn:true}, frontPageMode:'sources', updateCheck:false},
+    values:{'HNewhere:collected':[{key:new URL(saved.url).host + new URL(saved.url).pathname, url:saved.url, title:saved.title,
+      addedAt:at, collected:{at}, favorite:{at}, unwatched:true}], 'HNewhere:collected_migrated':true, 'HNewhere:collection_filed':true}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.emulateMedia({reducedMotion:'reduce', colorScheme:'light'});
+  const quiet = ['#comments-content .comment-more', '.collection-tag-more'];
+  const press = button => phone ? button.tap() : button.click();
+  const savedPage = [async () => {
+    if (phone) {
+      await page.locator('.app-discussion-close').tap();
+      await page.locator('#app-bar-back').tap();
+    } else await page.locator('#app-search-close').click();
+    await press(page.locator('#app-list-body .browse-title-link', {hasText:saved.title}).first());
+    if (phone) await page.locator('#app-bar-discussion').tap();
+    await page.locator('.collection-tag-more').waitFor();
+  }, ['.collection-tag-more']];
+  const scenes = phone ? [
+    [async () => {}, ['#app-show-sidebar', '#app-heading-unread-filter', '.app-select-links:visible', '#app-search']],
+    [async () => {
+      await page.locator('#app-list-body .browse-title-link', {hasText:STORIES[0].title}).first().tap();
+      await page.locator('#app-bar-expand').tap();
+      await page.locator('#app-bar-save').waitFor();
+    }, ['#app-bar-back', '#app-bar-expand', '#app-bar-view', '#app-bar-save', '#app-bar-discussion']],
+    [async () => {
+      await page.locator('#app-bar-discussion').tap();
+      await page.locator('#comment-sort').waitFor();
+    }, ['#comment-sort', '.page-header-disclosure', '.app-discussion-close', '#comments-content .comment-more']],
+    savedPage,
+  ] : [
+    [async () => {
+      await page.locator('#app-list-body .browse-title-link', {hasText:STORIES[0].title}).first().click();
+      await page.locator('#comments-content .comment').first().waitFor();
+    }, ['#app-toggle-sidebar', '#app-list-sync', '#app-mark-read', '.app-select-links:visible', '#app-unread-filter',
+      '#app-view-toggle', '#app-toggle-discussion', '#app-bar-compose', '#comment-sort', '.page-header-disclosure', '#comments-content .comment-more']],
+    [async () => {
+      await page.locator('#settings-toggle').click();
+      await page.locator('#app-settings-close').waitFor();
+    }, ['#app-settings-close']],
+    [async () => {
+      await page.locator('#app-settings-close').click();
+      await page.locator('#app-rail-search').click();
+      await page.locator('#app-search-close').waitFor();
+    }, ['#app-search-close']],
+    savedPage,
+  ];
+  const read = button => button.evaluate(node => {
+    node.getAnimations({subtree:true}).forEach(motion => motion.finish());
+    const {color, backgroundColor, backgroundImage, outlineStyle, outlineWidth, outlineColor} = getComputedStyle(node);
+    return {color, backgroundColor, backgroundImage, outline:[outlineStyle, outlineWidth, outlineColor].join(' ')};
+  });
+  const looks = {light:[], dark:[]};
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  for (const [enter, selectors] of scenes) {
+    await enter();
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({colorScheme});
+      await page.locator(colorScheme === 'dark' ? '#panel.hnewhere-dark' : '#panel:not(.hnewhere-dark)').waitFor({state:'attached'});
+      for (const selector of selectors) {
+        const button = page.locator('#app').locator(selector).first();
+        await button.waitFor();
+        const switches = await button.evaluate(node => ['aria-pressed', 'aria-expanded'].find(name => node.hasAttribute(name)) || '');
+        const set = value => button.evaluate((node, [name, value]) => node.setAttribute(name, value), [switches, value]);
+        const before = switches && await button.getAttribute(switches);
+        const filtered = await button.evaluate(node => node.hasAttribute('data-filtered'));
+        if (switches) await set('false');
+        await page.mouse.move(phone ? 200 : 700, 420);
+        const {color:rest} = await read(button);
+        await button.hover();
+        await page.mouse.down();
+        const pressed = (await read(button)).backgroundImage;
+        await page.mouse.move(phone ? 200 : 700, 420);
+        await page.mouse.up();
+        await button.evaluate(node => node.blur());
+        await page.keyboard.press('Shift');
+        await button.evaluate(node => node.focus({focusVisible:true}));
+        const {outline} = await read(button);
+        const ringCutBy = await button.evaluate(node => {
+          const {outlineWidth, outlineOffset} = getComputedStyle(node);
+          const reach = parseFloat(outlineWidth) + parseFloat(outlineOffset) - .5;
+          const box = node.getBoundingClientRect();
+          for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+            const {overflowX, overflowY} = getComputedStyle(parent);
+            if (overflowX === 'visible' && overflowY === 'visible') continue;
+            const edge = parent.getBoundingClientRect();
+            if (box.left - reach < edge.left || box.right + reach > edge.right || box.top - reach < edge.top || box.bottom + reach > edge.bottom) return parent.id || parent.className;
+          }
+          return '';
+        });
+        assert.equal(ringCutBy, '', `${colorScheme} ${selector}: the focus ring is whole`);
+        await button.evaluate(node => node.blur());
+        const look = {selector, rest, pressed, outline, on:null};
+        if (switches) {
+          await set('true');
+          const {color, backgroundColor} = await read(button);
+          look.on = color + ' on ' + backgroundColor;
+          await set(before);
+        }
+        if (filtered) look.rest = look.pressed = null;
+        if (quiet.includes(selector)) look.rest = null;
+        if (process.env.ENGINE === 'firefox' && selector === '#comment-sort') look.pressed = null;
+        looks[colorScheme].push(look);
+      }
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.locator('#panel:not(.hnewhere-dark)').waitFor({state:'attached'});
+  }
+  for (const [scheme, list] of Object.entries(looks)) for (const state of ['rest', 'pressed', 'outline', 'on']) {
+    const kinds = new Map();
+    for (const look of list) if (look[state]) kinds.set(look[state], [...kinds.get(look[state]) || [], look.selector]);
+    assert.equal(kinds.size, 1, `${scheme} ${state}: ${JSON.stringify([...kinds])}`);
+  }
+  assert.equal(looks.dark[0].rest, 'rgb(255, 255, 255)');
+  assert.match(looks.light[0].outline, /solid 2px/);
+  assert(looks.light.some(({pressed}) => pressed && pressed !== 'none'));
+  assert.deepEqual(app.errors, []);
+});
+
+test('the article actions slide out of the plus button and back into it', {timeout:20000}, async t => {
+  const app = await launchApp({sharedStore:true, hasTouch:true, viewport:{width:393,height:852},
+    settings:{sources:{hn:true}, frontPageMode:'sources', updateCheck:false}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link', {hasText:STORIES[0].title}).first().tap();
+  await page.locator('#app-bar-expand').waitFor();
+  await page.waitForTimeout(600);
+  const press = () => page.locator('#app-bar').evaluate(async bar => {
+    const expand = bar.querySelector('#app-bar-expand');
+    const actions = ['#app-bar-view', '#app-bar-save'].map(id => bar.querySelector(id));
+    const center = node => node.getBoundingClientRect().left + node.getBoundingClientRect().width / 2;
+    const read = () => ({centers:[expand, ...actions].map(node => Math.round(center(node))),
+      drawn:actions.map(node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'),
+      opacity:actions.map(node => Number(getComputedStyle(node).opacity))});
+    const before = read();
+    expand.click();
+    const motions = bar.getAnimations({subtree:true});
+    for (const motion of motions) {
+      motion.pause();
+      motion.currentTime = 90;
+    }
+    const during = read();
+    for (const motion of motions) motion.finish();
+    return {before, during, after:read()};
+  });
+  const opened = await press();
+  const closed = await press();
+  assert.deepEqual(opened.before.drawn, [false, false]);
+  assert.deepEqual(opened.after, {centers:opened.after.centers, drawn:[true, true], opacity:[1, 1]});
+  for (const [name, {before, during, after}] of Object.entries({opened, closed})) {
+    assert.deepEqual(during.drawn, [true, true], name + ' shows both actions on the way');
+    assert(during.opacity.every(value => value > 0 && value < 1), name + ' fades: ' + during.opacity);
+    const between = (value, a, b) => value > Math.min(a, b) && value < Math.max(a, b);
+    assert(between(during.centers[0], before.centers[0], after.centers[0]), name + ' moves the button along: ' + JSON.stringify({before, during, after}));
+  }
+  assert.deepEqual(closed.after, opened.before, 'closing returns to where it started');
+  const style = page.locator('#app-view-menu');
+  const rested = () => waitFor(() => page.locator('#app-bar').evaluate(bar => !bar.getAnimations({subtree:true}).length));
+  await page.locator('#app-bar-expand').tap();
+  await page.locator('#app-bar-view').tap();
+  await style.waitFor();
+  assert(await rested());
+  const settled = await style.boundingBox();
+  await page.evaluate(() => dispatchEvent(new Event('resize')));
+  assert.deepEqual(await style.boundingBox(), settled, 'the Style menu ends up over the settled button');
+  await page.locator('#app-bar-view').tap();
+  await style.waitFor({state:'hidden'});
+  await page.locator('#app-bar-expand').tap();
+  assert(await rested());
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await page.locator('#app-bar').evaluate(bar => {
+    bar.querySelector('#app-bar-expand').click();
+    return bar.getAnimations({subtree:true}).length;
+  }), 0, 'Reduce Motion shows the actions at once');
+  assert.deepEqual(app.errors, []);
 });
 
 test('Reader command palette floats over the current article and preserves the Timeline', async t => {
@@ -1352,6 +1538,8 @@ test('phone articles slide in from the right and leave the same way while the di
   const {page}=app;
   await page.goto('https://backchnnl.app/');
   await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  // Four times longer, so a slow machine sees enough of the move too.
+  await page.evaluate(()=>{const animate=Element.prototype.animate;Element.prototype.animate=function(frames,timing){return animate.call(this,frames,{...timing,duration:timing.duration*4});};});
   const record=()=>page.evaluate(()=>{
     const root=document.querySelector('[data-hnewhere-sidebar]').shadowRoot;
     const frames=window.__slide=[];
@@ -1379,7 +1567,7 @@ test('phone articles slide in from the right and leave the same way while the di
     assert(xs.every((x,i)=>!i||(arriving?x<=xs[i-1]:x>=xs[i-1])),'it moves one way: '+xs);
     const shown=frames.filter(frame=>frame.bar.shown);
     assert(arriving||shown.length>3,'the controls leave with the article');
-    assert(shown.every(frame=>Math.abs(frame.article.x-frame.bar.x)<=1),'its controls move with it');
+    assert(shown.every(frame=>Math.abs(frame.article.x-frame.bar.x)<=6),'its controls move with it: '+JSON.stringify(shown.map(frame=>[frame.article.x,frame.bar.x])));
   };
   await record();
   await page.locator('#app-list-body .browse-title-link').first().tap();

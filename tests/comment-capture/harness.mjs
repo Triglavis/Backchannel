@@ -231,6 +231,39 @@ function answer({ url, responseType = "" }, stories = STORIES, votable = {}, liv
 	return { status: 404, finalUrl: url, responseHeaders: "", text: "" };
 }
 
+// The Sidebar's root is closed on websites and Playwright only looks into open ones. It opens here, but event
+// paths still end at the host for listeners outside it. `sealed` leaves it closed, with a way in for the test.
+function reachClosedRoots(sealed) {
+	const attach = Element.prototype.attachShadow;
+	const path = Event.prototype.composedPath;
+	const roots = new WeakMap();
+	const closed = new WeakSet();
+
+	window.__bcShadow = (host) => roots.get(host) || null;
+	Element.prototype.attachShadow = function (options) {
+		const ours = options.mode === "closed" && this.matches("[data-hnewhere-sidebar], [data-hnewhere-toast]");
+		const root = attach.call(this, ours && !sealed ? { ...options, mode: "open" } : options);
+
+		if (ours) {
+			roots.set(this, root);
+			closed.add(root);
+		}
+
+		return root;
+	};
+
+	if (sealed) {
+		return;
+	}
+
+	Event.prototype.composedPath = function () {
+		const nodes = path.call(this);
+		const at = nodes.indexOf(this.currentTarget);
+
+		return nodes.slice(nodes.findLastIndex((node, k) => k < at && closed.has(node)) + 1);
+	};
+}
+
 function boot({ injectTop, skipFrameHosts, settings, values, appHost, topHosts = [], shared = false, version = "check", handler = undefined, injectDelay = 0, tabs = false, contentPages = [] }, runInContent) {
 	const inFrame = window.top !== window.self;
 
@@ -352,6 +385,7 @@ export async function launchApp({
 	launchOptions = {},
 	injectDelay = 0,
 	contentPages = [],
+	sealed = false,
 	slowGets = { key: "", ms: 0, armed: false },
 	slowSets = { prefix: "", ms: 0, armed: false },
 } = {}) {
@@ -431,8 +465,11 @@ export async function launchApp({
 
 	const store = new Map([["HNewhere:settings", { sources: { hn: true }, annotations: true, frontPageMode: "sources", ...settings }], ["HNewhere:seeded_sources", 1], ...(settings.sources?.x ? [["HNewhere:source_account:x", "signed-in"], ["HNewhere:x_account_notice", true]] : []), ...Object.entries(values)]);
 
+	const reads = [];
 	await context.exposeFunction("__gmStore", async (op, key, value) => {
 		if (op === "get") {
+			reads.push(key);
+			if (slowGets.hold) await slowGets.hold;
 			const snapshot = store.has(key) ? { has: true, value: store.get(key) } : { has: false };
 			if (slowGets.armed && slowGets.key === key && slowGets.afterRead) {
 				const ms = slowGets.delays?.shift() ?? slowGets.ms;
@@ -472,6 +509,7 @@ export async function launchApp({
 		if (delayedSet) slowSets.completed = true;
 		return true;
 	});
+	await context.addInitScript(reachClosedRoots, sealed);
 	await context.addInitScript({ content: `window.__bcSource = ${JSON.stringify(source)};` });
 	await context.addInitScript({
 		content: `(${boot.toString()})(${JSON.stringify({ injectTop, skipFrameHosts, values, appHost, topHosts, shared: sharedStore, version, handler, injectDelay, tabs, contentPages, settings: { sources: { hn: true }, annotations: true, frontPageMode: "sources", ...settings } })}${contentPages.length ? `, function () {\n${source}\n}` : ""});`,
@@ -483,7 +521,7 @@ export async function launchApp({
 	page.on("pageerror", (error) => errors.push(error.message));
 	context.on("page", (other) => other.on("pageerror", (error) => errors.push(error.message)));
 
-	return { browser, context, page, errors, requests, store, slowGets, slowSets };
+	return { browser, context, page, errors, requests, reads, store, slowGets, slowSets };
 }
 
 export function reporter() {

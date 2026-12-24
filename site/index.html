@@ -1007,7 +1007,7 @@
           <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker&nbsp;News</strong> can tell who you are, and so can <strong>X</strong> once you sign in to it from Backchannel. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
           <li>Voting and replying happen in a window on that source's own site, using the session you already have there.</li>
           <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, or you choose Reader View, the script fetches it once, without cookies, to see whether it can be shown there or to show its text. If that copy has too little text, Reader View reads the text from the page you have open, on your device.</li>
-          <li>Enhanced&nbsp;PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
+          <li>Enhanced&nbsp;PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong> along with any fonts and decoders a PDF needs. Those requests carry nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
         </ul>
         <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/Triglavis/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 

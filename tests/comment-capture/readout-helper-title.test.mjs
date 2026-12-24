@@ -40,7 +40,7 @@ test('an ordinary article tab does not become a readout helper for a matching re
 
 test('Reader opens a marked article helper in the background and cleans it up after a failed scrape',{timeout:15000},async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
-  source=source.replace(/const APP_READ_OUT_MS = \d+;/,'const APP_READ_OUT_MS = 1400;');
+  source=source.replace(/const APP_READ_OUT_MS = \d+;/,'const APP_READ_OUT_MS = 3000;');
   source=source.replace('init().catch(console.error);',`if(location.hostname==='backchnnl.app'){
     const open=GM.openInTab;window.__readOpenings=[];GM.openInTab=(...args)=>{window.__readOpenings.push(args);return open(...args)};
     window.__requestReadout=async url=>{const card=document.createElement('div');card.id='readout-test-card';card.innerHTML='<button class="app-card-read">Read</button><span class="app-card-note"></span>';document.body.append(card);await requestAppReadOut({url,mode:'card',dead:false},card)};

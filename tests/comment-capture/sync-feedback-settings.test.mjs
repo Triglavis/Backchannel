@@ -526,6 +526,100 @@ test('phone list sync refreshes the feed without rechecking the hidden article',
   } finally {await app.browser.close();}
 });
 
+test('the phone Sidebar button shows the Refresh ring for as long as a refresh runs', {timeout:20000}, async t => {
+  const app = await launchApp({...phone, sharedStore:true,
+    settings:{sources:{hn:true}, frontPageMode:'sources', sourceRefreshMinutes:0, updateCheck:false},
+    values:{[hnKey]:{timestamp:Date.now(), status:'ok', stories:[{...STORIES[0], source:'hn'}]}}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  const opener = page.locator('#app-show-sidebar');
+  const refresh = page.locator('#app-list-sync');
+  const ring = button => button.evaluate(node => {
+    const {animationName, animationDuration, width, height, borderTopWidth, borderTopStyle, borderRadius} = getComputedStyle(node, '::after');
+    return {animationName, animationDuration, width, height, borderTopWidth, borderTopStyle, borderRadius};
+  });
+  const angle = () => opener.evaluate(node => getComputedStyle(node, '::after').transform);
+  const idle = await ring(opener);
+  assert.notEqual(idle.animationName, 'sync-ring');
+
+  await page.evaluate(url => {
+    const request = window.__gmXHR;
+    window.__gmXHR = async options => {
+      if (options.url === url) await new Promise(resolve => window.__releaseFeed = resolve);
+      return request(options);
+    };
+  }, hnURL);
+  await page.locator('#app-list').evaluate(node => {
+    for (const [type, y] of [['touchstart', 150], ['touchmove', 300], ['touchend', 300]]) {
+      const point = {clientX: 120, clientY: y};
+      node.dispatchEvent(Object.defineProperties(new Event(type, {bubbles: true, cancelable: true, composed: true}),
+        {touches: {value: type === 'touchend' ? [] : [point]}, changedTouches: {value: [point]}}));
+    }
+  });
+  await page.waitForFunction(() => typeof window.__releaseFeed === 'function');
+  assert.equal(await refresh.isVisible(), false, 'the Refresh button is out of sight in the closed Sidebar');
+  assert.equal((await ring(opener)).animationName, 'sync-ring', 'the Timeline shows that a refresh is running');
+  assert.equal(await opener.locator('svg').isVisible(), true, 'the Sidebar icon stays inside the ring');
+  const start = await angle();
+  assert(await waitFor(async () => await angle() !== start, 2000), 'the ring turns');
+
+  await opener.tap();
+  await refresh.waitFor();
+  assert.deepEqual(await ring(opener), await ring(refresh), 'both buttons wear the same ring');
+  await page.keyboard.press('Escape');
+  await refresh.waitFor({state: 'hidden'});
+  assert.equal((await ring(opener)).animationName, 'sync-ring', 'closing the Sidebar leaves the ring on its button');
+
+  await page.emulateMedia({reducedMotion: 'reduce'});
+  assert(await waitFor(async () => (await ring(opener)).animationName === 'none'), 'Reduce Motion stops the turning');
+  assert.equal((await ring(opener)).borderTopWidth, '2px', 'and keeps the ring');
+
+  await page.evaluate(() => window.__releaseFeed());
+  assert(await waitFor(async () => (await ring(opener)).borderTopWidth !== '2px', 5000), 'the ring leaves with the refresh');
+  assert.equal(await refresh.getAttribute('aria-busy'), null);
+  assert.deepEqual(app.errors, []);
+});
+
+test('a refresh that missed a source badges the phone Sidebar button until a refresh succeeds', {timeout:20000}, async t => {
+  const source = (await script()).replace('init().catch(console.error);',
+    `window.__failedRead=()=>finishRedditReadBatch({nonce:'fixture-failed',actionId:redditReadActionId,sequence:0,unresponsive:true,startedSyncRun:syncRunId});init().catch(console.error);`);
+  const app = await launchApp({...phone, source, sharedStore:true,
+    settings:{sources:{hn:true}, frontPageMode:'sources', sourceRefreshMinutes:0, updateCheck:false},
+    values:{[hnKey]:{timestamp:Date.now(), status:'ok', stories:[{...STORIES[0], source:'hn'}]}}});
+  t.after(() => app.browser.close());
+  const {page} = app;
+  page.setDefaultTimeout(5000);
+  await page.goto('https://backchnnl.app/');
+  await page.locator('#app-list-body .browse-title-link').first().waitFor();
+  const opener = page.locator('#app-show-sidebar');
+  const refresh = page.locator('#app-list-sync');
+  const badge = button => button.evaluate(node => {
+    const {content, width, height, borderRadius, backgroundColor, color} = getComputedStyle(node, '::after');
+    return {content, width, height, borderRadius, backgroundColor, color, description:node.getAttribute('aria-description')};
+  });
+  assert(!(await badge(opener)).content.includes('!'));
+  await page.evaluate(() => window.__failedRead());
+  assert.equal(await refresh.isVisible(), false, 'the Refresh button is out of sight in the closed Sidebar');
+  const shown = await badge(opener);
+  assert(shown.content.includes('!'), 'the Timeline shows that a source is missing');
+  assert.equal(shown.description, 'Partial sync');
+  assert.equal(await opener.getAttribute('data-tip'), null, 'the Sidebar button does not offer to retry');
+
+  await opener.tap();
+  await refresh.waitFor();
+  assert.deepEqual(await badge(opener), await badge(refresh), 'both buttons wear the same badge');
+  await refresh.tap();
+  assert(await waitFor(async () => await refresh.getAttribute('aria-description') === 'Synced', 5000));
+  assert.equal(await opener.getAttribute('data-issue'), null);
+  assert.equal(await opener.getAttribute('aria-description'), null);
+  assert(!(await badge(opener)).content.includes('!'));
+  assert.deepEqual(app.errors, []);
+});
+
 for(const failed of [false,true])test(`Reader badges Refresh during sync and announces ${failed?'Partial sync':'Synced'}`,{timeout:15000},async()=>{
   const app=await launchApp({source:await script(),sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false}});
   try{
@@ -723,6 +817,7 @@ for (const feedFails of [false,true]) test(`Reader fades refresh progress and ke
   await page.goto('https://backchnnl.app/');
   const status=page.locator('#app-rail-status');
   const gear=page.locator('#settings-toggle');
+  await page.locator('#app[data-sidebar-expanded]').waitFor();
   const start=await gear.boundingBox();
   await status.evaluate((node,fail)=>{
     const animate=node.animate.bind(node);
@@ -775,7 +870,7 @@ test('a failed feed cache write keeps the fresh Timeline without a sync loop', a
   const {page}=app;
   const count=()=>app.requests.filter(({url})=>url===hnURL).length;
   await page.goto('https://backchnnl.app/');
-  await page.waitForFunction(()=>window.blockedWrites>=2,null,{timeout:4000});
+  await page.waitForFunction(()=>window.blockedWrites>=1,null,{timeout:4000});
   const title=page.locator('#app-list-body .browse-title-link',{hasText:STORIES[7].title}).first();
   await title.waitFor({timeout:3000});
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));

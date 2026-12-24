@@ -82,7 +82,7 @@ Worth stating plainly, because the permissions are broad by necessity:
   | `backchnnl.app` and `topics.backchnnl.app` | when you confirm a topic report for a link in Reader | the Account service issues a five-minute reporting credential. Topics receives that credential, the link address, displayed topic and optional suggestion. Older Reader and Account versions use a session for this request. Backchannel stores a hashed account identifier and drops the link's query and fragment before saving the report. Reports expire after 90 days and are queued for removal on account deletion |
   | `upload.wikimedia.org` or `thumb.wikimedia.org` | when a topic with a verified subject image comes into view | the image address without a referrer. The Topics Worker looks up images using subjects from public feeds |
   | publisher photo hosts and, since 2.0.0, wherever Bluesky, Mastodon or Lemmy says a link's picture is | when Reader shows the picture in the Timeline, on a topic card or in a Topic Article | the image address without a referrer. The browser may include cookies for that host |
-  | `cdn.jsdelivr.net` | when your manager fetches the script's declared resources, and again from the page itself if it did not | only a request for a fixed, versioned file. When the page itself asks, that request also names the site the PDF is on |
+  | `cdn.jsdelivr.net` | when your manager fetches the script's declared resources and, with Enhanced PDF support on, when you open a PDF and your manager kept no copy of them or, since 2.0.0, the PDF needs a font, a character table or a picture decoder it does not bring along | only requests for fixed, versioned files. When the page itself has to ask, the request also names the site the PDF is on |
   | the page you open in the reader on backchnnl.app | when that page gives no usable answer from inside its frame, when its address is `http` and, since 2.0.0, when you choose Reader View or a crash reopens the story there | nothing but the request itself: one `GET` without cookies, to read whether it may be framed, whether it is a picture and, when Reader shows it as text, its text |
   | the pages of the articles in the reader's Front Pages and Topic Articles | when a topic has no publisher's photo or description yet and, since 2.0.0, when a link on screen has no picture yet: at most four at a time for the list and four more for a Topic Article | nothing but the request itself: one `GET` without cookies, to read the page's picture, description, date, site name and language |
   | the site of each article in the reader's Front Pages and Queue | when the list shows an article it has no picture for yet | nothing but a request for its icon, `/favicon.ico`, sent without a referrer. Since 2.0.0 the lists in the Sidebar load no pictures or icons |
@@ -142,17 +142,28 @@ Worth stating plainly, because the permissions are broad by necessity:
   1.74 MiB in all, pinned to one version rather than tracking latest. Your
   userscript manager fetches declared resources for you; if it hands back
   nothing, the script fetches the same two URLs itself when the reader opens.
-  Either way it is a file download from a CDN. It carries nothing about you,
-  except that a request from the page itself names the site the PDF is on, and
-  the code is only loaded into a page when the setting is on and you are on a
-  PDF. This is the one thing in the script that is not self-contained, which is
-  why the setting is off until you turn it on.
+  Since 2.0.0 some PDFs need more files of the same version from the same host:
+  a stand-in for a common font, a table for Asian text or a decoder for fax and
+  JPEG 2000 pictures. Their names say what kind of text or picture a PDF has,
+  not which PDF it is. The script asks through your manager first. Only when
+  that fails does the page itself ask. That request names the site the PDF is on
+  but not its address, and the code it brings back is only run if it is the
+  published one, byte for byte. Either way it is a file download from a CDN that
+  carries nothing else about you, and the code is only loaded into a page when
+  the setting is on and you are on a PDF. This is the one thing in the script
+  that is not self-contained, which is why the setting is off until you turn it
+  on.
 - **Reading a PDF means reading the file you already have open.** With the
-  setting off, the script asks the browser's own viewer for the document's text.
-  With it on, the script's own reader parses the bytes instead -- the same bytes
-  your browser downloaded to show you. Either way a quoted passage can be found
-  on a page that is not on screen yet, and either way nothing about the document
-  is sent anywhere.
+  setting off, the script reads a PDF's text only on a page that shows it with
+  pdf.js itself, as some sites do. With it on, the script's own reader parses the
+  bytes instead -- the same bytes your browser downloaded to show you. If the
+  browser kept no copy of them, as Chrome does for a PDF you open from another
+  site's link, the script asks the PDF's own site for the file once more, the way
+  opening it did. It does not ask when it can see that you opened the PDF from
+  that same site, since it may be the answer to a form, and it breaks off as soon
+  as the file turns out to be larger than 32 MiB. Either way a quoted passage can
+  be found on a page that is not on screen yet, and either way nothing about the
+  document is sent anywhere else.
    - **None of this happens in Firefox.** Firefox reserves its built-in PDF viewer
   and lets no extension run there, userscript managers included, so on a PDF the
   script never starts: nothing is read, no host is contacted, and no button or
@@ -393,13 +404,25 @@ Worth stating plainly, because the permissions are broad by necessity:
   comments* on, an image with an https address is kept instead, stripped to
   its address and description and loaded lazily without a referrer; any
   other is dropped.
-- **Shadow roots contain UI styles.** The publisher can read the Sidebar's
-  public views. Once the Sidebar is open on a page, or loaded to show highlights
-  while it is closed, that includes which sources you turned on and, since
-  2.0.0, whether you are signed in to them. The page can also see which
-  interests you follow and whether you saved it or any comment shown. Your
-  account, Queue, filters, disabled sites, the composer and the rest of your
-  Collection use sandboxed documents the page cannot read.
+- **The Sidebar is closed to the page it is on.** Since 2.0.0 the Sidebar and
+  its notices sit in closed shadow roots on every site except `backchnnl.app`. A
+  page can no longer just read which sources you turned on, whether you are
+  signed in to them, which interests you follow or whether you saved a page or a
+  comment. It still sees that the Sidebar is there, the button that opens it and
+  the highlights in its own text. In Safari that is all it can read. Chrome and
+  Firefox leave a way in for a page that sets out to find one: they tell it which
+  element your pointer is on, even inside a closed root, and that element leads
+  to whatever the Sidebar holds at that moment. They also tell it whether a
+  phrase it already knows is visible, and which letters are drawn with a font it
+  brought along. That is why the Sidebar only holds the state of your accounts
+  while *Settings > Content* is open. The rest of the time it shows a button to
+  reply when you are signed in to a source that has a discussion of the page, a
+  mark on *More* when an account needs attention and, in the Sources menu, a
+  reminder when you could sign in to X. If your userscript manager runs scripts
+  in the page's own context instead of a separate one, a page can also tamper
+  with them, in any browser. Your account, Queue, filters, disabled sites, the
+  composer and the rest of your Collection use sandboxed documents the page
+  cannot read.
 - **Publisher frames receive public annotation data.** The script answers
   messages from `https://backchnnl.app` in Reader's `backchannel-article`
   frame. The frame can provide its address, layout data, preview metadata, and
@@ -505,7 +528,7 @@ with its address as `<page>`.
 | Images in comments, not a source | `GET <the image>`, for each https image in the comments shown, only with *Show images in comments* on | nothing but the request itself, with no referrer | The same: whatever cookies your browser sends with an image on another site's page |
 | Scrape link content, not a source | a tab on `<the page you asked for>`, only when you press the button | what any visit to that page carries | Yes. It is your browser opening the page, with the session you have there |
 | Update check, not a source | `GET api.github.com/repos/Triglavis/Backchannel/releases?per_page=30`, once a day while *Check for new versions automatically* is on, and when you press *Check for updates* | nothing but the request itself | No, it is sent without cookies |
-| pdf.js, not a source | `GET cdn.jsdelivr.net/npm/pdfjs-dist@<version>/legacy/build/pdf.min.mjs` and `pdf.worker.min.mjs` | two fixed files at a pinned version and, when the page itself asks, the site the PDF is on | No |
+| pdf.js, not a source | `GET cdn.jsdelivr.net/npm/pdfjs-dist@<version>/legacy/build/pdf.min.mjs` and `pdf.worker.min.mjs` and, for a PDF that needs them, files from `cmaps/`, `standard_fonts/` and `wasm/` of the same version | fixed files at a pinned version and, when the page itself asks, the site the PDF is on | No |
 | no source enabled | none | nothing, no lookup is performed at all | -- |
 
 Four rows are worth reading twice. Reddit learns who you are and which pages

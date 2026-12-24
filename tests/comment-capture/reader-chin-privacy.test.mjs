@@ -48,12 +48,13 @@ for(const fromSearch of [false,true])test(`Privacy ${fromSearch?'search result':
   }finally{await app.browser.close()}
 });
 
-async function reader(width = 1600) {
+async function reader(width = 1600, values = {}) {
   const app = watchConsole(await launchApp({
     sharedStore: true,
     viewport: {width, height: 950},
     votable: {[STORIES[0].id]: 'updown', [STORIES[7].id]: 'updown'},
     settings: {sources: {hn: true}, frontPageMode: 'sources', updateCheck: false},
+    values,
   }));
   try {
     await app.page.route('**/app-downloads.json?*', route => route.fulfill({json: {download: null}}));
@@ -167,7 +168,7 @@ test('rail Settings holds the toolbar inert, traps focus, and returns it to its 
 });
 
 test('desktop resizing, article changes, and phone proxies keep the current article state', {timeout: 20000}, async () => {
-  const app = await reader();
+  const app = await reader(1600, {'HNewhere:app_unread_filters': {all: false}});
   try {
     assert.equal(await app.page.locator('#app-article-controls').count(), 1);
     const middle = await app.page.locator('.app-pane-middle').elementHandle();
@@ -190,6 +191,7 @@ test('desktop resizing, article changes, and phone proxies keep the current arti
     await app.page.locator('#app-bar-expand').click();
     await mobileSave.waitFor({timeout: 3000});
     assert.equal(await mobileSave.getAttribute('aria-pressed'), 'true', 'the phone reflects the desktop save');
+    await app.page.locator('#app-bar').evaluate(node => Promise.all(node.getAnimations({subtree: true}).map(animation => animation.finished.catch(() => {}))));
     const phoneBoxes = await app.page.locator('#app-bar > button:visible').evaluateAll(nodes => nodes.map(node => {
       const r = node.getBoundingClientRect();
       return {x: r.x, y: r.y, width: r.width, height: r.height};

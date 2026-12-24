@@ -522,6 +522,27 @@ test("re-anchoring a repeated quote keeps the copy the note described", () => {
 	prose.remove();
 });
 
+// A PDF's lines end without a space, some of them in the middle of a word. What is kept with the note reads like the text itself.
+const LINES = [["On the first page", "alpha beta gam-", "ma stands early in the", "prose."], ["While later on alpha", "beta gamma stands near the", "end of things."]];
+
+window.PDFViewerApplication = { pdfDocument: { fingerprints: ["lines"], numPages: LINES.length, getPage: async (number) => ({
+	streamTextContent: () => new ReadableStream({ start(lines) { lines.enqueue({ items: LINES[number - 1].map((str) => ({ str })) }); lines.close(); } }),
+}) } };
+H.anchorNoteQuote("alpha beta gamma");
+await new Promise((resolve) => setTimeout(resolve, 50));
+
+test("a quote over the lines of a PDF anchors, on the page the note described", () => {
+	const first = H.anchorNoteQuote("alpha beta gamma stands");
+	const second = H.reanchoredNote({ prefix: "stands early in the prose while later on", suffix: "stands near the end of things" }, { exact: "alpha beta gamma", text: "t" });
+
+	assertEqual(first?.page, 1, "the first copy:");
+	assertEqual(first.prefix, "on the first page");
+	assertEqual(second.page, 2, "the copy the note described:");
+	assert(second.prefix.endsWith("while later on "), "context before it: " + second.prefix);
+	assert(second.suffix.startsWith(" stands near the"), "context after it: " + second.suffix);
+});
+delete window.PDFViewerApplication;
+
 // The context described where the old quote sat, so a changed quote is located
 // again and takes its context from the new position -- or has none, if it is not
 // in the document at all.

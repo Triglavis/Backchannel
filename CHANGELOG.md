@@ -17,6 +17,7 @@ use to detect updates, so every release bumps it.
 - Follow replies along curved lines, focus one branch of a conversation
   or save a comment to revisit later.
 - Each article has a private notepad with formatted text and Markdown editing.
+- Select several links in the Timeline to hide them all at once.
 - Choose an article language and a refresh schedule in Settings → Content.
   Settings → Notifications controls alerts for watched items.
 - Reader View in the Aa menu shows an article’s text and images. If the
@@ -33,6 +34,8 @@ use to detect updates, so every release bumps it.
 
 - Front Pages keeps stories for 30 days after they last appear in a feed.
   Turn off the unread filter to revisit articles you’ve already read.
+- Switching lists and refreshing are faster, most of all on phones. The Timeline
+  no longer reads every saved feed again each time.
 - The Timeline shows publisher names for links and interest groups for topics.
   Popular sorting takes discussion activity and recent coverage into account.
 - The Sidebar keeps discussions alongside the page you’re reading. Choose More
@@ -51,10 +54,12 @@ use to detect updates, so every release bumps it.
   at the bottom left, and + shows the article’s other buttons. Stories slide in
   from the right, and the discussion is a sheet you can drag to full height.
 - Loading messages sit under the animation instead of pushing comments down,
-  and a ring turns around Sources while a discussion refreshes.
+  and a ring turns around Sources while a discussion refreshes. On phones, the
+  same ring turns around the Sidebar button while the Timeline refreshes.
 - Refresh discussions in Reader refreshes only the discussion you have open.
 - Backchannel no longer loads in about 90 more kinds of frames, most of them
   for advertising, tracking and consent.
+- Menus, cards and Settings are a darker gray in dark mode.
 - Updates now come from github.com/Triglavis/Backchannel. The old address leads
   to the same place.
 - Front Pages hides articles it recognizes as being in a language other than
@@ -78,6 +83,16 @@ use to detect updates, so every release bumps it.
   video’s title.
 - Comments wait briefly for the other sources, so the conversation moves around
   less as you start reading.
+- Enhanced PDF support no longer breaks PDFs. Scans and Asian text show up,
+  pages are sharp, links work, and long scans no longer use up an iPhone’s
+  memory.
+- The keyboard, zooming, Find and printing work in the enhanced PDF viewer.
+  Forms, locked files and other PDFs it can’t show stay in your browser’s own.
+- Quotes that run over several lines of a PDF are highlighted in full, and
+  selecting text in one no longer jumps when the pointer or your finger leaves
+  the text.
+- A PDF in Reader has a card that opens it in its own tab, instead of a blank
+  page or a broken-page picture.
 
 ### Removed
 
@@ -91,6 +106,9 @@ use to detect updates, so every release bumps it.
   signed in to it. Closing the sign-in tab early leaves it off.
 - X is searched only after you sign in to it from Backchannel. Before you do, a
   warning says that X could suspend an account for automated searches.
+- Websites can no longer simply read what’s in the Sidebar, such as which
+  sources you’re signed in to. [SECURITY.md](SECURITY.md) says what a page
+  that sets out to can still learn in Chrome and Firefox.
 
 ## [1.6.21] — 2026-12-04
 

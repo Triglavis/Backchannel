@@ -221,6 +221,37 @@ test("context rides from the adapter to the matcher through bodyHTML", () => {
 	assertEqual(hit.contextMatched, "both", "using both sides:");
 });
 
+// ------------------------------------------------ the text of a PDF
+
+// Its lines end without a space, some of them in the middle of a word.
+const sheet = article.cloneNode();
+sheet.innerHTML = [
+	"The committee met on Tuesday. A decision was", "reached quickly and without dis-", "sent, which surprised everyone",
+	"present. The next time a decision was reached quick-", "ly and without dissent as well, though the", "minutes record three abstentions.",
+].map((line) => `<span>${line}</span><br>`).join("");
+article.after(sheet);
+const printed = Object.assign(H.buildTextIndex(sheet, { weldBreaks: true, excludeSelectors: [] }), { welded: true });
+const overLines = (context) => H.findBestQuoteMatch(printed, { text: REPEATED, exact: true, ...context });
+
+test("a quote that runs over the lines of a PDF is found whole", () => {
+	const quote = "the next time a decision was reached quickly and without dissent as well, though the minutes record three abstentions";
+	const hit = H.findBestQuoteMatch(printed, quote);
+
+	assert(Boolean(hit), "anchored");
+	assertEqual(hit.range.toString(), "The next time a decision was reached quick-ly and without dissent as well, though theminutes record three abstentions");
+	assertEqual(hit.quoteNormalized, H.normalizeSearchText(quote).text, "it is still found in the comment as it was written:");
+});
+
+test("in a PDF too, context picks the occurrence, whatever line it stands on", () => {
+	const first = overLines({ prefix: "The committee met on Tuesday. ", suffix: ", which surprised everyone present. The" });
+	const second = overLines({ prefix: "surprised everyone present. The next time ", suffix: " as well, though the minutes record" });
+
+	assertEqual(first?.contextMatched, "both", "the first, on both sides:");
+	assertEqual(second?.contextMatched, "both", "the second, on both sides:");
+	assert(first.startRaw < second.startRaw, "they anchored to different places");
+	assertEqual(overLines({}), null, "without context it is refused:");
+});
+
 document.getElementById("summary").textContent = `${passed} passed, ${failed} failed`;
 document.getElementById("summary").className = failed ? "fail" : "pass";
 document.getElementById("out").innerHTML = lines.join("\n");

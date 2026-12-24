@@ -794,7 +794,7 @@ test('Reader recovers other exact discussions already present in shared feeds', 
     await app.page.goto('https://backchnnl.app/');
     const link = app.page.locator('#app-list-body .browse-title-link', { hasText: STORIES[0].title }).first();
     assert(await waitFor(async () => await link.count() > 0, 10000));
-    assert(await waitFor(() => app.store.has('HNewhere:frontpage_cache:hn,lemmy'), 10000), 'the initial feed snapshot is saved before seeding a separate known discussion');
+    assert(await waitFor(() => ['hn', 'lemmy'].every((source) => [...app.store.keys()].some((key) => key.startsWith(`HNewhere:frontpage_feed:/${source}/`))), 10000), 'the initial feeds are saved before seeding a separate known discussion');
     await app.page.evaluate(async (story) => {
       await window.__gmStore('set', 'HNewhere:frontpage_cache:hn,lemmy', { timestamp: Date.now(), rows: [{ story, also: [] }], sources: ['hn', 'lemmy'] });
     }, story);
@@ -951,6 +951,10 @@ test("Sidebar shows quote annotations while a large discussion is still renderin
   fixture.trees.get('fixture0')[100].data.body = '> Manual allocation avoids the pause entirely but transfers the burden onto every caller in the system, which is a trade most teams make without noticing.\n\nA useful point.';
   const app = await launchApp({ appHost: new URL(url).hostname, sharedStore: true, handler: "Userscripts", settings: { sources: { hn: false, reddit: true }, autoOpenSidebar: true, annotations: true, updateCheck: false }, values: { "HNewhere:reddit_read_window_notice": 2 }, responses: fixture.responses });
   try {
+    await app.context.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (run) => frame((time) => setTimeout(run, 40, time));
+    });
     await app.page.goto(url);
     await app.page.waitForSelector('#header-subtitle');
     await app.page.locator('#header-subtitle').evaluate((element) => {

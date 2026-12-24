@@ -211,6 +211,7 @@ for (const phone of [false, true]) {
 		const keys = await list.locator(".app-topic-comment-source").evaluateAll((nodes) => nodes.map((node) => node.href));
 		assert.equal(new Set(keys).size, keys.length);
 		const anchor = locator.getByRole("button", { name: "Comment actions" });
+		await anchor.scrollIntoViewIfNeeded();
 		await anchor.focus();
 		const scroller = aside.locator(".app-topic-discussion-scroll");
 		const position = await scroller.evaluate((node) => node.scrollTop);

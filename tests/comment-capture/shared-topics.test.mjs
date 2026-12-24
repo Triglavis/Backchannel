@@ -2322,7 +2322,7 @@ test("right-clicking a link in a topic reports the link and the displayed assign
 			body: { url: guide.url, topic: "Extension permissions", suggestedTopic },
 		})));
 		await list.getByRole("link", { name: guide.title, exact: true }).waitFor();
-		assert(await row.locator(".browse-title-link").evaluate((button) => button.getRootNode().activeElement === button));
+		assert(await waitFor(() => row.locator(".browse-title-link").evaluate((button) => button.getRootNode().activeElement === button)));
 
 		await page.locator("#app-show-sidebar").click();
 		await rail(page, "collection").click();

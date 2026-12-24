@@ -356,7 +356,7 @@ test('a helper closes itself even if the manager never resolves its close reques
   } finally {await app.browser.close()}
 });
 
-test('an old cleanup result cannot erase a newly opened late helper', {timeout:70000}, async()=>{
+test('an old cleanup result cannot erase a newly opened late helper', {timeout:30000}, async()=>{
   let source=await readFile(new URL('../../HNewhere.user.js',import.meta.url),'utf8');
   source=source.replaceAll('Date.now() + 120000','Date.now() + 2200');
   const cleanup='})).then((cleaned) => stage.abandoned?.length';
@@ -379,7 +379,7 @@ test('an old cleanup result cannot erase a newly opened late helper', {timeout:7
     let replacement;
     assert(await waitFor(async()=>{for(const page of opened){if(page===owner||page.isClosed()||!page.url().startsWith('https://www.reddit.com/'))continue;if(await page.evaluate(()=>window.__cleanupPaused===true).catch(()=>false)){replacement=page;return true}}return false},10000),'the replacement checked the old helper before its delayed open');
     await owner.evaluate(()=>{window.__hangManagerClose=true;window.__delayOpen=false;window.__releaseOpen()});
-    const t0=Date.now();const done=await waitFor(async()=>await owner.evaluate(()=>window.__finiteOwnerFinished===true),25000);console.log('OWNER '+(done?'finished':'NEVER')+' after '+(Date.now()-t0)+' ms');assert(done,'the late owner finishes');
+    assert(await waitFor(async()=>await owner.evaluate(()=>window.__finiteOwnerFinished===true),12000),'the late owner finishes');
     await replacement.evaluate(()=>window.__resumeCleanup());
     assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',12000));
     const lateHelper=opened.find(page=>page.url().includes('nonce='+oldNonce));assert(lateHelper,'the old opening did create its helper');

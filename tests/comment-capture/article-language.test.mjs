@@ -83,6 +83,23 @@ for (const sidebar of [false, true]) {
 	});
 }
 
+test("the language of each title is worked out once, also with thousands of saved links", async (t) => {
+	const script = await readFile(process.env.BC_SCRIPT || new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+	const source = script.replace("function articleTextLanguage(text) {", "$&\n\t\twindow.judged = (window.judged || 0) + 1;")
+		.replace("init().catch(console.error);", "globalThis.titleLanguage = inferArticleLanguage;");
+	const app = await launchApp({ source, settings: { sources: { hn: true }, updateCheck: false } });
+	t.after(() => app.browser.close());
+	await app.page.goto("https://backchnnl.app/");
+	await app.page.waitForFunction(() => window.titleLanguage);
+	const result = await app.page.evaluate((titles) => {
+		const passes = [1, 2, 3].map(() => titles.map((title) => window.titleLanguage(title)));
+		return { judged: window.judged, languages: passes.map((pass) => [...new Set(pass)]), same: passes.every((pass) => pass.join() === passes[0].join()) };
+	}, Array.from({ length: 6000 }, (_, i) => `${headline[i % 2]} ${i}`));
+	assert.equal(result.judged, 6000);
+	assert.deepEqual(result.languages, [["en", "fr"], ["en", "fr"], ["en", "fr"]]);
+	assert(result.same);
+});
+
 test("Article language uses publisher evidence, excludes post languages and stays local in Account sync", async (t) => {
 	const script = await readFile(new URL("../../HNewhere.user.js", import.meta.url), "utf8");
 	const source = script.replace("init().catch(console.error);", `globalThis.testLanguage = {
@@ -150,18 +167,13 @@ test("By link applies language declarations when the topic index arrives after t
 	const { promise: gate, resolve: deliverIndex } = Promise.withResolvers();
 	t.after(deliverIndex);
 	const feed = stories.slice(0, 2).map((s, i) => ({ ...s, title: i ? "XYZ" : "ABC" }));
-	// Hold the first Sidebar count read after the Timeline appears.
+	// Hold the first Sidebar count after the Timeline appears.
 	const script = await readFile(new URL("../../HNewhere.user.js", import.meta.url), "utf8");
-	const source = `
-		const read = GM.getValue;
-		GM.getValue = async (...args) => {
-			const list = document.querySelector("[data-hnewhere-app]")?.shadowRoot?.getElementById("app-list-body");
-			if (args[0] === "HNewhere:queue" && !window.releaseCount && list?.querySelector(".app-row")) {
-				await new Promise(resolve => { window.releaseCount = resolve; });
-			}
-			return read(...args);
-		};
-	` + script;
+	const source = script.replace("async function paintAppCounts(recent = false) {", `async function paintAppCounts(recent = false) {
+		if (!window.releaseCount && appState?.ui.shadow.querySelector("#app-list-body .app-row")) {
+			await new Promise((resolve) => { window.releaseCount = resolve; });
+		}`);
+	assert.notEqual(source, script);
 	const app = await launchApp({ source, sharedStore: true,
 		settings: { sources: { hn:true }, frontPageMode: "sources", sourceRefreshMinutes: 0, updateCheck: false, articleLanguage: "en" },
 		values: { "HNewhere:frontpage_feed:/hn/front/": { timestamp: Date.now(), stories: feed } },

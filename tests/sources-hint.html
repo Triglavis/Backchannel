@@ -81,7 +81,8 @@ for (const [id] of SOURCES) {
 
 	box.checked = true;
 	syncSourceHint(box);
-	await wait(400);
+	await wait(50);
+	await Promise.all(hint.getAnimations().map((each) => each.finished));
 	test(`${id}: checking collapses its caveat (JS class, live)`, () => {
 		assertEqual(hint.classList.contains("is-acknowledged"), true, id + " class added:");
 		assertEqual(getComputedStyle(hint).maxHeight, "0px", id + " max-height:");
@@ -90,7 +91,8 @@ for (const [id] of SOURCES) {
 
 	box.checked = false;
 	syncSourceHint(box);
-	await wait(400);
+	await wait(50);
+	await Promise.all(hint.getAnimations().map((each) => each.finished));
 	test(`${id}: unchecking restores its caveat`, () => {
 		assertEqual(hint.classList.contains("is-acknowledged"), false, id + " class removed:");
 		assertEqual(getComputedStyle(hint).maxHeight !== "0px", true, id + " restored:");

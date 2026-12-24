@@ -317,6 +317,48 @@ test("marking selected Unread articles read leaves another article unread", asyn
 	}
 });
 
+test("hiding selected links takes them out together and one undo brings them back", async () => {
+	const [first, second, other, earlier] = STORIES.slice(7, 11);
+	const hiddenKey = "HNewhere:hidden_stories";
+	const key = (story) => new URL(story.url).hostname + new URL(story.url).pathname;
+	const hiddenEarlier = { key: key(earlier), title: earlier.title, url: earlier.url, site: "", source: "hn", hiddenAt: 1700000000000 };
+	const app = await launchApp({ sharedStore: true, settings, values: { [hiddenKey]: [hiddenEarlier] } });
+	try {
+		const { page } = app;
+		page.setDefaultTimeout(5000);
+		await page.goto(url);
+		await page.locator("#app-list-sync").click();
+		const rows = page.locator("#app-list-body .browse-row");
+		const row = (story) => rows.filter({ has: page.getByRole("link", { name: story.title, exact: true }) });
+		await row(other).waitFor();
+		assert.equal(await row(earlier).count(), 0);
+		await beginSelection(page, row(first));
+		await row(second).getByRole("checkbox").check();
+		await selectionBar(page).getByRole("button", { name: "Actions" }).click();
+		const menu = page.getByRole("menu", { name: "Selected link actions" });
+		assert.deepEqual(await menu.locator(":scope > *").evaluateAll((items) => items.map((item) => item.getAttribute("role") === "separator" ? "separator" : item.textContent)), [
+			"Mark selected as read", "separator", "Hide selected", "Add selected to queue",
+		]);
+		await menu.getByRole("menuitem", { name: "Hide selected", exact: true }).click();
+		await row(first).waitFor({ state: "hidden" });
+		await row(second).waitFor({ state: "hidden" });
+		await selectionBar(page).waitFor({ state: "hidden" });
+		assert(await row(other).isVisible());
+		const keys = () => app.store.get(hiddenKey).map((entry) => entry.key).sort();
+		assert.deepEqual(keys(), [first, second, earlier].map(key).sort());
+		const toast = page.locator("#toast");
+		assert.match(await toast.textContent(), /^2 articles hidden from Front\sPages/);
+		await toast.getByRole("button", { name: "undo" }).click();
+		await row(first).waitFor();
+		await row(second).waitFor();
+		assert.deepEqual(app.store.get(hiddenKey), [hiddenEarlier], "undo restores only the links it hid");
+		assert.equal(await row(earlier).count(), 0);
+		assert.deepEqual(app.errors, []);
+	} finally {
+		await app.browser.close();
+	}
+});
+
 test("Mark all as read stays available during selection and includes unselected links", async () => {
 	for (const phone of [false, true]) {
 		const app = await launchApp({

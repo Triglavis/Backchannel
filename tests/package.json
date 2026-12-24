@@ -10,6 +10,7 @@
     "test:slow": "python3 ../scripts/browser-account.py --check && node --test runner.test.mjs contracts.test.mjs disclosures.test.mjs equivalency/*.test.mjs && node run.mjs --all && node comment-capture/run.mjs"
   },
   "devDependencies": {
+    "pdfjs-dist": "6.2.108",
     "playwright": "^1.62.1"
   }
 }

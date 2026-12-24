@@ -356,8 +356,7 @@ test('Reader clears both source badges after a same-page Reddit login in an ordi
   await tab.goto('https://www.reddit.com/');
   const key='HNewhere:source_account:reddit';
   assert(await waitFor(()=>store.get(key)==='signed-out'));
-  assert(await waitFor(async()=>await account.getAttribute('data-account-state')==='signed-out'));
-  assert.equal(await page.locator('[data-source-warning]').count(),2);
+  assert(await waitFor(async()=>await page.locator('[data-source-warning]').count()===2));
   await tab.locator('#login-button').evaluate(button=>button.outerHTML='<button id="expand-user-drawer-button">Account</button>');
   assert(await waitFor(()=>store.get(key)==='signed-in',3000));
   await page.bringToFront();

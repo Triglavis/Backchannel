@@ -165,6 +165,7 @@
 // @connect      api.github.com
 // @connect      topics.backchnnl.app
 // @connect      backchannel-topics.triglavis-llc.workers.dev
+// @connect      cdn.jsdelivr.net
 // @connect      *
 // @run-at       document-end
 // ==/UserScript==
@@ -693,6 +694,7 @@
 
 	async function save(key, value) {
 		await writeLocalValue(key, value, () => GM.setValue(key, value));
+		if (typeof dropRecentValue === "function") dropRecentValue(key);
 	}
 
 	async function load(key, fallback) {
@@ -714,6 +716,32 @@
 
 	async function forget(key) {
 		await writeLocalValue(key, null, () => removeStoredValue(key));
+		if (typeof dropRecentValue === "function") dropRecentValue(key);
+	}
+
+	const recentValues = new Map();
+	const recentReads = new Map();
+
+	function dropRecentValue(key) {
+		recentValues.delete(key);
+		recentReads.delete(key);
+	}
+
+	function dropRecentValues() {
+		recentValues.clear();
+		recentReads.clear();
+	}
+
+	async function recentValue(key, read, recent = false) {
+		if (!appState) return read();
+		if (recent && recentValues.has(key)) return recentValues.get(key);
+		const reading = recentReads.get(key) ?? {};
+		recentReads.set(key, reading);
+		const value = await read();
+		const kept = recentValues.get(key);
+		if (kept !== undefined && accountValuesEqual(kept, value)) return kept;
+		if (recentReads.get(key) === reading) recentValues.set(key, value);
+		return value;
 	}
 
 	async function forgetMany(keys) {
@@ -1259,15 +1287,29 @@
 		nl: "het een van voor met uit bij naar over zijn wordt door deze tussen heeft achter nieuwe waarom",
 	}).map(([code, words]) => [code, new Set(words.split(" "))]);
 
-	const articleLanguagePredictions = new Map();
+	const KEPT_TEXTS = 100000;
+
+	function rememberTexts(make) {
+		const known = new Map();
+		const remembered = (text) => {
+			if (typeof text !== "string") return make(text);
+			let result = known.get(text);
+			if (result === undefined) {
+				result = make(text);
+				if (known.size >= KEPT_TEXTS) known.clear();
+				known.set(text, result);
+			}
+			return result;
+		};
+		remembered.clear = () => known.clear();
+		return remembered;
+	}
+
+	const predictedLanguage = rememberTexts((text) => articleTextLanguage(text));
 
 	function inferArticleLanguage(title, excerpt) {
 		const text = [title, excerpt].filter((v) => typeof v === "string").join(" ").slice(0, 800).replace(/https?:\/\/\S+/gi, "");
-		if (articleLanguagePredictions.has(text)) return articleLanguagePredictions.get(text);
-		const prediction = articleTextLanguage(text);
-		if (articleLanguagePredictions.size >= 4096) articleLanguagePredictions.delete(articleLanguagePredictions.keys().next().value);
-		articleLanguagePredictions.set(text, prediction);
-		return prediction;
+		return predictedLanguage(text);
 	}
 
 	function articleTextLanguage(text) {
@@ -1981,11 +2023,11 @@
 			items.push({ id: "tab", label: "Open in new tab" });
 		}
 
-		items.push({ id: "delete", label: "Remove" });
-
 		if (doc?.fresh && !inTag) {
 			items.push({ id: "seen", label: "Mark as seen" });
 		}
+
+		items.push({ id: "delete", label: "Remove" });
 
 		if (web && !inTag) {
 			items.push({ id: "copy", label: "Copy link" });
@@ -2561,8 +2603,23 @@
 		(operation) => withCollectionStorage(operation, false),
 	);
 
-	async function loadHiddenStoryKeys() {
-		return new Set((await loadHiddenStories()).map((entry) => entry.key));
+	async function hideStories(stories, reload) {
+		await mutateHiddenStories((entries) => stories.reduce((next, story) => addHiddenStory(next, story), entries));
+		await reload?.();
+		showToast(`${stories.length === 1 ? "Article" : stories.length + " articles"} hidden from Front\u00a0Pages`, {
+			action: {
+				label: "undo",
+				onAct: () => {
+					mutateHiddenStories((entries) => stories.reduce((next, story) => removeHiddenStory(next, hiddenStoryKey(story)), entries))
+						.then(() => reload?.())
+						.catch(console.error);
+				},
+			},
+		});
+	}
+
+	async function loadHiddenStoryKeys(recent = false) {
+		return new Set((await recentValue(STORAGE.hiddenStories, loadHiddenStories, recent)).map((entry) => entry.key));
 	}
 
 	function savedEntries(stored) {
@@ -2712,6 +2769,7 @@
 						} else {
 							await lease.commit(store);
 						}
+						if (typeof dropRecentValue === "function") dropRecentValue(key);
 					};
 					return task(write, account);
 				}, { required });
@@ -3973,12 +4031,14 @@ ${links.join("\n")}
 		for (const key of gone) await forgetLook(key);
 	}
 
-	async function refreshSaveControls(root = sidebarUI?.shadow) {
+	async function refreshSaveControls(root = sidebarUI?.shadow, recent = false, recentFolders = recent) {
 		if (!root) {
 			return;
 		}
 
-		const [entries, folders] = await Promise.all([loadSavedItems(), loadCollected()]);
+		const [entries, folders] = await Promise.all([
+			recentValue(STORAGE.saved, loadSavedItems, recent), recentValue(STORAGE.collected, loadCollected, recentFolders),
+		]);
 		const open = openPageContext();
 
 		paintSaveControls(
@@ -8208,7 +8268,7 @@ ${image}
 			for (const feed of feeds.filter((feed) => feed.source === "reddit")) {
 				const key = frontPageFeedKey(feed);
 				if (batch.dueFeedKeys && !batch.dueFeedKeys.has(key)) continue;
-				const cached = await load(key, null);
+				const cached = await loadFeed(key);
 				if (cached?.status !== "window" && cached?.retryAt > Date.now()) continue;
 				paths.push(redditFrontPagePath(feed.target));
 			}
@@ -8347,8 +8407,7 @@ ${image}
 			const toast = sidebarUI?.shadow?.getElementById("toast");
 			const button = appState?.ui.shadow.getElementById("app-list-sync");
 			if (button && toastOwners.get(button) === notice) {
-				button.removeAttribute("data-issue");
-				button.removeAttribute("aria-description");
+				paintSyncIssue(appState.ui.shadow, "");
 				button.dataset.tip = "Sync";
 				toastOwners.delete(button);
 			}
@@ -8398,7 +8457,7 @@ ${image}
 		const shadow = sidebarUI?.shadow;
 		if (!shadow) return;
 		const busy = [...syncOperations.values()].some((operation) => operation.kind === "sync");
-		for (const button of shadow.querySelectorAll("#app-list-sync, #browse-home-sync")) {
+		for (const button of shadow.querySelectorAll("#app-list-sync, #app-show-sidebar, #browse-home-sync")) {
 			button.classList.toggle("is-syncing", busy);
 			if (busy) button.setAttribute("aria-busy", "true");
 			else button.removeAttribute("aria-busy");
@@ -10938,9 +10997,10 @@ ${image}
 		return length;
 	}
 
-	function pickNoteOccurrence(found, text, length, near) {
-		const prefix = normalizeSearchText(near?.prefix || "").text.trimEnd();
-		const suffix = normalizeSearchText(near?.suffix || "").text.trimStart();
+	function pickNoteOccurrence(found, { normalizedText: text, welded }, near) {
+		const plain = (words) => (welded ? words.replaceAll(" ", "") : words.trim());
+		const prefix = plain(normalizeSearchText(near?.prefix || "").text);
+		const suffix = plain(normalizeSearchText(near?.suffix || "").text);
 
 		if (found.length === 1 || (!prefix && !suffix)) {
 			return found[0];
@@ -10949,16 +11009,16 @@ ${image}
 		let best = found[0];
 		let bestScore = -1;
 
-		for (const at of found) {
-			const ends = at + length;
-			const before = text.slice(Math.max(0, at - NOTE_CONTEXT_CHARS), at).trimEnd();
-			const after = text.slice(ends, ends + NOTE_CONTEXT_CHARS).trimStart();
+		for (const place of found) {
+			const ends = place.at + place.length;
+			const before = plain(text.slice(Math.max(0, place.at - NOTE_CONTEXT_CHARS), place.at));
+			const after = plain(text.slice(ends, ends + NOTE_CONTEXT_CHARS));
 			const score =
 				sharedEdge(prefix, before, true) + sharedEdge(suffix, after, false);
 
 			if (score > bestScore) {
 				bestScore = score;
-				best = at;
+				best = place;
 			}
 		}
 
@@ -10978,18 +11038,14 @@ ${image}
 			return null;
 		}
 
-		const found = findNormalizedOccurrences(
-			index.normalizedText,
-			wanted,
-			index.welded,
-		);
+		const found = findQuoteOccurrences(index, wanted);
 
 		if (!found.length) {
 			return null;
 		}
 
-		const at = pickNoteOccurrence(found, index.normalizedText, wanted.length, near);
-		const ends = at + wanted.length;
+		const { at, length } = pickNoteOccurrence(found, index, near);
+		const ends = at + length;
 		const raw = index.normalizedMap?.[at];
 		const on =
 			index.pageStarts && raw != null
@@ -12358,7 +12414,7 @@ ${image}
 					const reported = status === "blocked" ? "unavailable" : status;
 					if (job.attempted && ["feed", "discover", "thread"].includes(capability) &&
 						["ok", "empty", "timeout", "limited", "unavailable", "sign-in"].includes(reported)) {
-						void reportDiagnostics(capability, source, reported, job.startedAt, finishedAt);
+						reportDiagnostics(capability, source, reported, job.startedAt, finishedAt);
 					}
 				};
 				const publish = (value) => {
@@ -12412,8 +12468,8 @@ ${image}
 		const keys = [...feeds.map(frontPageFeedKey), ...(feeds.some((feed) => feed.topic)
 			? feeds.map((feed) => FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`)
 			: [frontPageCacheKey(feeds)])];
-		const caches = await Promise.all(keys.map((key) => load(key, null)));
-		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories.concat(frontPageHistory(cache, null, Date.now()).map(row => row.story)) : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
+		const caches = await Promise.all(keys.map((key) => key.startsWith(FRONT_PAGE_FEED_KEY) ? loadFeed(key) : load(key, null)));
+		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories.concat(savedFrontPageHistory(cache, Date.now()).map(row => row.story)) : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
 		const addresses = new Set(targets.map(normalizeURL).filter(Boolean));
 		return stories.filter((story) => {
 			if (!story?.source || !enabled.includes(story.source) || !story.id || !addresses.has(normalizeURL(story.url)) || typeof getSource(story.source)?.recover !== "function") return false;
@@ -13241,15 +13297,110 @@ ${image}
 	const frontPageRequests = new Set();
 	const frontPageWrites = new Map();
 	const sessionFeeds = new Map();
+	const keptFeeds = new Map();
 	const automaticFeedAttempts = new Map();
+	const FEED_CHANGE_KEY = "HNewhere:front_page_feed_change";
+	let keptFeedChange = "";
+	let keptFeedsSince = Date.now();
 
 	function resetFrontPageLoads() {
 		frontPageCacheEpoch++;
 		frontPageLoads.clear();
 		frontPageJobs.clear();
 		sessionFeeds.clear();
+		dropKeptFeeds();
+		keptFeedsSince = Date.now();
 		automaticFeedAttempts.clear();
 	}
+
+	function dropKeptFeeds() {
+		keptFeeds.clear();
+		dropFeedResults();
+	}
+
+	async function dropClearedFeeds() {
+		if (await load(CACHE_CLEARED_KEY, 0) > keptFeedsSince) resetFrontPageLoads();
+	}
+
+	function lastFeedChange() {
+		try {
+			return onStartPage() ? localStorage.getItem(FEED_CHANGE_KEY) || "none" : "";
+		} catch {
+			return "";
+		}
+	}
+
+	function loadFeed(key) {
+		const change = lastFeedChange();
+		if (!change) return load(key, null);
+		if (change !== keptFeedChange) {
+			dropKeptFeeds();
+			keptFeedChange = change;
+		}
+		if (!keptFeeds.has(key)) {
+			const reading = GM.getValue(key, null).catch(() => {
+				if (keptFeeds.get(key) === reading) keptFeeds.delete(key);
+				return null;
+			});
+			keptFeeds.set(key, reading);
+		}
+		return keptFeeds.get(key);
+	}
+
+	function keepFeed(key, entry) {
+		const change = lastFeedChange();
+		if (!change) return;
+		if (change !== keptFeedChange) keptFeeds.clear();
+		dropFeedResults();
+		try {
+			keptFeedChange = crypto.randomUUID();
+			localStorage.setItem(FEED_CHANGE_KEY, keptFeedChange);
+			keptFeeds.set(key, Promise.resolve(entry));
+		} catch {
+			keptFeeds.clear();
+		}
+	}
+
+	const LONG_LIST = 500;
+
+	function nextPaint() {
+		return new Promise((resolve) => {
+			if (document.visibilityState === "visible") requestAnimationFrame(() => setTimeout(resolve, 0));
+			setTimeout(resolve, 100);
+		});
+	}
+
+	function pauseBetweenSteps() {
+		let since = performance.now();
+		return async () => {
+			if (performance.now() - since < 30) return;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			since = performance.now();
+		};
+	}
+
+	function rememberResults(limit, results = []) {
+		return (inputs, make) => {
+			const at = results.findIndex((entry) => entry.inputs.length === inputs.length && entry.inputs.every((input, i) => input === inputs[i]));
+			const entry = at < 0 ? { inputs, value: make() } : results.splice(at, 1)[0];
+			results.unshift(entry);
+			results.length = Math.min(results.length, limit);
+			return entry.value;
+		};
+	}
+
+	const feedResults = [];
+
+	function rememberFeedResults(limit) {
+		const results = [];
+		feedResults.push(results);
+		return rememberResults(limit, results);
+	}
+
+	function dropFeedResults() {
+		for (const results of feedResults) results.length = 0;
+	}
+
 	const FRONT_PAGE_RETRY_MS = 30000;
 	const FRONT_PAGE_FEED_TIMEOUT_MS = 20000;
 	let frontPageRequestId = 0;
@@ -13540,6 +13691,19 @@ ${image}
 	const FRONT_PAGE_FEED_KEY = "HNewhere:frontpage_feed:";
 	const FRONT_PAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+	const NO_STORIES = Object.freeze([]);
+	const keptHistories = new WeakMap();
+
+	function savedFrontPageHistory(cached, now) {
+		if (!Array.isArray(cached?.history)) return NO_STORIES;
+		const kept = keptHistories.get(cached.history);
+		if (kept && now < kept.until) return kept.history;
+		const history = frontPageHistory(cached, null, now);
+		const oldest = history.reduce((at, row) => Math.min(at, row.lastListed), Infinity);
+		keptHistories.set(cached.history, { history, until: oldest + FRONT_PAGE_RETENTION_MS });
+		return history;
+	}
+
 	function frontPageHistory(cached, current, now) {
 		const history = [];
 		const cutoff = now - FRONT_PAGE_RETENTION_MS;
@@ -13579,9 +13743,11 @@ ${image}
 	function writeFrontPageCache(key, request, entry) {
 		const pending = (frontPageWrites.get(key) || Promise.resolve()).catch(() => {}).then(async () => {
 			if (frontPageLoads.get(key) !== request) return;
-			if (key.startsWith(FRONT_PAGE_FEED_KEY)) sessionFeeds.set(key, entry);
+			const feed = key.startsWith(FRONT_PAGE_FEED_KEY);
+			if (feed) sessionFeeds.set(key, entry);
 			try {
 				await save(key, entry);
+				if (feed && frontPageLoads.get(key) === request) keepFeed(key, entry);
 			} catch (error) {
 				console.warn("Could not persist the feed cache", error);
 			}
@@ -13607,16 +13773,21 @@ ${image}
 		return { ...cached, ...state, lastAttemptAt: state?.lastAttemptAt ?? cached.timestamp ?? 0, stories: (cached.rows || []).flatMap((row) => [row.story, ...(row.also || [])]).filter((story) => story.source === feed.source), status: state?.status || "ok" };
 	}
 
+	function legacyFrontPageFeeds(feeds) {
+		let combined;
+		return (feed) => feed.topic ? null : async () => legacyFrontPageFeed(await (combined ??= load(frontPageCacheKey(feeds), null)), feed);
+	}
+
 	async function readFrontPageFeedCache(feed, legacy) {
 		const [stored, ...matches] = await Promise.all([frontPageFeedKey(feed), ...matchingFrontPageFeedKeys(feed)].map(async (key) => {
-			const saved = await load(key, null);
+			const saved = await loadFeed(key);
 			const local = sessionFeeds.get(key);
 			return local && (!saved || local.timestamp > saved.timestamp) ? local : saved;
 		}));
-		const oldTopic = feed.topic && !stored ? await load(FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`, null) : null;
+		const oldTopic = feed.topic && !stored ? await loadFeed(FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`) : null;
 		const fetchedAt = (entry) => Number(entry?.dataFetchedAt ?? entry?.lastSuccessAt ?? entry?.timestamp) || 0;
 		const attemptedAt = (entry) => Number(entry?.lastAttemptAt ?? entry?.timestamp) || 0;
-		const entries = [stored || oldTopic || legacy, ...matches].filter(Boolean);
+		const entries = [stored || oldTopic || await legacy?.(), ...matches].filter(Boolean);
 		const cached = entries.reduce((recent, match) => {
 			if (!recent) return match;
 			const recency = fetchedAt(match) - fetchedAt(recent) || attemptedAt(match) - attemptedAt(recent);
@@ -13626,8 +13797,18 @@ ${image}
 		return retryAt > Math.max(Date.now(), Number(cached?.retryAt) || 0) ? { ...cached, retryAt } : cached;
 	}
 
+	const taggedFeedStories = new WeakMap();
+
 	function tagCachedFrontPageStories(stories, feed) {
 		if (!Array.isArray(stories) || feed.kind !== "front" && feed.source !== "reddit") return stories;
+		if (!taggedFeedStories.has(stories)) taggedFeedStories.set(stories, new Map());
+		const tagged = taggedFeedStories.get(stories);
+		const key = `${feed.topic || ""}/${feed.source}/${feed.kind}`;
+		if (!tagged.has(key)) tagged.set(key, tagFrontPageStories(stories, feed));
+		return tagged.get(key);
+	}
+
+	function tagFrontPageStories(stories, feed) {
 		return stories.map((story) => {
 			if (story.source === "reddit") {
 				const url = redditArticleURL(story.url);
@@ -13658,7 +13839,7 @@ ${image}
 			const refreshSettings = scheduled ? await loadSettings() : settings;
 			const cached = previous ? { ...previous, stories: tagCachedFrontPageStories(previous.stories, feed), status: previous.status || "ok" } : null;
 			const now = Date.now();
-			const savedResult = () => ({ history: frontPageHistory(cached, null, now), stories: Array.isArray(cached?.stories) ? cached.stories : [], status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
+			const savedResult = () => ({ history: savedFrontPageHistory(cached, now), stories: Array.isArray(cached?.stories) ? cached.stories : NO_STORIES, status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
 			if (epoch !== frontPageCacheEpoch || !cachedOnly && frontPageLoads.get(key) !== request ||
 				waitForReddit && !sourceReadEnabled?.has(feed.source)) return { stories: [], status: "cancelled", attempted: false };
 			const batch = usesHelper ? redditReadBatch : null;
@@ -13712,7 +13893,19 @@ ${image}
 		return feeds.map((feed, index) => ({ source: feed.source, topic: feed.topic || "", status: results[index].status, cached: Boolean(results[index].cached), attempted: Boolean(results[index].attempted), pending: Boolean(results[index].pending), lastAttemptAt: results[index].lastAttemptAt || 0, lastSuccessAt: results[index].lastSuccessAt || 0, dataFetchedAt: results[index].dataFetchedAt || 0, retryAt: results[index].retryAt || 0 }));
 	}
 
+	const frontPageLists = rememberFeedResults(3);
+
 	function frontPageSnapshot(feeds, results) {
+		return {
+			...frontPageLists([...feeds.map(frontPageFeedKey), ...results.flatMap(({ stories, history }) => [stories, history])],
+				() => mergeFrontPageFeeds(feeds, results)),
+			feedStates: frontPageFeedStates(feeds, results),
+			attempted: results.some((result) => result.attempted),
+			pending: results.some((result) => result.pending),
+		};
+	}
+
+	function mergeFrontPageFeeds(feeds, results) {
 		const lists = results.map((result) => result.stories);
 		const history = results.map((result, index) =>
 			tagCachedFrontPageStories((result.history || []).map(row => row.story), feeds[index]));
@@ -13730,9 +13923,6 @@ ${image}
 			rows: feeds.some((feed) => feed.topic) ? liftMergedRows(merged) : merged,
 			sources: [...new Set(feeds.filter((feed, index) => lists[index].length || history[index].length).map((feed) => feed.source))],
 			topics: [...new Set(feeds.filter((feed, index) => feed.topic && (lists[index].length || history[index].length)).map((feed) => feed.topic))],
-			feedStates: frontPageFeedStates(feeds, results),
-			attempted: results.some((result) => result.attempted),
-			pending: results.some((result) => result.pending),
 		};
 	}
 
@@ -13789,7 +13979,7 @@ ${image}
 	}
 
 	async function frontPageRefreshTimes(feeds, settings) {
-		const combined = await load(frontPageCacheKey(feeds), null);
+		const legacyFor = legacyFrontPageFeeds(feeds);
 		const hasReddit = feeds.some((feed) => feed.source === "reddit");
 		const usesHelper = hasReddit && usesRedditReadWindow();
 		const approved = !usesHelper || await load(REDDIT_READ_NOTICE_KEY, false);
@@ -13799,7 +13989,7 @@ ${image}
 		const now = Date.now();
 		return Promise.all(feeds.map(async (feed) => {
 			if (feed.source === "reddit" && !redditEligible) return Infinity;
-			const cached = await readFrontPageFeedCache(feed, legacyFrontPageFeed(combined, feed));
+			const cached = await readFrontPageFeedCache(feed, legacyFor(feed));
 			const attempted = automaticFeedAttempts.get(frontPageFeedKey(feed));
 			return Math.max(frontPageNextAttempt(cached, settings, now), attempted ? attempted + sourceRefreshInterval(settings) : 0, feed.source === "reddit" ? cooldown?.until || 0 : 0);
 		}));
@@ -13874,15 +14064,15 @@ ${image}
 			return await loadFrontPagesRequest(options, request);
 		} finally {
 			frontPageRequests.delete(request);
-			scheduleFrontPageRefresh();
+			if (!options.recent) scheduleFrontPageRefresh();
 		}
 	}
 
-	async function loadDefaultFrontPageList(feeds, settings) {
-		const [snapshot, hidden] = await Promise.all([loadFrontPages({ feeds, settings, cachedOnly: true }), loadHiddenStoryKeys()]);
+	async function loadDefaultFrontPageList(feeds, settings, recent) {
+		const [snapshot, hidden] = await Promise.all([loadFrontPages({ feeds, settings, cachedOnly: true }), loadHiddenStoryKeys(recent)]);
 		const candidates = snapshot.rows.filter((row) => !isStoryHidden(row.story, hidden));
 		const grouped = appState?.topicsMode === true;
-		const coverage = grouped || settings.hiddenTopics.length ? readerArticleCoverage(frontPageRowStories(candidates), settings, hidden) : null;
+		const coverage = grouped || settings.hiddenTopics.length ? frontPageCoverage(candidates, settings, hidden) : null;
 		const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings, grouped, true);
 		return { candidates, rows, groups };
 	}
@@ -13891,7 +14081,7 @@ ${image}
 		const feeds = frontPageFeedsForView(settings, view);
 		const defaultFeeds = frontPageFeedsForView(settings);
 		const defaultList = frontPageCacheKey(feeds) === frontPageCacheKey(defaultFeeds)
-			? null : loadDefaultFrontPageList(defaultFeeds, settings);
+			? null : loadDefaultFrontPageList(defaultFeeds, settings, options.recent);
 		const onUpdate = async (snapshot) => paint(snapshot, await defaultList);
 		const [snapshot] = await Promise.all([loadFrontPages({ ...options, feeds, settings, onUpdate }), defaultList]);
 		await onUpdate(snapshot);
@@ -13910,9 +14100,8 @@ ${image}
 		}
 
 		const cacheKey = frontPageCacheKey(feeds);
-		const cached = await load(cacheKey, null);
 		if (!options.cachedOnly) frontPageLoads.set(cacheKey, Math.max(frontPageLoads.get(cacheKey) || 0, request));
-		const legacyFor = (feed) => legacyFrontPageFeed(cached, feed);
+		const legacyFor = legacyFrontPageFeeds(feeds);
 		const readFeed = (feed) => loadTopicFeed(feed, options.force, settings, legacyFor(feed),
 			options.dueFeedKeys && !options.dueFeedKeys.has(frontPageFeedKey(feed)) ? { cachedOnly: true } : options);
 		let results;
@@ -13920,21 +14109,28 @@ ${image}
 			results = await Promise.all(feeds.map((feed) => loadTopicFeed(feed, false, settings, legacyFor(feed), { cachedOnly: true })));
 			results = results.map((result) => ({ ...result, pending: true }));
 			const initial = frontPageSnapshot(feeds, results);
-			if (initial.rows.length) await options.onUpdate(initial);
-			let timer;
+			let timer = 0;
+			let gap = 0;
 			let painting = Promise.resolve();
-			const update = () => {
-				if (results.some(result => result.pending)) return options.onUpdate(frontPageSnapshot(feeds, results));
+			const paint = (snapshot) => {
+				painting = painting.then(async () => {
+					timer = 0;
+					const latest = snapshot || frontPageSnapshot(feeds, results);
+					if (!latest.pending) return;
+					const started = performance.now();
+					await options.onUpdate(latest);
+					if (latest.rows.length) gap = Math.min(5000, Math.max(150, (performance.now() - started) * 4));
+				}).catch(console.error);
+				return painting;
 			};
+			const reads = Promise.all(feeds.map(async (feed, index) => {
+				results[index] = await readFeed(feed);
+				timer ||= setTimeout(paint, gap);
+			}));
+			const settled = await Promise.race([reads.then(() => true, () => true), new Promise((resolve) => setTimeout(resolve, 0))]);
+			if (!settled && initial.rows.length) await paint(initial);
 			try {
-				await Promise.all(feeds.map(async (feed, index) => {
-					results[index] = await readFeed(feed);
-					if (!appState || !appIsPhone()) return update();
-					timer ??= setTimeout(() => {
-						timer = null;
-						painting = painting.then(update).catch(console.error);
-					}, 150);
-				}));
+				await reads;
 			} finally {
 				clearTimeout(timer);
 				await painting;
@@ -13945,9 +14141,6 @@ ${image}
 		const snapshot = frontPageSnapshot(feeds, results);
 
 		if (!options.cachedOnly && frontPageLoads.get(cacheKey) === request) {
-			const listing = results.some(result => result.history?.length)
-				? frontPageSnapshot(feeds, results.map(({ history, ...current }) => current)) : snapshot;
-			await writeFrontPageCache(cacheKey, request, { timestamp: snapshot.attempted ? Date.now() : cached?.timestamp || 0, ...listing });
 			rememberRedditFeeds(feeds, results);
 		}
 
@@ -13985,7 +14178,9 @@ ${image}
 	]);
 
 	function normalizeURL(url) {
-		try {
+		const known = normalizeURL.known ??= new Map();
+		if (known.has(url)) return known.get(url);
+		const address = (() => { try {
 			const u = new URL(url);
 			const keysToRemove = [];
 			const host = u.hostname.toLowerCase();
@@ -14007,7 +14202,12 @@ ${image}
 			);
 		} catch {
 			return "";
+		} })();
+		if (typeof url === "string") {
+			if (known.size >= 100000) known.clear();
+			known.set(url, address);
 		}
+		return address;
 	}
 
 	const ARXIV_PAPER_PATH = /^\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?(?:\.pdf)?\/?$/i;
@@ -14837,7 +15037,7 @@ ${image}
 			return false;
 		}
 
-		if (!pageModeActive) {
+		if (!pageModeActive && !document.querySelector('[data-hnewhere-pdf-native="gone"], [data-hnewhere-pdf-reader="page"]')) {
 			for (const element of [document.body, document.documentElement]) {
 				if (!element) {
 					continue;
@@ -14929,7 +15129,7 @@ ${image}
 	}
 
 	function paintPageCanvas(host) {
-		const panel = host.shadowRoot?.getElementById("panel");
+		const panel = surfaceRoot(host)?.getElementById("panel");
 
 		if (!panel) {
 			return;
@@ -14944,7 +15144,7 @@ ${image}
 
 		host.classList.toggle(DARK_CLASS, dark);
 		const composer = sidebarUI?.sidebarComposer;
-		if (composer && host.shadowRoot?.contains(composer.frame)) {
+		if (composer && surfaceRoot(host)?.contains(composer.frame)) {
 			composer.options.dark = dark;
 			composer.frame.contentWindow?.postMessage(composer.options, "*");
 		}
@@ -15134,8 +15334,36 @@ html[data-backchannel-installed] .chin {
 	const KEYBOARD_GUARD_EVENTS = ["keydown", "keypress", "keyup"];
 	const EDITABLE_SELECTOR =
 		"input, textarea, select, [contenteditable=''], [contenteditable='true']";
+	const closedRoots = new WeakMap();
 
-	function guardHostKeyboard(host) {
+	function attachSurfaceRoot(host) {
+		const root = host.attachShadow({ mode: onStartPage() ? "open" : "closed" });
+		closedRoots.set(host, root);
+		return root;
+	}
+
+	function surfaceRoot(host) {
+		return closedRoots.get(host) || host?.shadowRoot || null;
+	}
+
+	function watchOutside(root, nodes, close, types = ["pointerdown"]) {
+		const stop = new AbortController();
+		const options = { capture: true, signal: stop.signal };
+		const outside = (event) => !event.composedPath().some((node) => nodes.includes(node));
+
+		for (const type of types) {
+			window.addEventListener(type, (event) => {
+				if (outside(event) && !(root.host && event.composedPath().includes(root.host))) close(event);
+			}, options);
+			if (root.host) root.addEventListener(type, (event) => {
+				if (outside(event)) close(event);
+			}, options);
+		}
+
+		return () => stop.abort();
+	}
+
+	function guardKeyboard(root) {
 		const onKey = (event) => {
 			const source = event.composedPath()[0];
 
@@ -15145,7 +15373,7 @@ html[data-backchannel-installed] .chin {
 		};
 
 		for (const type of KEYBOARD_GUARD_EVENTS) {
-			host.addEventListener(type, onKey);
+			root.addEventListener(type, onKey);
 		}
 	}
 
@@ -16161,7 +16389,7 @@ html[data-backchannel-installed] .chin {
 		commentGradesCache = null;
 		wikiTopicPhotos = undefined;
 		appTopicSourcePreviews.clear();
-		articleLanguagePredictions.clear();
+		predictedLanguage.clear();
 		lookWrites = lookWrites.catch(() => {}).then(async () => {
 			const looks = await loadLooks();
 			if (!Object.values(looks).some(look => look.articleLanguage)) return;
@@ -16194,6 +16422,7 @@ html[data-backchannel-installed] .chin {
 			await forgetMany(keys);
 		}
 
+		dropRecentValues();
 		await withTopicIndexStore("readwrite", (store) => store.delete(TOPIC_INDEX_RECORD));
 		await save(CACHE_CLEARED_KEY, Date.now());
 	}
@@ -17192,7 +17421,7 @@ html[data-backchannel-installed] .chin {
 			host.setAttribute("data-hnewhere-toast", "1");
 			host._cleanup = watchTheme(host);
 
-			const shadow = host.attachShadow({ mode: "open" });
+			const shadow = attachSurfaceRoot(host);
 
 			shadow.innerHTML = `<style>${THEME_CSS}${CHROME_CSS}${TOAST_CSS}</style><div class="toast-viewport">${TOAST_HTML}</div>`;
 			adoptStyles(shadow);
@@ -17201,16 +17430,25 @@ html[data-backchannel-installed] .chin {
 			pageToastHost = host;
 		}
 
-		return pageToastHost?.shadowRoot || null;
+		return surfaceRoot(pageToastHost);
 	}
 
 	function releasePageToast(toast) {
-		if (pageToastHost?.shadowRoot.contains(toast)) {
+		if (surfaceRoot(pageToastHost)?.contains(toast)) {
 			window.setTimeout(() => {
-				if (!toast.classList.contains("is-showing") && pageToastHost?.shadowRoot.contains(toast)) {
+				if (!toast.classList.contains("is-showing") && surfaceRoot(pageToastHost)?.contains(toast)) {
 					removePageToast();
 				}
 			}, 360);
+		}
+	}
+
+	function paintSyncIssue(shadow, message) {
+		for (const id of ["app-list-sync", "app-show-sidebar"]) {
+			const button = shadow.getElementById(id);
+			button.toggleAttribute("data-issue", Boolean(message));
+			if (message) button.setAttribute("aria-description", message);
+			else button.removeAttribute("aria-description");
 		}
 	}
 
@@ -17230,7 +17468,7 @@ html[data-backchannel-installed] .chin {
 			if (sync && button) {
 				const issue = sync === "partial";
 				toastOwners.set(button, owner);
-				button.toggleAttribute("data-issue", issue);
+				paintSyncIssue(shadow, issue ? message : "");
 				button.dataset.tip = issue ? "Some sources couldn\u2019t refresh. Click to try again." : "Sync";
 				button.setAttribute("aria-description", message);
 			}
@@ -18673,24 +18911,9 @@ html[data-backchannel-installed] .chin {
 		const hide = row.querySelector(".browse-hide-link");
 
 		if (hide) {
-			hide.onclick = async (event) => {
+			hide.onclick = (event) => {
 				event.stopPropagation();
-
-				const key = hiddenStoryKey(story);
-
-				await mutateHiddenStories((entries) => addHiddenStory(entries, story));
-				await options.reload?.();
-
-				showToast("Article hidden from Front\u00a0Pages", {
-					action: {
-						label: "undo",
-						onAct: () => {
-							mutateHiddenStories((entries) => removeHiddenStory(entries, key))
-								.then(() => options.reload?.())
-								.catch(console.error);
-						},
-					},
-				});
+				hideStories([story], options.reload).catch(console.error);
 			};
 		}
 
@@ -18923,13 +19146,6 @@ html[data-backchannel-installed] .chin {
 			menu.querySelector(".card-menu-item")?.focus({ preventScroll: true });
 		}
 
-		const outside = (event) => {
-			const path = event.composedPath();
-
-			if (!path.includes(menu) && !path.includes(button)) {
-				closeCardMenu();
-			}
-		};
 		const keys = (event) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -18963,19 +19179,19 @@ html[data-backchannel-installed] .chin {
 			placeCardMenu(menu, button);
 		};
 		const leave = (event) => {
-			if (!menu.contains(event.relatedTarget) && event.relatedTarget !== button) {
+			if (event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== button) {
 				closeCardMenu();
 			}
 		};
 
-		window.addEventListener("pointerdown", outside, true);
+		const unwatch = watchOutside(root, [menu, button], () => closeCardMenu());
 		window.addEventListener("keydown", keys, true);
 		window.addEventListener("resize", away);
 		window.addEventListener("scroll", away, true);
 		root.addEventListener("scroll", away, true);
 		menu.addEventListener("focusout", leave);
 		cardMenuCleanup = () => {
-			window.removeEventListener("pointerdown", outside, true);
+			unwatch();
 			window.removeEventListener("keydown", keys, true);
 			window.removeEventListener("resize", away);
 			window.removeEventListener("scroll", away, true);
@@ -19533,18 +19749,22 @@ html[data-backchannel-installed] .chin {
 		}
 	}
 
-	async function loadCollectionDocuments() {
+	const keptDocuments = rememberResults(1);
+
+	async function loadCollectionDocuments(recent) {
+		const read = (key, loader) => recent === undefined ? loader() : recentValue(key, loader, recent);
 		const [saved, index, collected, looks] = await Promise.all([
-			loadSavedItems(),
-			loadNotedIndex(),
-			loadCollected(),
-			loadLooks(),
+			read(STORAGE.saved, loadSavedItems),
+			read(NOTES_INDEX_KEY, loadNotedIndex),
+			read(STORAGE.collected, loadCollected),
+			read(LOOKS_KEY, loadLooks),
 		]);
 		const notesByKey = new Map(
-			await Promise.all(index.map(async (entry) => [entry.key, await load(entry.key, null)])),
+			await Promise.all(index.map(async (entry) => [entry.key, await read(entry.key, () => load(entry.key, null))])),
 		);
 
-		return collectDocuments(saved, index, notesByKey, collected, looks);
+		if (recent === undefined) return collectDocuments(saved, index, notesByKey, collected, looks);
+		return keptDocuments([saved, index, collected, looks, ...notesByKey.values()], () => collectDocuments(saved, index, notesByKey, collected, looks));
 	}
 
 	let openCollectedDocument = null;
@@ -20099,11 +20319,17 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 			.replace(/\bUnited Kingdom\b|\bU\.K\b\.?/gi, "UK");
 	}
 
-	function readerStoryTerms(title, maxWords = 30) {
+	function cleanedStoryTerms(title, maxWords) {
 		let text = readerStoryText(title).toLowerCase().replace(/[\u2019']s\b/g, "").replace(/\bcentres?\b/g, "center");
 		for (const [word, forms] of READER_STORY_ACTIONS) text = text.replace(forms, word);
-		return new Set(readerSubjectWords(text, maxWords).filter((word) => readerSubjectWord(word) &&
-			!/^(?:reports?|reportedly|coverage|developments?)$/.test(word)).map(readerSubjectTerm));
+		return readerSubjectWords(text, maxWords).filter((word) => readerSubjectWord(word) &&
+			!/^(?:reports?|reportedly|coverage|developments?)$/.test(word)).map(readerSubjectTerm);
+	}
+
+	const keptStoryTerms = rememberTexts((title) => cleanedStoryTerms(title, 30));
+
+	function readerStoryTerms(title, maxWords = 30) {
+		return new Set(maxWords === 30 ? keptStoryTerms(title) : cleanedStoryTerms(title, maxWords));
 	}
 
 	function readerFailedNegotiation(title) {
@@ -20248,22 +20474,22 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 			for (const text of [...entry.titles, ...entry.paths, entry.description]) {
 				const words = readerSubjectWords(text);
 				const lower = words.map((word) => word.toLowerCase());
-				const prose = words.filter((word) => /^\p{Lu}/u.test(word)).length < words.length * .6;
+				const capital = words.map((word) => /^\p{Lu}/u.test(word));
+				const prose = capital.filter(Boolean).length < words.length * .6;
+				const usable = lower.map((word) => readerSubjectWord(word));
 				for (let start = 0; start < words.length; start++) {
-					if (!readerSubjectWord(lower[start])) continue;
-					for (const size of [5, 4, 3, 2, 1]) {
-						const end = start + size - 1;
-						if (end >= words.length || !readerSubjectWord(lower[end])) continue;
-						const key = lower.slice(start, end + 1).join(" ");
-						const topic = published.get(key);
-						if (size === 1 && !(/[\p{Ll}\p{N}]\p{Lu}/u.test(words[start]) ||
-							(/^\p{Lu}/u.test(words[start]) && (topic || start > 0 && words[start].length >= 4)))) continue;
-						if (!phrases.has(key)) phrases.set(key, { key, topic, words: words.slice(start, end + 1), entries: [], nameOnly: false });
-						const phrase = phrases.get(key);
-						if (size > 1 && prose && !READER_STORY_CONTEXT.test(key) &&
-							words.slice(start, end + 1).every((word) => /^\p{Lu}/u.test(word) || !readerSubjectWord(word.toLowerCase()))) {
-							phrase.nameOnly = true;
-						}
+					if (!usable[start]) continue;
+					let key = "";
+					let named = prose;
+					for (let end = start; end < Math.min(words.length, start + 5); end++) {
+						key = end === start ? lower[start] : key + " " + lower[end];
+						named &&= capital[end] || !usable[end];
+						if (!usable[end]) continue;
+						let phrase = phrases.get(key);
+						if (end === start && !(/[\p{Ll}\p{N}]\p{Lu}/u.test(words[start]) ||
+							(capital[start] && (start > 0 && words[start].length >= 4 || published.has(key))))) continue;
+						if (!phrase) phrases.set(key, phrase = { key, topic: published.get(key), words: words.slice(start, end + 1), entries: [], nameOnly: false });
+						if (named && end > start && !phrase.nameOnly && !READER_STORY_CONTEXT.test(key)) phrase.nameOnly = true;
 						if (phrase.entries.at(-1) !== entry) phrase.entries.push(entry);
 					}
 				}
@@ -20449,12 +20675,40 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 		return terms.some((word) => READER_STORY_ACTION_WORDS.has(word)) && overlap >= .32 && contained >= .6 ? overlap : 0;
 	}
 
-	function relatedReaderArticles({ articles, days }, url, limit = 3, match = readerHeadlineSimilarity) {
+	function readerEventMatchTerms(headline) {
+		const { segments, terms } = headline.event ??= readerEventHeadline(headline.story.title);
+		if (segments.length < 2) return terms;
+		return new Set([...terms, ...[[1], [0, -1], [1, -1]].flatMap((range) => [...readerEventTerms(segments.slice(...range).join(" "))])]);
+	}
+
+	function readerHeadlinesSharingTerms(coverage, headline, day) {
+		const headlines = coverage.days.get(day) || [];
+		const days = coverage.dayTerms ??= new Map();
+		if (!days.has(day)) {
+			const positions = new Map();
+			headlines.forEach((other, position) => {
+				for (const term of readerEventMatchTerms(other)) {
+					if (!positions.has(term)) positions.set(term, []);
+					positions.get(term).push(position);
+				}
+			});
+			days.set(day, positions);
+		}
+		const shared = new Map();
+		for (const term of readerEventMatchTerms(headline)) {
+			for (const position of days.get(day).get(term) || []) shared.set(position, (shared.get(position) || 0) + 1);
+		}
+		return [...shared].filter(([, count]) => count >= 3).map(([position]) => position).sort((a, b) => a - b).map((position) => headlines[position]);
+	}
+
+	function relatedReaderArticles(coverage, url, limit = 3, match = readerHeadlineSimilarity) {
+		const { articles, days } = coverage;
 		const article = articles.get(normalizeURL(url));
 		const matches = new Map();
 		for (const headline of article?.headlines || []) {
 			for (let day = headline.day - 2; day <= headline.day + 2; day++) {
-				for (const other of days.get(day) || []) {
+				const others = match === readerStorySimilarity ? readerHeadlinesSharingTerms(coverage, headline, day) : days.get(day) || [];
+				for (const other of others) {
 					if (other.article.host === article.host || Math.abs(other.time - headline.time) > READER_COVERAGE_WINDOW) continue;
 					const score = match(headline, other);
 					if (score > (matches.get(other.article)?.score || 0)) matches.set(other.article, { score, story: other.story });
@@ -20475,21 +20729,26 @@ ${model.yours.length ? `<ul class="collection-tag-yours">${model.yours.map(colle
 		return rows.flatMap(({ story, also }) => [story, ...(also || [])]);
 	}
 
-	async function loadReaderArticleCoverage(stories, settings) {
-		settings ??= await loadSettings();
-		const [snapshot, hiddenKeys] = await Promise.all([loadFrontPages({ settings, cachedOnly: true }), loadHiddenStoryKeys()]);
+	const savedPageCoverages = rememberFeedResults(2);
+
+	async function loadReaderArticleCoverage(stories, settings, recent = false) {
+		settings ??= recent ? lastSettings : await loadSettings();
+		const [snapshot, hiddenKeys] = await Promise.all([loadFrontPages({ settings, cachedOnly: true }), loadHiddenStoryKeys(recent)]);
 		const published = frontPageRowStories(snapshot.rows);
-		const coverage = readerArticleCoverage([...published, ...stories], settings, hiddenKeys);
-		if (appState?.topicsMode) {
-			coverage.feedThreads = new Map();
-			for (const story of published) {
-				const key = sharedTopicURLKey(story.url);
-				if (!key || isStoryHidden(story, hiddenKeys)) continue;
-				if (!coverage.feedThreads.has(key)) coverage.feedThreads.set(key, []);
-				coverage.feedThreads.get(key).push(story);
+		const topicsMode = appState?.topicsMode;
+		return savedPageCoverages([topicsMode, ...enabledSourceIds(settings, registeredSourceIds()), null, ...hiddenKeys, null, ...published, null, ...stories], () => {
+			const coverage = readerArticleCoverage([...published, ...stories], settings, hiddenKeys);
+			if (topicsMode) {
+				coverage.feedThreads = new Map();
+				for (const story of published) {
+					const key = sharedTopicURLKey(story.url);
+					if (!key || isStoryHidden(story, hiddenKeys)) continue;
+					if (!coverage.feedThreads.has(key)) coverage.feedThreads.set(key, []);
+					coverage.feedThreads.get(key).push(story);
+				}
 			}
-		}
-		return coverage;
+			return coverage;
+		});
 	}
 
 	async function paintAppArticleCoverage(opened) {
@@ -20588,12 +20847,12 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		});
 	}
 
-	async function renderReaderCollectionView(ui, list, isCurrent) {
+	async function renderReaderCollectionView(ui, list, isCurrent, { recent, paintOnce }) {
 		const state = appState;
-		const documents = await loadCollectionDocuments();
+		const documents = await loadCollectionDocuments(recent);
 		if (!isCurrent()) return;
 		const stories = documents.flatMap((doc) => doc.discussions);
-		const coverage = await loadReaderArticleCoverage(stories);
+		const coverage = await loadReaderArticleCoverage(stories, undefined, recent);
 		if (!isCurrent()) return;
 		state.collectionCoverageStories = stories;
 
@@ -20609,44 +20868,52 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		if (collectionSort === "saved") matched.sort((a, b) => (b.collected?.addedAt || b.touched) - (a.collected?.addedAt || a.touched));
 		if (matched.length > 1) paintAppTopicTabs(true);
 		const projection = await appSavedTopicProjection(matched, (doc) => doc.url,
-			(index) => readerCollectionSubjectGroups(documents, tagsByPage, index), coverage, documents);
-		await applyAppTopicVisits(projection, isCurrent);
-		if (!isCurrent()) return;
-		list.replaceChildren();
-		paintAppTopicProjection(list, projection, isCurrent);
-		if (!matched.length) {
-			list.append(readerCollectionEmpty(Boolean(documents.length)));
-			return;
-		}
-
-		const grouped = collectionFilter === "all" && collectionSort === "activity" &&
-			projection.rows[0]?.fresh && !projection.rows.at(-1).fresh;
+			(index) => readerCollectionSubjectGroups(documents, tagsByPage, index), coverage, documents, recent);
+		await applyAppTopicVisits(projection, isCurrent, recent);
+		if (!isCurrent() || recent && !matched.length) return;
 		const visible = projection.rows.slice(0, collectionLimit);
-		for (const [index, doc] of visible.entries()) {
-			if (grouped && (index === 0 || (!doc.fresh && visible[index - 1].fresh))) {
-				const heading = document.createElement("h2");
-				heading.className = "reader-collection-section";
-				heading.textContent = doc.fresh ? "New discussion activity" : "Saved pages";
-				list.append(heading);
+		let repeated = true;
+		paintOnce([
+			documents, coverage, collectionFilter, collectionSort, collectionLimit, collectionTagFilter, projection.active?.id, state.topicsMode,
+			sharedTopicCache?.index, topicPlacementCache?.placement, projection.discoveries, recentValues.get(APP_TOPIC_VISITS_KEY),
+		], () => {
+			repeated = false;
+			list.replaceChildren();
+			paintAppTopicProjection(list, projection, isCurrent);
+			if (!matched.length) {
+				list.append(readerCollectionEmpty(Boolean(documents.length)));
+				return;
 			}
-			list.append(readerCollectionRow(doc, tagsByPage.get(doc.key)));
-		}
-		if (visible.length < projection.rows.length) {
-			const nav = document.createElement("div");
-			nav.className = "browse-nav";
-			const more = document.createElement("button");
-			more.type = "button";
-			more.className = "browse-nav-link";
-			more.textContent = "Show more";
-			more.onclick = async () => {
-				state.collectionLimit += FRONT_PAGE_SIZE;
-				await renderAppList();
-				list.querySelectorAll(".reader-collection-row")[visible.length]?.querySelector("a, button")?.focus();
-			};
-			nav.append(more);
-			list.append(nav);
-		}
-		backfillCardLooks(visible).catch(console.error);
+
+			const grouped = collectionFilter === "all" && collectionSort === "activity" &&
+				projection.rows[0]?.fresh && !projection.rows.at(-1).fresh;
+			for (const [index, doc] of visible.entries()) {
+				if (grouped && (index === 0 || (!doc.fresh && visible[index - 1].fresh))) {
+					const heading = document.createElement("h2");
+					heading.className = "reader-collection-section";
+					heading.textContent = doc.fresh ? "New discussion activity" : "Saved pages";
+					list.append(heading);
+				}
+				list.append(readerCollectionRow(doc, tagsByPage.get(doc.key)));
+			}
+			if (visible.length < projection.rows.length) {
+				const nav = document.createElement("div");
+				nav.className = "browse-nav";
+				const more = document.createElement("button");
+				more.type = "button";
+				more.className = "browse-nav-link";
+				more.textContent = "Show more";
+				more.onclick = async () => {
+					state.collectionLimit += FRONT_PAGE_SIZE;
+					await renderAppList();
+					list.querySelectorAll(".reader-collection-row")[visible.length]?.querySelector("a, button")?.focus();
+				};
+				nav.append(more);
+				list.append(nav);
+			}
+		});
+		if (repeated) paintAppTopicAvailability(projection, isCurrent);
+		if (!recent && matched.length) backfillCardLooks(visible).catch(console.error);
 	}
 
 	async function refreshQueueCount(root) {
@@ -20753,7 +21020,8 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 			const signIn = document.createElement("button");
 			signIn.type = "button";
 			signIn.className = "settings-button";
-			signIn.textContent = "Sign in to search X";
+			signIn.dataset.label = "Sign in to search X";
+			signIn.setAttribute("aria-label", signIn.dataset.label);
 			wireXSignIn(signIn, () => refreshOpenDiscussions(ui));
 			message.append(signIn);
 		}
@@ -20989,18 +21257,18 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 		return body;
 	}
 
-	async function renderQueueView(ui, list, isCurrent = () => true) {
-		const queued = sortQueue(await loadQueue());
+	async function renderQueueView(ui, list, isCurrent = () => true, { recent = false, paintOnce = (inputs, paint) => paint() } = {}) {
+		const queued = sortQueue(await recentValue(STORAGE.queue, loadQueue, recent));
 		const reader = appState?.ui === ui;
 		const order = reader && appState.timelineSorts.get("queue");
 		const entries = reader && appUnreadOnly(appState, "queue") ? queued.filter((entry) => !entry.readAt) : queued;
 		if (reader && entries.length > 1 && isCurrent()) paintAppTopicTabs(true);
-		const coverage = appState && entries.length ? await loadReaderArticleCoverage(entries) : null;
+		const coverage = appState && entries.length ? await loadReaderArticleCoverage(entries, undefined, recent) : null;
 		const projection = reader ? await appSavedTopicProjection(entries, (entry) => entry.url,
-			(index) => readerStorySubjectGroups(entries, (entry) => [entry], coverage, index, true), coverage) : null;
-		if (projection) await applyAppTopicVisits(projection, isCurrent);
+			(index) => readerStorySubjectGroups(entries, (entry) => [entry], coverage, index, true), coverage, entries, recent) : null;
+		if (projection) await applyAppTopicVisits(projection, isCurrent, recent);
 
-		if (!isCurrent()) {
+		if (!isCurrent() || recent && !entries.length) {
 			return;
 		}
 
@@ -21011,32 +21279,69 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 			if (!isCurrent()) return Promise.resolve();
 			return ui.browseHome ? renderBrowseView(ui) : renderQueueView(ui, list, isCurrent);
 		};
-		let rank = 0;
+		let repeated = true;
+		paintOnce([
+			order, queued.length, coverage, projection?.active?.id, appState?.topicsMode, sharedTopicCache?.index, topicPlacementCache?.placement,
+			projection?.discoveries, recentValues.get(APP_TOPIC_VISITS_KEY), ...entries,
+		], () => {
+			repeated = false;
+			let rank = 0;
 
-		list.replaceChildren();
-		if (projection) paintAppTopicProjection(list, { ...projection, topics: sortedTimeline(projection.topics || [], order, true) }, isCurrent);
+			list.replaceChildren();
+			if (projection) paintAppTopicProjection(list, { ...projection, topics: sortedTimeline(projection.topics || [], order, true) }, isCurrent);
 
-		if (!entries.length) {
-			const empty = document.createElement("div");
-			empty.className = "browse-empty";
-			empty.textContent = queued.length ? "All caught up." :
-				"Nothing queued yet. Use queue on any article, here or on Hacker\u00a0News, to read it later.";
-			list.appendChild(empty);
-			return;
-		}
+			if (!entries.length) {
+				const empty = document.createElement("div");
+				empty.className = "browse-empty";
+				empty.textContent = queued.length ? "All caught up." :
+					"Nothing queued yet. Use queue on any article, here or on Hacker\u00a0News, to read it later.";
+				list.appendChild(empty);
+				return;
+			}
 
-		for (const entry of sortedTimeline(projection?.rows ?? entries, order)) {
-			const row = renderBrowseRow(entry, list, (rank += 1), {
-				inQueue: true,
-				reload,
-				readerRow: Boolean(ui.browseHome),
-				unreadDot: reader || ui.browseHome ? !entry.readAt : undefined,
-			});
+			for (const entry of sortedTimeline(projection?.rows ?? entries, order)) {
+				const row = renderBrowseRow(entry, list, (rank += 1), {
+					inQueue: true,
+					reload,
+					readerRow: Boolean(ui.browseHome),
+					unreadDot: reader || ui.browseHome ? !entry.readAt : undefined,
+				});
 
-			row.classList.toggle("browse-row-read", Boolean(entry.readAt));
-		}
+				row.classList.toggle("browse-row-read", Boolean(entry.readAt));
+			}
 
-		refreshSaveControls().catch(console.error);
+			const clearable = projection?.active?.rows ?? entries;
+			if (clearable.some((entry) => entry.readAt)) {
+				const clear = document.createElement("button");
+				clear.type = "button";
+				clear.className = "browse-nav-link browse-clear-read";
+				clear.textContent = "clear read";
+				clear.onclick = async () => {
+					const keys = projection?.active ? new Set(clearable.map(queueKey)) : null;
+					await mutateQueue(keys
+						? (queued) => queued.filter((entry) => !entry.readAt || !keys.has(queueKey(entry)))
+						: clearReadFromQueue);
+
+					await reload();
+					refreshQueueCount(ui.shadow);
+					refreshNextUp(ui.shadow);
+				};
+
+				const nav = document.createElement("div");
+				nav.className = "browse-nav";
+				nav.appendChild(clear);
+				list.appendChild(nav);
+			}
+
+			if (ui.browseHome && isCurrent()) {
+				fillAppRowThumbs(list);
+			}
+		});
+		if (repeated && projection) paintAppTopicAvailability(projection, isCurrent);
+		if (!entries.length) return;
+
+		refreshSaveControls(undefined, recent).catch(console.error);
+		if (recent) return;
 
 		refreshQueueEntries(entries).then((refreshed) => {
 			if (!refreshed || !isCurrent()) return;
@@ -21046,33 +21351,6 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 				renderQueueView(ui, list, isCurrent).catch(console.error);
 			}
 		});
-
-		const clearable = projection?.active?.rows ?? entries;
-		if (clearable.some((entry) => entry.readAt)) {
-			const clear = document.createElement("button");
-			clear.type = "button";
-			clear.className = "browse-nav-link browse-clear-read";
-			clear.textContent = "clear read";
-			clear.onclick = async () => {
-				const keys = projection?.active ? new Set(clearable.map(queueKey)) : null;
-				await mutateQueue(keys
-					? (queued) => queued.filter((entry) => !entry.readAt || !keys.has(queueKey(entry)))
-					: clearReadFromQueue);
-
-				await reload();
-				refreshQueueCount(ui.shadow);
-				refreshNextUp(ui.shadow);
-			};
-
-			const nav = document.createElement("div");
-			nav.className = "browse-nav";
-			nav.appendChild(clear);
-			list.appendChild(nav);
-		}
-
-		if (ui.browseHome && isCurrent()) {
-			fillAppRowThumbs(list);
-		}
 	}
 
 	const QUEUE_NOTE = "Discussions you've queued";
@@ -21163,9 +21441,6 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 
 			menu.classList.toggle("opens-up", menu.getBoundingClientRect().bottom > panel.bottom - 72);
 
-			const outside = (event) => {
-				if (!event.composedPath().includes(menu) && !event.composedPath().includes(opener)) closeBrowseRowMenus(shadow);
-			};
 			const leave = (event) => {
 				if (!menu.contains(event.relatedTarget) && event.relatedTarget !== opener) closeBrowseRowMenus(shadow);
 			};
@@ -21181,16 +21456,14 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 				event.stopPropagation();
 			};
 
-			window.addEventListener("pointerdown", outside, true);
-			window.addEventListener("focusin", outside, true);
+			const unwatch = watchOutside(shadow, [menu, opener], () => closeBrowseRowMenus(shadow), ["pointerdown", "focusin"]);
 			window.addEventListener("keydown", keys, true);
 			window.addEventListener("resize", away);
 			shadow.addEventListener("scroll", away, true);
 			menu.addEventListener("focusout", leave);
 			opener.addEventListener("focusout", leave);
 			browseRowMenuCleanup = () => {
-				window.removeEventListener("pointerdown", outside, true);
-				window.removeEventListener("focusin", outside, true);
+				unwatch();
 				window.removeEventListener("keydown", keys, true);
 				window.removeEventListener("resize", away);
 				shadow.removeEventListener("scroll", away, true);
@@ -21512,6 +21785,7 @@ ${threads.length ? timelineLinkStats(privateList ? "" : doc.url, comments, new S
 	function sidebarSavedListDocument(label, connectKey, readyKey) {
 		const css = `${documentThemeCSS()}${CHROME_CSS}${STORY_TEXT_CSS}${APP_ICON_CSS}${READER_LIST_CSS}${SIDEBAR_HOME_CSS}
 html {overscroll-behavior:contain;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
+:root.${DARK_CLASS} {--control-active:color-mix(in srgb,var(--accent) 55%,black);--control-ink:white;}
 body {margin:0;background:var(--bg);color:var(--text);font:13px/1.4 var(--app-ui-font);}
 .browse-main {overflow-wrap:anywhere;}
 .browse-empty,.browse-clear-read {margin:12px;}
@@ -21551,7 +21825,7 @@ ${paintSidebarFrameTheme.toString()}
 			}
 			row.insertAdjacentHTML("beforeend", `<button class="browse-more app-head-icon" type="button" aria-label="More" aria-haspopup="menu" aria-expanded="false" aria-controls="app-row-menu">${MORE_ICON}</button>
 <template>${url ? link("Open", `role="menuitem" ${open}`) + link("Open in new tab", 'role="menuitem"') : ""}
-${action("remove", queue ? "Unqueue" : "Remove")}${entry.fresh ? action("seen", "Mark as seen") : ""}</template>`);
+${url ? '<div class="dropdown-rule" role="separator"></div>' : ""}${entry.fresh ? action("seen", "Mark as seen") : ""}${action("remove", queue ? "Unqueue" : "Remove")}</template>`);
 			const section = grouped && (index === 0 || (!entry.fresh && entries[index - 1].fresh))
 				? `<h2 class="reader-collection-section">${entry.fresh ? "New discussion activity" : "Saved pages"}</h2>` : "";
 			return section + row.outerHTML;
@@ -22218,7 +22492,7 @@ ${frontPageChooserHTML()}
 	--accent:#3fa96a;
 	--accent-rgb:63,169,106;
 	--accent-ink:#000000;
-	--surface:#2a2a2a;
+	--surface:#1d1d1f;
 	--surface-text:#dcdcdc;
 	--surface-border:#454545;
 	--surface-divider:#3a3a3a;
@@ -22936,7 +23210,7 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 .top-level-comments > .discussion-loading.is-wiping { clip-path:inset(100% 0 0 0); }
 
 .page-header-disclosure[aria-busy="true"] { position:relative; }
-:is(#app-list-sync, .page-header-disclosure)[aria-busy="true"]::after {
+:is(#app-list-sync, #app-show-sidebar, .page-header-disclosure)[aria-busy="true"]::after {
 	content:"";
 	position:absolute;
 	inset:-2px;
@@ -22975,7 +23249,7 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 	.discussion-bird-bubble { animation:none; }
 	.discussion-bird-bubble,
 	.discussion-bird:not(:first-child) { display:none; }
-	:is(#app-list-sync, .page-header-disclosure)[aria-busy="true"]::after { animation:none; }
+	:is(#app-list-sync, #app-show-sidebar, .page-header-disclosure)[aria-busy="true"]::after { animation:none; }
 	.discussion-progress-label { background:none; color:var(--meta); animation:none; }
 	.top-level-comments > .discussion-loading { transition:none; }
 }
@@ -23392,21 +23666,13 @@ ${Object.entries(DISCUSSION_BIRD_ART).map(([pose, [closed, open]]) => `.discussi
 }
 
 .collection-tag .collection-tag-more {
+	--control-idle:var(--meta);
 	top:6px;
 	right:6px;
 	opacity:1;
 	background:none;
-	color:var(--meta);
 }
-
-.collection-tag .collection-tag-more:hover,
-.collection-tag .collection-tag-more[aria-expanded="true"] {
-	background:var(--hover-tint);
-}
-
-.collection-tag .collection-tag-more:focus-visible {
-	outline:2px solid var(--accent);
-}
+${iconButtonStates(".collection-tag .collection-tag-more")}
 
 .collection-tag-dates {
 	color:var(--meta);
@@ -24250,6 +24516,10 @@ a.settings-button {
 .no-discussion .settings-button {
 	display:block;
 	margin-top:8px;
+}
+
+[data-label]::before {
+	content:attr(data-label);
 }
 
 .settings-button:not(.settings-button--primary) {
@@ -26097,7 +26367,7 @@ ${
 	hide ? `<div id="hide-menu" class="hide-menu dropdown" role="menu" hidden>
 <button class="dropdown-item" type="button" role="menuitem" data-hide-scope="page">Disable on this page only</button>
 <button class="dropdown-item" type="button" role="menuitem" data-hide-scope="site">Disable on all ${escapeHTML(siteKey())} pages</button>
-<div class="dropdown-rule" data-pdf-reader-only hidden></div>
+<div class="dropdown-rule" role="separator" data-pdf-reader-only hidden></div>
 <button id="close-pdf-reader" class="dropdown-item" type="button" role="menuitem" data-pdf-reader-only hidden>Close the PDF reader</button>
 </div>` : ""
 }
@@ -26290,7 +26560,7 @@ ${actions}
           <li><strong>Reddit</strong>, <strong>Wikipedia</strong> and <strong>Hacker\u00a0News</strong> can tell who you are, and so can <strong>X</strong> once you sign in to it from Backchannel. Signed in to one, its requests can arrive as your account. Signed out, Reddit and Wikipedia still send a device identifier.</li>
           <li>Voting and replying happen in a window on that source's own site, using the session you already have there.</li>
           <li>An article opened in the reader loads from the site that published it, with no referrer. If the page does not respond inside that frame, or you choose Reader View, the script fetches it once, without cookies, to see whether it can be shown there or to show its text. If that copy has too little text, Reader View reads the text from the page you have open, on your device.</li>
-          <li>Enhanced\u00a0PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong>. That request carries nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
+          <li>Enhanced\u00a0PDF support uses pdf.js, downloaded from <strong>cdn.jsdelivr.net</strong> along with any fonts and decoders a PDF needs. Those requests carry nothing about you, except the site the PDF is on when the page has to download the files itself.</li>
         </ul>
         <p>Every host the script can contact, and exactly what each is told, is listed in <a href="https://github.com/Triglavis/Backchannel/blob/main/SECURITY.md">SECURITY.md</a>.</p>
 
@@ -26352,6 +26622,15 @@ ${APP_ICON('<circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stro
 
 	function settingsPanelHTML(privateContent) {
 		const safari = GM.info?.scriptHandler === "Backchannel Safari";
+		const pdfOption = `<label class="settings-option sub-option">
+<input id="setting-pdf-reader" data-setting="pdfReader" type="checkbox">
+<span>Enhanced\u00a0PDF support</span>
+</label>
+<div class="settings-option-hint">
+The default PDF reader will be replaced with
+<a href="https://mozilla.github.io/pdf.js/" target="_blank" rel="noreferrer noopener">pdf.js</a>
+to allow highlighting directly onto PDFs.${safari ? "" : " Works when a PDF is open in its own tab."}
+</div>`;
 		return `
 <div id="settings-panel" class="settings-panel">
 <div id="settings-pdf-notice" class="settings-notice" hidden>Backchannel not supported in Firefox's PDF viewer</div>
@@ -26391,6 +26670,9 @@ ${safari ? "" : `<label class="settings-option">
 <span>${safari ? "Annotations in Safari" : "Annotations on websites"}</span>
 </label>
 <div class="settings-option-hint">Highlight passages quoted in discussions on the sites you visit. Reader has a separate setting in General.</div>
+${safari ? "" : `<div class="settings-suboptions" data-suboptions-of="safariAnnotations">
+${pdfOption}
+</div>`}
 ${privateContent ? disabledSitesSettingsHTML() : sidebarPrivateSettingsHTML("sidebar")}
 </div>
 
@@ -26407,15 +26689,7 @@ Highlights the passages commenters quote, so you can jump between the article an
 <input id="setting-annotations-closed" data-setting="annotationsWhenSidebarClosed" type="checkbox">
 <span>Show when discussions are closed</span>
 </label>
-<label class="settings-option sub-option">
-<input id="setting-pdf-reader" data-setting="pdfReader" type="checkbox">
-<span>Enhanced\u00a0PDF support</span>
-</label>
-<div class="settings-option-hint">
-The default PDF reader will be replaced with
-<a href="https://mozilla.github.io/pdf.js/" target="_blank" rel="noreferrer noopener">pdf.js</a>
-to allow highlighting and annotation directly onto PDFs.
-</div>
+${safari ? pdfOption : ""}
 </div>
 </div>
 <div data-form-label="Comments" class="settings-group" data-app-section="general">
@@ -27530,6 +27804,24 @@ ${components.map((component) => component.toString()).join("\n")}
 		const syncSourceSchedule = wireSettingsSelect(settingsPanel.querySelector("[data-settings-select]"));
 
 		let xLoginRestricted = false;
+		let contentEvents = null;
+		const sourceAccounts = new Map();
+		const paintSourceAccount = input => {
+			const { source } = input.dataset;
+			const button = input.closest(".source-line")?.querySelector("[data-source-account]");
+			if (!button) return;
+			const account = contentEvents && sourceAccounts.get(source) || { state: "disabled", label: "Enable and sign in to " + getSource(source).label };
+			input.indeterminate = account.state === "signed-out";
+			button.dataset.accountState = account.state;
+			button.setAttribute("aria-label", account.label);
+			button.title = account.label;
+			button.disabled = input.disabled;
+		};
+		const showSourceAccounts = events => {
+			contentEvents?.abort();
+			contentEvents = events;
+			for (const input of settingsPanel.querySelectorAll("input[data-source]")) paintSourceAccount(input);
+		};
 		const updateSourceAccount = async input => {
 			const source = input.dataset.source;
 			const button = input.closest(".source-line")?.querySelector("[data-source-account]");
@@ -27541,23 +27833,20 @@ ${components.map((component) => component.toString()).join("\n")}
 			const state = source === "x" && xLoginRestricted ? "restricted" : !input.checked ? "disabled"
 				: source === "hn" && status !== "signed-in" ? "unknown"
 				: ["signed-in", "restricted", "verification"].includes(status) ? status : "signed-out";
-			input.indeterminate = state === "signed-out";
 			const reload = source === "x" && state === "signed-in" && xSearchReloadFailed;
 			const name = getSource(source).label;
 			const label = reload ? "X couldn\u2019t load search results." : state === "signed-in" ? name + " account, signed in"
 				: state === "restricted" ? "X reported an account restriction."
 				: state === "verification" ? "Verify your account on X."
 				: state === "disabled" ? "Enable and sign in to " + name : "Sign in to " + name;
-			button.dataset.accountState = reload ? "reload" : state;
-			const warning = Boolean(settingsPanel.querySelector('[data-source-account]:not([data-account-state="signed-in"], [data-account-state="unknown"], [data-account-state="disabled"], [data-source-account="x"][data-account-state="signed-out"])'));
+			sourceAccounts.set(source, { state: reload ? "reload" : state, label });
+			paintSourceAccount(input);
+			const warning = [...sourceAccounts].some(([id, account]) => !["signed-in", "unknown", "disabled"].includes(account.state) && !(id === "x" && account.state === "signed-out"));
 			for (const target of shadow.querySelectorAll('#sidebar-more, #settings-toggle, [data-settings-section="content"]')) {
 				target.toggleAttribute("data-source-warning", warning);
 				if (warning) target.setAttribute("aria-description", "A source account needs attention");
 				else target.removeAttribute("aria-description");
 			}
-			button.disabled = input.disabled;
-			button.setAttribute("aria-label", label);
-			button.title = label;
 		};
 
 		const applySourceChoices = settings => {
@@ -27569,7 +27858,6 @@ ${components.map((component) => component.toString()).join("\n")}
 				updateSourceAccount(input).catch(console.error);
 			}
 		};
-		let contentEvents = null;
 		const refreshSourceChoices = async () => {
 			if (!settingsPanel.isConnected) { contentEvents?.abort(); return; }
 			if (document.hidden) return;
@@ -27714,6 +28002,7 @@ ${components.map((component) => component.toString()).join("\n")}
 					event.preventDefault();
 					event.stopPropagation();
 					setHideMenuOpen(false);
+					pdfLeftToBrowser = true;
 					closePdfReader();
 					refreshArticleAnnotations().catch(console.error);
 				};
@@ -27860,8 +28149,12 @@ ${components.map((component) => component.toString()).join("\n")}
 
 			if (setting === "sidebarEnabled" && settings.sidebarEnabled === false && sidebar === shadow.host &&
 			    shadow.querySelector("#app-settings-modal")?.hidden && !appState) {
-				teardownSurfaces();
+				teardownForBlockedSite();
 				return;
+			}
+
+			if (["pdfReader", "safariAnnotations"].includes(setting)) {
+				switchPdfReader(settings);
 			}
 
 			if (setting === "webBadge") {
@@ -28248,14 +28541,12 @@ ${components.map((component) => component.toString()).join("\n")}
 				refreshNotesCount?.().catch(console.error);
 			},
 			show(section, moveTab, event) {
-				contentEvents?.abort();
-				contentEvents = null;
+				showSourceAccounts(section === "content" ? new AbortController() : null);
 				privateSettings.show(section === "content" ? "filters" : section, moveTab, event);
 				if (section === "shortcuts") shortcutsPane.refresh().catch(console.error);
 				else shortcutsPane.close();
 				if (section === "sidebar") renderBlockedList().catch(console.error);
 				if (section === "content") {
-					contentEvents = new AbortController();
 					const refresh = () => refreshSourceChoices().catch(console.error);
 					const verify = () => {
 						refresh();
@@ -28272,11 +28563,10 @@ ${components.map((component) => component.toString()).join("\n")}
 			},
 			focusPrivateFrame: privateSettings.focus,
 			close() {
-				contentEvents?.abort();
-				contentEvents = null;
+				showSourceAccounts(null);
 				privateSettings.close();
 				shortcutsPane.close();
-				if (!appState && sidebar === shadow.host && settingsPanel.classList.contains("sidebar-off")) teardownSurfaces();
+				if (!appState && sidebar === shadow.host && settingsPanel.classList.contains("sidebar-off")) teardownForBlockedSite();
 			},
 		};
 	}
@@ -28729,10 +29019,11 @@ ${components.map((component) => component.toString()).join("\n")}
 	clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%);
 }
 :is(#panel,#app) .comment-attribution .comment-more {
+	--control-idle:var(--meta);
+	--control-ring-offset:-2px;
 	display:inline-grid;
 	flex:none;
 	place-items:center;
-	color:var(--meta);
 	background:none;
 	border:0;
 	border-radius:50%;
@@ -28741,7 +29032,7 @@ ${components.map((component) => component.toString()).join("\n")}
 	padding:0;
 	cursor:pointer;
 }
-:is(#panel,#app) .comment-more:is(:hover,:focus-visible,[aria-expanded=true]) {color:var(--accent);background:rgba(var(--accent-rgb),.1);}
+${iconButtonStates(":is(#panel,#app) .comment-attribution .comment-more")}
 .sidebar-comment-menu .app-row-item, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item {display:flex;align-items:center;gap:8px;}
 .sidebar-comment-menu .app-row-item svg, #app #app-row-menu:is([data-comment],[data-row]) .app-row-item svg {flex:none;color:inherit;}
 .dropdown.sidebar-comment-menu {position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:0;overflow:auto;max-height:calc(100dvh - 16px);border-radius:14px;}
@@ -28969,6 +29260,7 @@ ${components.map((component) => component.toString()).join("\n")}
 :host(.${DARK_CLASS}) #panel.floating-panel {
 	--control-active:color-mix(in srgb,var(--accent) 55%,black);
 	--control-ink:white;
+	--control-idle:white;
 }
 #panel.floating-panel > header {
 	--header-text:var(--text);
@@ -29054,10 +29346,7 @@ ${components.map((component) => component.toString()).join("\n")}
 }
 #panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle) svg {width:16px;height:16px;flex:none;}
 #panel.floating-panel > header #minimize svg {width:13px;height:13px;}
-#panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle):is(:hover,:focus-visible,[aria-expanded="true"],.is-filtered):enabled {
-	background:var(--control-active,var(--accent));
-	color:var(--control-ink,var(--accent-ink));
-}
+${iconButtonStates("#panel.floating-panel > header :is(.header-actions > button,.page-header-disclosure,#comment-sort,#sidebar-compose-toggle)")}
 #panel.floating-panel #sidebar-more-menu {
 	position:absolute;
 	top:calc(100% - 4px);
@@ -29218,7 +29507,12 @@ ${components.map((component) => component.toString()).join("\n")}
 		refresh.replaceChildren(refresh.querySelector("svg"));
 		refresh.removeAttribute("title");
 		refresh.setAttribute("aria-label", "Refresh");
+		const divide = () => menu.insertAdjacentHTML("beforeend", '<div class="dropdown-rule" role="separator"></div>');
 		item("browse-home-sync", "Refresh");
+		divide();
+		item("sidebar-library", "Queue and Collection");
+		item("browse-toggle", "Open Front Pages", "open");
+		divide();
 		item("hide-site", "Hide Sidebar", "hide");
 		actions.querySelector(".hide-control").remove();
 		const hide = get("hide-menu");
@@ -29234,10 +29528,7 @@ ${components.map((component) => component.toString()).join("\n")}
 		get("hide-site").addEventListener("click", () => queueMicrotask(() => {
 			if (!hide.hidden) back.focus({ preventScroll: true });
 		}));
-		menu.insertAdjacentHTML("beforeend", '<div class="dropdown-rule"></div>');
-		item("sidebar-library", "Queue and Collection");
-		item("browse-toggle", "Open Front Pages", "open");
-		menu.insertAdjacentHTML("beforeend", '<div class="dropdown-rule" role="separator"></div>');
+		divide();
 		item("settings-toggle", "Settings");
 		get("settings-toggle").setAttribute("aria-label", "Settings");
 		const close = () => {
@@ -29484,15 +29775,13 @@ ${components.map((component) => component.toString()).join("\n")}
 			host.setAttribute("data-hnewhere-app", "1");
 		}
 
-		guardHostKeyboard(host);
 		(appMode
 			? document.getElementById("backchannel-screen") || document.body
 			: document.body
 		).appendChild(host);
 
-		const shadow = host.attachShadow({
-			mode: "open",
-		});
+		const shadow = attachSurfaceRoot(host);
+		guardKeyboard(shadow);
 
 		shadow.innerHTML = `
 <style>
@@ -30689,10 +30978,10 @@ ${COMPOSER_CSS}
 	border:1px solid var(--surface-border);
 	border-radius:50%;
 	background:var(--surface);
-	color:var(--text);
 	box-shadow:0 2px 6px rgba(0,0,0,.18);
 	cursor:pointer;
 }
+${iconButtonStates(".compose-area > .compose-minimize")}
 
 .compose-area > .compose-minimize svg {
 	width:12px;
@@ -33498,10 +33787,11 @@ sidebarComposerFrame(${JSON.stringify(connectKey)}, ${JSON.stringify(readyKey)})
 			showAppMenu(menu, button, [
 				{ label: collapsed ? "Expand" : "Collapse", symbol: collapsed ? "expand" : "collapse", run: () => toggle.click() },
 				{ label: "Focus comment", symbol: "focus", run: () => focus.click() },
-				{ label: saved ? "Unsave comment" : "Save comment", symbol: saved ? "unsave" : "save", disabled:save.disabled, run: () => submitItemAction(save).catch(console.error) },
+				{ rule: true },
 				...(external ? [{ label: "Reply at source", symbol: "reply", href: external.href }] : []),
 				...(reply ? [{ label: reply.classList.contains("is-open") ? "Close reply" : "Reply", symbol: "reply", run: () => reply.click() }] : []),
-				...(votes.length ? [{ rule: true }, ...votes.map(option => ({ ...option, disabled: vote.dataset.votePending === "1" }))] : []),
+				...votes.map(option => ({ ...option, disabled: vote.dataset.votePending === "1" })),
+				{ label: saved ? "Unsave comment" : "Save comment", symbol: saved ? "unsave" : "save", disabled:save.disabled, run: () => submitItemAction(save).catch(console.error) },
 				{ rule: true },
 				{ label: "Open in original source", symbol: "open", href:url, disabled:!url },
 			], { point, close });
@@ -35124,7 +35414,7 @@ ${settingsSelectHTML(id, "", id + "-label", "", sortChoices, unreadToggle)}`;
 		const actions = document.createElement("div");
 		actions.className = "source-menu-actions";
 		actions.innerHTML = `<button type="button" class="show-all-discussions" hidden>${APP_SELECT_LINKS_ICON}Show all discussions</button>
-<button type="button" class="source-sign-in" hidden>${APP_DISCUSSIONS_ICON}Sign in to search X</button>
+<button type="button" class="source-sign-in" aria-label="Sign in to search X" hidden>${APP_DISCUSSIONS_ICON}<span data-label="Sign in to search X"></span></button>
 <button type="button" id="${menu.id}-sync" class="app-sources-sync"><span class="app-sync-glyph">${APP_SYNC_ICON}</span>Refresh discussions</button>`;
 		actions.querySelector(".app-sources-sync").onclick = refresh;
 		wireXSignIn(actions.querySelector(".source-sign-in"), refresh);
@@ -37551,16 +37841,68 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	// Our own PDF reader
 	// -------------------------
 
-	const PDFJS_VERSION = "6.2.108";
-	const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/legacy/build/`;
+	const PDFJS_BASE = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/";
+	const PDFJS_SUMS = {
+		"legacy/build/pdf.min.mjs": "sha384-YzR7Q88uWohu1vX4vuDiPCeT46Pk8qPXuDLcDO7a/LOb6syUvYvYYcQclRT2VSPT",
+		"legacy/build/pdf.worker.min.mjs": "sha384-xmo046yHKZIFB8fX6VJCV8nUAOARH/5lJdjB/bgsbvRwnVXay7R4ebX/EkVjhHoT",
+		"wasm/jbig2.wasm": "sha384-nVJ0bJYJhgC6vo7Y6goEatPrdXAhgoPUdwWUgMPXoBPFpOPS/JgEPUkDwOO6Yor5",
+		"wasm/openjpeg.wasm": "sha384-W0sz7j4uZ//LBLZ4exfTLRUAgo01H8wlXYFnM1/RlxLDylgXiOS9ZA+7Pv2CI4Md",
+	};
+	const PDFJS_FOLDERS = { cMapUrl: "cmaps/", standardFontDataUrl: "standard_fonts/", wasmUrl: "wasm/" };
+	const PDF_DECODERS = {
+		"/JPXDecode": "openjpeg.wasm",
+		"/JBIG2Decode": "jbig2.wasm",
+		"/CCITTFaxDecode": "jbig2.wasm",
+	};
+	const PDF_MARGIN = 16;
+	const PDF_EDGE = 18;
+	const PDF_ACTUAL_SIZE = 96 / 72;
+	const PDF_LEAST_SCALE = 0.25;
+	const PDF_MOST_SCALE = 6.5;
+	const PDF_ZOOM_STEP = 1.2;
+	const PDF_ZOOM_SETTLES_MS = 150;
+	const PDF_WAKE_MS = 60;
+	const PDF_ABOVE_FINGER = 36;
+	const PDF_LATE_MS = 2500;
+	const PDF_LONGEST_OPENING_MS = 20000;
+	const PDF_MOST_AGAIN = 32 * 1024 * 1024;
+	const PDF_SEARCH_MS = 2000;
+	const PDF_DIALOG_MS = 1000;
+	const PDF_LONGEST_CANVAS = 32767;
+	const PDF_FEW_PAGES = 50;
+	const PDF_SAMPLED_PAGES = 12;
 
 	const PDF_READER_CSS = `
-.hnewhere-pdf-viewer { --scale-factor: 1; --total-scale-factor: 1; --scale-round-x: 1px; --scale-round-y: 1px; }
-.hnewhere-pdf-viewer .page { position: relative; margin: 12px auto; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
-.hnewhere-pdf-viewer .canvasWrapper { position: absolute; inset: 0; overflow: hidden; }
-.hnewhere-pdf-viewer .canvasWrapper canvas { display: block; }
+[data-hnewhere-pdf-reader] { background: #3a3a3a; outline: none; }
+[data-hnewhere-pdf-reader="window"] { position: fixed; inset: 0; z-index: 2147483644; overflow: auto scroll; }
+[data-hnewhere-pdf-reader="window"] > .hnewhere-pdf-viewer { min-height: 100%; }
+.hnewhere-pdf-viewer.selecting,
+html:has(.hnewhere-pdf-viewer.selecting),
+html:has(.hnewhere-pdf-viewer.selecting) > body { -webkit-user-select: none; user-select: none; }
+[data-hnewhere-pdf-reader="page"] { position: absolute; top: 0; left: 0; right: 0; min-height: 100%; z-index: 0; }
+[data-hnewhere-pdf-native="hidden"] { visibility: hidden !important; }
+body[data-hnewhere-pdf-native="hidden"] > :not(embed) { visibility: visible; }
+[data-hnewhere-pdf-native="gone"] { display: none !important; }
+html:has([data-hnewhere-pdf-native="gone"], [data-hnewhere-pdf-reader="page"]),
+html:has([data-hnewhere-pdf-native="gone"], [data-hnewhere-pdf-reader="page"]) > body { background: #3a3a3a !important; }
+[data-hnewhere-pdf-searched] .textLayer { visibility: hidden; }
+.hnewhere-pdf-window { position: fixed; top: 0; left: 0; width: 60px; height: 60px; overflow: scroll; visibility: hidden; }
+.hnewhere-pdf-window::-webkit-scrollbar { width: 10px; }
+.hnewhere-pdf-window::-webkit-scrollbar:window-inactive { width: 20px; }
+.hnewhere-pdf-viewer { position: relative; }
+.hnewhere-pdf-viewer .page {
+	position: absolute; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+	content-visibility: auto;
+	--user-unit: 1;
+	--total-scale-factor: var(--user-unit);
+	--scale-round-x: .01px; --scale-round-y: .01px;
+}
+.hnewhere-pdf-viewer canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; -webkit-user-select: none; user-select: none; }
+.hnewhere-pdf-viewer .page > a { position: absolute; z-index: 1; -webkit-user-select: none; user-select: none; }
+.hnewhere-pdf-viewer.selecting .page > a { pointer-events: none; }
 .hnewhere-pdf-viewer .textLayer {
 	position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1;
+	-webkit-user-select: text; user-select: text;
 	line-height: 1; letter-spacing: normal; word-spacing: normal;
 	-webkit-text-size-adjust: none; text-size-adjust: none;
 	forced-color-adjust: none; transform-origin: 0 0; z-index: 0;
@@ -37568,6 +37910,9 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
 	--min-font-size-inv: calc(1 / var(--min-font-size));
 }
+.hnewhere-pdf-viewer .textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.hnewhere-pdf-viewer .textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.hnewhere-pdf-viewer .textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
 .hnewhere-pdf-viewer .textLayer :is(span, br) {
 	color: transparent; position: absolute; white-space: pre; cursor: text;
 	transform-origin: 0% 0%;
@@ -37583,25 +37928,45 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
 }
 .hnewhere-pdf-viewer .textLayer .markedContent { display: contents; }
+.hnewhere-pdf-viewer .textLayer ::selection { background: rgb(0 0 255 / .25); color: transparent; }
+.hnewhere-pdf-viewer .textLayer br::selection { background: transparent; }
 .hnewhere-pdf-viewer .textLayer .endOfContent {
 	display: block; position: absolute; inset: 100% 0 0; z-index: 0;
 	cursor: default; transform: none; font-size: inherit;
 	-webkit-user-select: none; user-select: none;
 }
-.hnewhere-pdf-viewer .textLayer.selecting .endOfContent { top: 0; }
+.hnewhere-pdf-viewer.selecting .endOfContent { top: 0; }
+.hnewhere-pdf-viewer.carried .endOfContent { z-index: 2; cursor: text; }
+.hnewhere-pdf-viewer .endOfContent.close { -webkit-user-select: text; user-select: text; }
+@media print {
+	html:has([data-hnewhere-pdf-native="gone"], [data-hnewhere-pdf-native="replaced"]) > :not([data-hnewhere-pdf-reader]) { display: none !important; }
+	[data-hnewhere-pdf-reader] { position: static !important; overflow: visible; background: none; }
+	.hnewhere-pdf-viewer { width: auto !important; height: auto !important; }
+	.hnewhere-pdf-viewer .page {
+		position: relative; top: auto !important; left: auto !important;
+		box-shadow: none; break-after: page; content-visibility: visible;
+	}
+	.hnewhere-pdf-viewer .page:not(:has(> canvas)) .textLayer :is(span, br) { color: #000; }
+}
 `;
 
 	let pdfjsModule = null;
 	let ownPdfReader = null;
+	let pdfReaderOpening = null;
+	let pdfReaderStyled = false;
+	let pdfReaderExpected = false;
+	let pdfLeftToBrowser = false;
+	let pdfPlace = null;
 
-	function looksLikePdfDocument() {
-		return (
-			document.contentType === "application/pdf" ||
-			/\.pdf(?:[?#]|$)/i.test(location.pathname + location.search)
-		);
+	function nativePdfViewer() {
+		if (!/^(?:application|text)\/pdf$/.test(document.contentType)) {
+			return null;
+		}
+
+		return "GestureEvent" in window ? document.querySelector("body > embed") : document.body;
 	}
 
-	async function pdfjsResourceText(name, url) {
+	async function pdfjsResourceText(name, path) {
 		try {
 			const text = await GM?.getResourceText?.(name);
 
@@ -37612,7 +37977,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			/* empty */
 		}
 
-		return (await fetch(url, { cache: "force-cache" })).text();
+		return requestPdfjsFile(path, "text");
 	}
 
 	function importModuleViaPage(url) {
@@ -37621,11 +37986,9 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 		return new Promise((resolve, reject) => {
 			const script = document.createElement("script");
-			const timer = setTimeout(
-				() => reject(new Error("timed out loading pdf.js in the page")),
-				20000,
-			);
-			const finish = (value, error) => {
+			const finish = () => {
+				const module_ = scope[key];
+
 				clearTimeout(timer);
 				script.remove();
 
@@ -37635,44 +37998,53 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					/* empty */
 				}
 
-				error ? reject(error) : resolve(value);
+				module_ ? resolve(module_) : reject(new Error("pdf.js could not be loaded in this page"));
 			};
+			const timer = setTimeout(finish, 8000);
 
-			document.addEventListener(
-				key,
-				() => {
-					const module_ = scope[key];
-
-					finish(
-						module_,
-						module_ ? null : new Error("pdf.js loaded but exported nothing"),
-					);
-				},
-				{ once: true },
-			);
-
+			document.addEventListener(key, finish, { once: true });
 			script.type = "module";
 			script.textContent =
 				`import * as m from ${JSON.stringify(url)};` +
 				`window[${JSON.stringify(key)}] = m;` +
 				`document.dispatchEvent(new CustomEvent(${JSON.stringify(key)}));`;
-			script.addEventListener("error", () =>
-				finish(null, new Error("a module script is not allowed on this page")),
-			);
+			script.addEventListener("error", finish);
 
 			(document.head || document.documentElement).appendChild(script);
 		});
 	}
 
-	async function importModuleText(text) {
+	function evaluateModuleText(text, name) {
+		const body = text.replaceAll("import.meta.url", '""').replace(/export\s*\{[^{}]*\};?\s*$/, "");
+
+		return Function(`${body}\nreturn globalThis.${name};`)();
+	}
+
+	async function importModuleText(text, worker) {
 		const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
 
 		try {
 			return await import(url);
+		} catch {}
+
+		try {
+			evaluateModuleText(worker, "pdfjsWorker");
+			return evaluateModuleText(text, "pdfjsLib");
 		} catch {
 			return await importModuleViaPage(url);
 		}
 	}
+
+	const PDFJS_WORKER_PHOTOS = `
+if (typeof ImageDecoder === "undefined" && typeof createImageBitmap === "function") {
+	globalThis.ImageDecoder = class {
+		static async isTypeSupported(type) { return type === "image/jpeg"; }
+		constructor({ data, type }) { this.file = new Blob([data], { type }); }
+		async decode() { return { image: await createImageBitmap(this.file) }; }
+		close() {}
+	};
+}
+`;
 
 	async function loadPdfjs() {
 		if (pdfjsModule) {
@@ -37680,487 +38052,1809 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		}
 
 		const [core, worker] = await Promise.all([
-			pdfjsResourceText("pdfjsCore", PDFJS_BASE + "pdf.min.mjs"),
-			pdfjsResourceText("pdfjsWorker", PDFJS_BASE + "pdf.worker.min.mjs"),
+			pdfjsResourceText("pdfjsCore", "legacy/build/pdf.min.mjs"),
+			pdfjsResourceText("pdfjsWorker", "legacy/build/pdf.worker.min.mjs"),
 		]);
 
-		const module_ = await importModuleText(core);
+		const module_ = await importModuleText(core, worker);
 
 		module_.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-			new Blob([worker], { type: "text/javascript" }),
+			new Blob([PDFJS_WORKER_PHOTOS, worker], { type: "text/javascript" }),
 		);
 		pdfjsModule = module_;
 
 		return module_;
 	}
 
-	function pdfReaderBus() {
-		const listeners = new Map();
+	class PdfReaderFiles {
+		fetch({ kind, filename }) {
+			const file = pdfjsFile(PDFJS_FOLDERS[kind] + filename);
 
-		return {
-			on(name, callback) {
-				if (!listeners.has(name)) {
-					listeners.set(name, new Set());
-				}
+			if (kind !== "standardFontDataUrl") {
+				file.then((bytes) => kind === "wasmUrl" && WebAssembly.compile(bytes)).catch(leavePdfToBrowser);
+			}
 
-				listeners.get(name).add(callback);
-			},
-
-			off(name, callback) {
-				listeners.get(name)?.delete(callback);
-			},
-
-			dispatch(name, payload) {
-				for (const callback of [...(listeners.get(name) || [])]) {
-					try {
-						callback(payload);
-					} catch (e) {
-						console.error("Backchannel pdf reader listener failed:", e);
-					}
-				}
-			},
-		};
+			return file;
+		}
 	}
 
-	function pdfReaderButton(label, onClick) {
-		const button = document.createElement("button");
+	const pdfjsFiles = new Map();
 
-		button.type = "button";
-		button.textContent = label;
-		pinButtonStyle(button, {
-			...BUTTON_STYLE_RESET,
-			display: "inline-block",
-			padding: "8px 14px",
-			borderRadius: "8px",
-			background: "#237140",
-			color: "#fff",
-			fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif",
-			fontSize: "13px",
-			fontWeight: "600",
-			cursor: "pointer",
-			boxShadow: "0 2px 8px rgba(0,0,0,.35)",
-			pointerEvents: "auto",
+	function pdfjsFile(path) {
+		if (!pdfjsFiles.has(path)) {
+			pdfjsFiles.set(
+				path,
+				requestPdfjsFile(path, "blob")
+					.then(async (file) => new Uint8Array(await file.arrayBuffer()))
+					.catch((error) => {
+						pdfjsFiles.delete(path);
+						throw error;
+					}),
+			);
+		}
+
+		return pdfjsFiles.get(path);
+	}
+
+	async function requestPdfjsFile(path, form) {
+		const url = PDFJS_BASE + path;
+		const answer = await requestResource({
+			method: "GET",
+			url,
+			anonymous: true,
+			...(form === "blob" && { responseType: form }),
 		});
-		button.addEventListener("click", onClick);
+		const body = answer?.status === 200 && (form === "blob" ? imageBlobOf(answer.response) : answer.responseText);
 
-		return button;
+		if (body) {
+			return body;
+		}
+
+		const direct = await fetch(url, { cache: "force-cache", referrerPolicy: "no-referrer", integrity: PDFJS_SUMS[path] || "" });
+
+		if (!direct.ok) {
+			throw new Error(`${url} answered ${direct.status}`);
+		}
+
+		return direct[form]();
 	}
 
-	function pdfReaderFitScale(host, base) {
-		const byWidth = (host.clientWidth - 32) / base.width;
-		const byHeight = (host.clientHeight - 24) / base.height;
+	async function readPdfFile(signal, isLate) {
+		if (document.readyState !== "complete") {
+			await new Promise((resolve) => window.addEventListener("load", resolve, { once: true, signal }));
+		}
 
-		return Math.max(0.2, Math.min(3, Math.min(byWidth, byHeight) || 1));
+		const ask = (cache) => fetch(location.href, { cache, mode: "same-origin", priority: "low", signal });
+		const siteOf = (address) => new URL(address).hostname.split(".").slice(-2).join(".");
+		const kept = await ask("only-if-cached").catch(() => null);
+
+		if (kept?.ok) {
+			return new Uint8Array(await kept.arrayBuffer());
+		}
+
+		if (document.referrer && siteOf(document.referrer) === siteOf(location.href)) {
+			throw new Error("the browser kept no copy of it");
+		}
+
+		const again = await ask("force-cache");
+		const stream = again.body.getReader();
+		const parts = [];
+		let size = Number(again.headers.get("content-length"));
+
+		for (let arrived = 0; ; size = Math.max(size, arrived)) {
+			if (!again.ok || size > PDF_MOST_AGAIN || (parts.length && opensGradually(parts[0]) && isLate())) {
+				stream.cancel().catch(() => {});
+				throw new Error(again.ok ? "loading it a second time takes too long" : `it answered ${again.status}`);
+			}
+
+			const { done, value } = await stream.read();
+
+			if (done) {
+				return new Uint8Array(await new Blob(parts).arrayBuffer());
+			}
+
+			parts.push(value);
+			arrived += value.length;
+		}
 	}
 
-	function buildPdfReaderChrome() {
-		const host = document.createElement("div");
+	function pdfFileStart(bytes) {
+		return new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
+	}
 
-		host.setAttribute("data-hnewhere-pdf-reader", "1");
-		host.tabIndex = -1;
-		host.style.cssText = `
-			position:fixed;
-			inset:0;
-			z-index:2147483644;
-			background:#3a3a3a;
-			overflow:auto;
-			overscroll-behavior:contain;
-			outline:none;
-		`;
+	function opensGradually(bytes) {
+		return pdfFileStart(bytes).includes("/Linearized");
+	}
 
-		const style = document.createElement("style");
-		style.textContent = PDF_READER_CSS;
+	function pdfFileDecoders(bytes) {
+		const step = 1 << 20;
+		const latin = new TextDecoder("latin1");
+		const decoders = new Set();
 
-		const viewer = document.createElement("div");
-		viewer.className = "hnewhere-pdf-viewer pdfViewer";
-		viewer.style.cssText = "position:relative;";
+		for (let at = 0; at < bytes.length; at += step) {
+			const part = latin.decode(bytes.subarray(at, at + step + 16));
 
-		host.append(style, viewer);
+			for (const [name, file] of Object.entries(PDF_DECODERS)) {
+				if (part.includes(name)) {
+					decoders.add(file);
+				}
+			}
+		}
 
-		return host;
+		return [...decoders];
 	}
 
 	function pdfReaderRedrawing() {
-		const reader = ownPdfReader;
-
-		if (!reader) {
-			return false;
-		}
-
-		const view = reader.host.getBoundingClientRect();
-
-		return reader.pages.some((box) => {
-			const rect = box.getBoundingClientRect();
-
-			return (
-				rect.bottom > view.top - 400 &&
-				rect.top < view.bottom + 400 &&
-				!box.querySelector(".endOfContent")
-			);
-		});
+		return Boolean(ownPdfReader && !ownPdfReader.settled());
 	}
 
-	async function drawPdfReaderVisiblePages() {
-		const reader = ownPdfReader;
+	function leavePdfToBrowser(error) {
+		console.warn("Backchannel left this PDF to the browser:", error);
+		pdfLeftToBrowser = true;
 
-		if (!reader) {
-			return;
+		const shown = Boolean(ownPdfReader);
+
+		closePdfReader();
+
+		if (shown) {
+			refreshArticleAnnotations().catch(console.error);
 		}
-
-		const view = reader.host.getBoundingClientRect();
-
-		for (const box of reader.pages) {
-			const rect = box.getBoundingClientRect();
-
-			if (rect.bottom > view.top - 400 && rect.top < view.bottom + 400) {
-				await drawPdfReaderPage(Number(box.dataset.pageNumber));
-			}
-		}
-	}
-
-	async function setPdfReaderScale(scale) {
-		const reader = ownPdfReader;
-		const next = Math.max(0.25, Math.min(4, scale));
-
-		if (!reader || Math.abs(next - reader.scale) < 0.001) {
-			return;
-		}
-
-		const held = reader.viewer.scrollHeight
-			? reader.host.scrollTop / reader.viewer.scrollHeight
-			: 0;
-		const sized = (await reader.app.pdfDocument.getPage(1)).getViewport({
-			scale: next,
-		});
-
-		if (ownPdfReader !== reader) {
-			return;
-		}
-
-		reader.scale = next;
-		reader.generation += 1;
-		reader.viewer.style.setProperty("--scale-factor", String(next));
-		reader.viewer.style.setProperty("--total-scale-factor", String(next));
-		reader.drawn.clear();
-
-		for (const box of reader.pages) {
-			box.textContent = "";
-			box.style.width = Math.floor(sized.width) + "px";
-			box.style.height = Math.floor(sized.height) + "px";
-		}
-
-		reader.host.scrollTop = held * reader.viewer.scrollHeight;
-		await drawPdfReaderVisiblePages();
-
-		reader.bus.dispatch("scalechanging", { scale: next, source: reader.app });
-	}
-
-	function reportPdfReaderFailure(error) {
-		document.querySelector("[data-hnewhere-pdf-failed]")?.remove();
-
-		const notice = document.createElement("div");
-
-		notice.setAttribute("data-hnewhere-pdf-failed", "1");
-		notice.style.cssText = `
-			position:fixed;
-			left:50%;
-			bottom:24px;
-			transform:translateX(-50%);
-			z-index:2147483643;
-			max-width:min(90vw,520px);
-			padding:10px 14px;
-			border-radius:8px;
-			background:rgba(0,0,0,.82);
-			color:#fff;
-			font:400 13px/1.45 system-ui, -apple-system, sans-serif;
-		`;
-		notice.textContent =
-			"Backchannel could not read this PDF here: " +
-			String(error?.message || error);
-
-		notice.appendChild(
-			pdfReaderButton("Dismiss", () => notice.remove()),
-		);
-
-		document.documentElement.appendChild(notice);
-	}
-
-	function canPaintOverDocumentViewer() {
-		const probe = document.createElement("div");
-
-		probe.setAttribute("data-hnewhere-paint-probe", "1");
-		probe.style.cssText =
-			"position:fixed;inset:0;z-index:2147483644;background:transparent;";
-		document.documentElement.appendChild(probe);
-
-		const at = document.elementFromPoint(
-			Math.floor(window.innerWidth / 2),
-			Math.floor(window.innerHeight / 2),
-		);
-
-		probe.remove();
-
-		return (
-			at === probe ||
-			at === null ||
-			at === document.documentElement ||
-			at === document.body
-		);
 	}
 
 	async function ensurePdfReader(settings) {
+		const native = nativePdfViewer();
+
 		if (
+			!native ||
 			ownPdfReader ||
-			!settings || !articleAnnotationsEnabled(settings) ||
-			!settings.pdfReader ||
-			!looksLikePdfDocument() ||
+			pdfReaderOpening ||
+			pdfLeftToBrowser ||
+			!settings?.pdfReader ||
+			!ArrayBuffer.prototype.transferToFixedLength ||
+			!articleAnnotationsEnabled(settings) ||
 			document.querySelector(".pdfViewer .textLayer")
 		) {
 			return;
 		}
 
-		if (!canPaintOverDocumentViewer()) {
-			reportPdfReaderFailure(
-				new Error(
-					"this browser draws its PDF viewer above the page, so a reader cannot be put in front of it",
-				),
-			);
-			return;
-		}
+		const opening = new AbortController();
+
+		pdfReaderOpening = opening;
 
 		try {
-			await openPdfReader();
+			const reader = await openPdfReader(native, opening.signal);
+
+			ownPdfReader = reader;
+			pdfReaderExpected = true;
+			loadPdfTitle(reader.app).catch(console.error);
+			refreshArticleAnnotations().catch(console.error);
 		} catch (error) {
-			console.error("Backchannel could not open the PDF reader:", error);
+			if (!opening.signal.aborted) {
+				leavePdfToBrowser(error);
+			}
+		} finally {
+			opening.abort();
+
+			if (pdfReaderOpening === opening) {
+				pdfReaderOpening = null;
+			}
+		}
+	}
+
+	function switchPdfReader(settings) {
+		if (settings.pdfReader && articleAnnotationsEnabled(settings)) {
+			pdfLeftToBrowser = false;
+			pdfReaderExpected = true;
+			ensurePdfReader(settings).catch(console.error);
+		} else if (ownPdfReader || pdfReaderOpening) {
 			closePdfReader();
-			reportPdfReaderFailure(error);
+			refreshArticleAnnotations().catch(console.error);
 		}
 	}
 
-	async function drawPdfReaderPage(number) {
-		const reader = ownPdfReader;
+	async function openPdfReader(native, signal) {
+		const paged = native.localName === "embed" && navigator.maxTouchPoints > 0;
+		const patient = paged || pdfReaderExpected;
+		const library = loadPdfjs();
+		let seenFrom = document.hidden ? Infinity : 0;
 
-		if (!reader || reader.drawn.has(number)) {
-			return;
-		}
-
-		const generation = reader.generation;
-		const stale = () => ownPdfReader !== reader || reader.generation !== generation;
-
-		reader.drawn.add(number);
-
-		const box = reader.pages[number - 1];
-		const page = await reader.app.pdfDocument.getPage(number);
-
-		if (stale() || !box) {
-			return;
-		}
-
-		const viewport = page.getViewport({ scale: reader.scale });
-
-		box.style.width = Math.floor(viewport.width) + "px";
-		box.style.height = Math.floor(viewport.height) + "px";
-
-		const canvas = document.createElement("canvas");
-		canvas.width = Math.floor(viewport.width);
-		canvas.height = Math.floor(viewport.height);
-
-		const wrapper = document.createElement("div");
-		wrapper.className = "canvasWrapper";
-		wrapper.appendChild(canvas);
-		box.appendChild(wrapper);
-
-		await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-
-		if (stale()) {
-			return;
-		}
-
-		const layer = document.createElement("div");
-		layer.className = "textLayer";
-		box.appendChild(layer);
-
-		await new reader.pdfjs.TextLayer({
-			textContentSource: page.streamTextContent(),
-			container: layer,
-			viewport,
-		}).render();
-
-		if (stale()) {
-			return;
-		}
-
-		const endOfContent = document.createElement("div");
-		endOfContent.className = "endOfContent";
-		layer.appendChild(endOfContent);
-
-		layer.addEventListener("pointerdown", () => {
-			layer.classList.add("selecting");
-
-			document.addEventListener(
-				"pointerup",
-				() => layer.classList.remove("selecting"),
-				{ once: true },
-			);
-		});
-
-		reader.bus.dispatch("textlayerrendered", {
-			pageNumber: number,
-			source: reader.app,
-		});
-	}
-
-	function observePdfReaderPages() {
-		const reader = ownPdfReader;
-
-		if (!reader) {
-			return;
-		}
-
-		reader.observer = new IntersectionObserver(
-			(entries) => {
-				for (const entry of entries) {
-					if (entry.isIntersecting) {
-						drawPdfReaderPage(Number(entry.target.dataset.pageNumber)).catch(
-							console.error,
-						);
-					}
-				}
+		library.catch(() => {});
+		document.addEventListener(
+			"visibilitychange",
+			() => {
+				seenFrom = document.hidden ? Infinity : performance.now();
 			},
-			{ root: reader.host, rootMargin: "400px 0px" },
+			{ signal },
 		);
 
-		for (const box of reader.pages) {
-			reader.observer.observe(box);
+		const answeredAt = performance.getEntriesByType("navigation")[0]?.responseStart || 0;
+		const isLate = (since = answeredAt, limit = PDF_LATE_MS) =>
+			performance.now() - Math.max(since, seenFrom) > limit;
+		const bytes = await readPdfFile(signal, () => !patient && isLate());
+		const shownAt = opensGradually(bytes) ? answeredAt : performance.now();
+		const decoders = pdfFileDecoders(bytes);
+
+		if (!pdfFileStart(bytes).includes("%PDF-")) {
+			throw new Error("its address did not answer with the PDF");
+		}
+
+		const [pdfjs] = await Promise.all([
+			library,
+			...decoders.map(async (name) => WebAssembly.compile(await pdfjsFile(PDFJS_FOLDERS.wasmUrl + name))),
+		]);
+
+		signal.throwIfAborted();
+
+		const begunAt = performance.now();
+		const isTooLate = () => (patient ? isLate(begunAt, PDF_LONGEST_OPENING_MS) : isLate(shownAt));
+		const drawing = document.createElement("iframe");
+
+		drawing.hidden = true;
+		document.documentElement.append(drawing);
+
+		const loading = pdfjs.getDocument({
+			data: bytes,
+			ownerDocument: drawing.contentDocument || document,
+			docBaseUrl: location.href.split("#")[0],
+			BinaryDataFactory: PdfReaderFiles,
+			useWorkerFetch: false,
+			verbosity: 0,
+		});
+		let reader = null;
+
+		const stopped = new Promise((_, reject) => {
+			const timer = setInterval(() => isTooLate() && stop(new Error("it takes too long to open")), 100);
+			const stop = (reason) => {
+				clearInterval(timer);
+				reject(reason);
+			};
+
+			signal.addEventListener("abort", () => stop(signal.reason), { once: true });
+		});
+
+		const prepare = async () => {
+			const pdfDocument = await loading.promise;
+			const [{ info }, fields, sheets] = await Promise.all([
+				pdfDocument.getMetadata(),
+				pdfDocument.getFieldObjects(),
+				pdfReaderSheets(pdfDocument),
+			]);
+			const fillable = Object.values(fields || {})
+				.flat()
+				.some(({ editable, type }) => editable && type !== "signature");
+
+			if (info.IsXFAPresent || fillable) {
+				throw new Error("it has fields to fill in");
+			}
+
+			const mostPieces = (CSS.supports("content-visibility", "auto") ? 100000 : 20000) / (paged ? 2 : 1);
+
+			if (await pdfTextPieces(sheets) > mostPieces) {
+				throw new Error("it has more text than a page can hold");
+			}
+
+			signal.throwIfAborted();
+			reader = createPdfReader({ pdfjs, pdfDocument, sheets, drawing, native, paged, mostPieces, decoding: decoders.length > 0 });
+
+			if (document.hidden) {
+				await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true, signal }));
+			}
+
+			await reader.prepare();
+		};
+
+		try {
+			await Promise.race([prepare(), stopped]);
+			signal.throwIfAborted();
+
+			if (isTooLate()) {
+				throw new Error("it was already being read");
+			}
+
+			reader.show();
+
+			return reader;
+		} catch (error) {
+			reader?.close();
+			drawing.remove();
+			loading.destroy().catch(() => {});
+			throw error;
 		}
 	}
 
-	const PDF_ZOOM_IN_KEYS = new Set(["=", "+"]);
-	const PDF_ZOOM_OUT_KEYS = new Set(["-", "_"]);
+	function pdfReaderSheets(pdfDocument) {
+		return Promise.all(
+			Array.from({ length: pdfDocument.numPages }, async (_, at) => {
+				const page = await pdfDocument.getPage(at + 1);
+				const { width, height } = page.getViewport({ scale: 1 });
+				const box = document.createElement("div");
 
-	function installPdfReaderZoom() {
-		const reader = ownPdfReader;
+				box.className = "page";
+				box.dataset.pageNumber = String(at + 1);
+				box.style.setProperty("--user-unit", String(page.userUnit));
 
-		if (!reader) {
-			return;
+				return { page, width, height, box, spot: null, picture: null, detail: null, text: null, pieces: 0, words: null, linked: false, held: false };
+			}),
+		);
+	}
+
+	async function pdfTextPieces(sheets) {
+		const sampled = sheets.length > PDF_FEW_PAGES ? PDF_SAMPLED_PAGES : 1;
+		const pages = await Promise.allSettled(
+			Array.from({ length: sampled }, (_, at) => pdfPageText(sheets[Math.floor((at * sheets.length) / sampled)].page)),
+		);
+		const read = pages.filter(({ value }) => value);
+
+		if (!read.length) {
+			throw pages[0].reason;
 		}
 
-		const onKeyDown = (event) => {
-			if (!ownPdfReader || !(event.metaKey || event.ctrlKey) || event.altKey) {
-				return;
+		return sampled > 1 ? (read.reduce((sum, { value }) => sum + value.items.length, 0) / sampled) * sheets.length : 0;
+	}
+
+	function pdfFileFrame(bytes, css) {
+		const frame = document.createElement("iframe");
+
+		frame.src = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+		frame.style.cssText = `position:fixed;inset:0;width:100%;height:100%;border:0;${css}`;
+		document.body.append(frame);
+
+		return frame;
+	}
+
+	function dropPdfFileFrame(frame) {
+		if (frame) {
+			URL.revokeObjectURL(frame.src);
+			frame.remove();
+		}
+	}
+
+	function pdfLinkBoxes(annotations, viewport, follow, turn) {
+		const links = [];
+
+		for (const { subtype, url, dest, action, rect, quadPoints } of annotations) {
+			if (subtype !== "Link" || !(url || dest || /^(?:Next|Prev|First|Last)Page$/.test(action))) {
+				continue;
 			}
 
-			const step = PDF_ZOOM_IN_KEYS.has(event.key)
-				? reader.scale * 1.2
-				: PDF_ZOOM_OUT_KEYS.has(event.key)
-					? reader.scale / 1.2
-					: event.key === "0"
-						? reader.fitScale
-						: null;
+			const corners = quadPoints?.length ? [...quadPoints] : [rect[0], rect[1], rect[2], rect[3]];
+			const size = quadPoints?.length ? 8 : 4;
 
-			if (step === null) {
-				return;
+			for (let at = 0; at < corners.length; at += size) {
+				const part = corners.slice(at, at + size);
+				const points = [];
+
+				for (let i = 0; i < size; i += 2) {
+					points.push(viewport.convertToViewportPoint(part[i], part[i + 1]));
+				}
+
+				const left = Math.min(...points.map(([x]) => x)) / viewport.width;
+				const top = Math.min(...points.map(([, y]) => y)) / viewport.height;
+				const right = Math.max(...points.map(([x]) => x)) / viewport.width;
+				const bottom = Math.max(...points.map(([, y]) => y)) / viewport.height;
+				const link = document.createElement("a");
+
+				link.style.cssText = pdfShareCSS({ left, top, width: right - left, height: bottom - top });
+
+				if (url) {
+					link.href = url;
+					link.rel = "noopener noreferrer";
+				} else {
+					link.href = "#";
+					link.addEventListener("click", (event) => {
+						event.preventDefault();
+						dest ? follow(dest).catch(console.warn) : turn(action);
+					});
+				}
+
+				links.push(link);
+			}
+		}
+
+		return links;
+	}
+
+	function pdfShareCSS(share) {
+		return Object.entries(share)
+			.map(([side, value]) => `${side}:${value * 100}%`)
+			.join(";");
+	}
+
+	function createPdfReader({ pdfjs, pdfDocument, sheets, drawing, native, paged, mostPieces, decoding }) {
+		const host = document.createElement("div");
+		const viewer = document.createElement("div");
+		const scroller = paged ? document.scrollingElement : host;
+		const ended = new AbortController();
+		const wanted = new Set();
+		const widest = sheets.reduce((most, { width }) => Math.max(most, width), 0);
+		const mostPixels = paged ? 5242880 : 33554432;
+		let scale = 1;
+		let aim = 1;
+		let zoomed = false;
+		let zooming = false;
+		let zoomFrame = 0;
+		let settling = 0;
+		let grip = null;
+		let across = 0;
+		let wide = 0;
+		let laidOut = "";
+		let held = { down: 0, side: 0 };
+		let waking = 0;
+		let wokenAt = 0;
+		let working = false;
+		let running = null;
+		let pieces = 0;
+		let unread = sheets.length;
+		let texts = null;
+		let asked = false;
+		let searched = false;
+		let searching = 0;
+		let touched = false;
+		let printable = 0;
+		let printing = null;
+		let pressed = null;
+
+		host.setAttribute("data-hnewhere-pdf-reader", paged ? "page" : "window");
+		host.tabIndex = -1;
+		host.style.visibility = "hidden";
+		viewer.className = "hnewhere-pdf-viewer pdfViewer";
+		viewer.append(...sheets.map(({ box }) => box));
+		host.append(viewer);
+
+		const listen = (target, name, callback, options = {}) =>
+			target.addEventListener(name, callback, { ...options, signal: ended.signal });
+
+		const shape = () => `${host.clientWidth} ${window.devicePixelRatio}`;
+
+		const fit = () => Math.min(paged ? Infinity : PDF_ACTUAL_SIZE, host.clientWidth / (widest + PDF_MARGIN * 2));
+
+		const arrange = () => {
+			const ratio = window.devicePixelRatio;
+			const snap = (value) => Math.round(value * ratio) / ratio;
+			let top = PDF_EDGE;
+
+			laidOut = shape();
+			wide = host.clientWidth;
+			across = Math.max(wide, snap((widest + PDF_MARGIN * 2) * scale));
+
+			for (const sheet of sheets) {
+				sheet.spot = {
+					left: snap((across - sheet.width * scale) / 2),
+					top: snap(top * scale),
+					width: snap(sheet.width * scale),
+					height: snap(sheet.height * scale),
+				};
+				top += sheet.height + PDF_MARGIN;
+
+				for (const [side, value] of Object.entries(sheet.spot)) {
+					sheet.box.style[side] = value + "px";
+				}
+
+				if (sheet.text) {
+					sheet.text.style.scale = String(scale);
+				}
 			}
 
-			event.preventDefault();
-			setPdfReaderScale(step).catch(console.error);
+			viewer.style.width = across + "px";
+			viewer.style.height = snap((top - PDF_MARGIN + PDF_EDGE) * scale) + "px";
 		};
 
-		const onWheel = (event) => {
-			if (!ownPdfReader || !event.ctrlKey) {
+		const view = () => {
+			const port = paged && window.visualViewport;
+
+			return port
+				? { left: port.pageLeft, top: port.pageTop, width: port.width, height: port.height, zoom: port.scale }
+				: {
+						left: scroller.scrollLeft,
+						top: scroller.scrollTop,
+						width: scroller.clientWidth,
+						height: scroller.clientHeight,
+						zoom: 1,
+					};
+		};
+
+		const within = ({ top, height }, reach = 0) =>
+			sheets.filter(({ spot }) => spot.top + spot.height > top - reach && spot.top < top + height + reach);
+
+		const pictureDensity = ({ spot }) =>
+			Math.min(
+				window.devicePixelRatio,
+				Math.sqrt(mostPixels / (spot.width * spot.height)),
+				PDF_LONGEST_CANVAS / Math.max(spot.width, spot.height),
+			);
+
+		const pictureFits = (sheet) =>
+			Boolean(sheet.picture) &&
+			Math.abs(sheet.picture.width - sheet.spot.width * pictureDensity(sheet)) < 1;
+
+		const release = (canvas) => {
+			if (canvas) {
+				canvas.width = 0;
+				canvas.height = 0;
+				canvas.remove();
+			}
+
+			return null;
+		};
+
+		const paint = async (sheet, part, density) => {
+			const viewport = sheet.page.getViewport({ scale });
+			const canvas = (drawing.contentDocument || document).createElement("canvas");
+
+			canvas.width = Math.max(1, Math.round(part.width * density));
+			canvas.height = Math.max(1, Math.round(part.height * density));
+
+			const task = sheet.page.render({
+				canvasContext: canvas.getContext("2d", { alpha: false }),
+				viewport,
+				transform: [
+					(sheet.spot.width / viewport.width) * density,
+					0,
+					0,
+					(sheet.spot.height / viewport.height) * density,
+					-part.left * density,
+					-part.top * density,
+				],
+			});
+
+			running = { sheet, task };
+			sheet.held = true;
+			await task.promise;
+
+			return canvas;
+		};
+
+		const drawPicture = async (sheet) => {
+			const { width, height } = sheet.spot;
+			const canvas = await paint(sheet, { left: 0, top: 0, width, height }, pictureDensity(sheet));
+
+			if (decoding && host.style.visibility && [...sheet.page.objs].some(([, data]) => data === null)) {
+				throw new Error("a picture in it could not be decoded");
+			}
+
+			release(sheet.picture);
+			sheet.picture = canvas;
+			sheet.box.prepend(canvas);
+		};
+
+		const detailWanted = ({ spot, picture, detail }) => {
+			const port = view();
+			const sharp = window.devicePixelRatio * port.zoom;
+			const left = Math.max(0, port.left - spot.left);
+			const top = Math.max(0, port.top - spot.top);
+			const width = Math.min(spot.width, port.left + port.width - spot.left) - left;
+			const height = Math.min(spot.height, port.top + port.height - spot.top) - top;
+
+			if (!picture || picture.width > spot.width * sharp * 0.98 || width < 1 || height < 1) {
+				return null;
+			}
+
+			const most = Math.sqrt(mostPixels / (width * height));
+			const density = Math.min(sharp, most);
+			const share = detail?.share;
+
+			if (
+				share &&
+				detail.canvas.width > share.width * spot.width * density * 0.98 &&
+				share.left * spot.width < left + 1 &&
+				share.top * spot.height < top + 1 &&
+				(share.left + share.width) * spot.width > left + width - 1 &&
+				(share.top + share.height) * spot.height > top + height - 1
+			) {
+				return null;
+			}
+
+			const spare = (Math.min(1.5, most / density) - 1) / 2;
+			const part = { left: Math.max(0, left - width * spare), top: Math.max(0, top - height * spare) };
+
+			part.width = Math.min(spot.width, left + width * (1 + spare)) - part.left;
+			part.height = Math.min(spot.height, top + height * (1 + spare)) - part.top;
+
+			return { part, density };
+		};
+
+		const drawDetail = async (sheet) => {
+			const { part, density } = detailWanted(sheet);
+			const { width, height } = sheet.spot;
+			const canvas = await paint(sheet, part, density);
+
+			release(sheet.detail?.canvas);
+			sheet.detail = {
+				canvas,
+				share: {
+					left: part.left / width,
+					top: part.top / height,
+					width: part.width / width,
+					height: part.height / height,
+				},
+			};
+			canvas.style.cssText = pdfShareCSS(sheet.detail.share);
+			sheet.box.insertBefore(canvas, sheet.text || sheet.box.querySelector("a"));
+		};
+
+		const writeText = async (sheet) => {
+			const layered = pieces < mostPieces * 1.5 || wanted.has(sheet) || within(view(), scroller.clientHeight).includes(sheet);
+			const nothing = { items: [], styles: {}, lang: null };
+			const [content, annotations] = await Promise.all([
+				pdfPageText(sheet.page).catch(() => nothing),
+				layered && !sheet.linked ? sheet.page.getAnnotations({ intent: "display" }).catch(() => []) : [],
+			]);
+
+			if (ended.signal.aborted) {
 				return;
 			}
 
-			event.preventDefault();
-			setPdfReaderScale(reader.scale * (event.deltaY < 0 ? 1.05 : 0.95)).catch(
-				console.error,
+			if (sheet.words === null) {
+				sheet.words = content.items.map(({ str }) => str).join("");
+				unread -= 1;
+			}
+
+			if (!layered) {
+				return;
+			}
+
+			const layer = document.createElement("div");
+			const end = document.createElement("div");
+
+			layer.className = "textLayer";
+			end.className = "endOfContent";
+			await new pdfjs.TextLayer({
+				textContentSource: content,
+				container: layer,
+				viewport: sheet.page.getViewport({ scale }),
+			}).render();
+			layer.append(document.createElement("br"), end);
+			layer.style.scale = String(scale);
+			sheet.text = layer;
+			sheet.pieces = content.items.length;
+			pieces += sheet.pieces;
+			sheet.box.insertBefore(layer, sheet.box.querySelector("a"));
+
+			if (!sheet.linked) {
+				sheet.linked = true;
+				sheet.box.append(...pdfLinkBoxes(annotations, sheet.page.getViewport({ scale: 1 }), follow, turn));
+			}
+		};
+
+		const moveTo = (sheet, down = 0, right = null) => {
+			scroller.scrollTo({
+				top: sheet.spot.top + Math.max(0, down) - 12,
+				left: right === null ? scroller.scrollLeft : sheet.spot.left + right - PDF_MARGIN,
+			});
+		};
+
+		const turn = (action) => {
+			const { top, height } = view();
+			const now = sheets.findLastIndex(({ spot }) => spot.top <= top + height / 2);
+			const to = { NextPage: now + 1, PrevPage: now - 1, FirstPage: 0, LastPage: sheets.length - 1 }[action];
+
+			moveTo(sheets[Math.max(0, Math.min(sheets.length - 1, to))]);
+		};
+
+		const follow = async (dest) => {
+			const target = typeof dest === "string" ? await pdfDocument.getDestination(dest) : dest;
+
+			if (!Array.isArray(target)) {
+				return;
+			}
+
+			const [page, fitting, ...place] = target;
+			const sheet = sheets[Number.isInteger(page) ? page : await pdfDocument.getPageIndex(page)];
+			const [left = null, top = null] =
+				{
+					XYZ: [place[0], place[1]],
+					FitR: [place[0], place[3]],
+					FitH: [null, place[0]],
+					FitBH: [null, place[0]],
+					FitV: [place[0]],
+					FitBV: [place[0]],
+				}[fitting?.name] || [];
+
+			if (sheet) {
+				const [x, y] = sheet.page
+					.getViewport({ scale })
+					.convertToViewportPoint(left ?? sheet.page.view[0], top ?? sheet.page.view[3]);
+
+				moveTo(sheet, y, left === null ? null : x);
+			}
+		};
+
+		const openAtAddress = async () => {
+			const named = new URLSearchParams(location.hash.slice(1));
+			const number = Number(named.get("page"));
+
+			if (number) {
+				moveTo(sheets[Math.max(1, Math.min(sheets.length, Math.floor(number))) - 1]);
+			} else if (location.hash.length > 1) {
+				await follow(named.get("nameddest") || decodeURIComponent(location.hash.slice(1)));
+			}
+		};
+
+		const nextJob = () => {
+			const port = view();
+			const seen = within(port);
+			const near = within(port, scroller.clientHeight);
+			const unpainted = (sheet) => !(zooming ? sheet.picture : pictureFits(sheet));
+			const unwritten = ({ text }) => !text;
+
+			for (const [pages, lacking, job] of [
+				[seen, unpainted, drawPicture],
+				[seen, unwritten, writeText],
+				[zooming ? [] : seen, detailWanted, drawDetail],
+				[near, unpainted, drawPicture],
+				[near, unwritten, writeText],
+				[[...wanted], unwritten, writeText],
+				[sheets, ({ words }) => words === null, writeText],
+			]) {
+				const sheet = pages.find(lacking);
+
+				if (sheet) {
+					return () => job(sheet);
+				}
+			}
+
+			return null;
+		};
+
+		const report = () => {
+			if (!texts && !unread) {
+				texts = sheets.map(({ words }) => words);
+				notifyPdfReindex();
+			} else if (asked && [...wanted].every(({ text }) => text)) {
+				asked = false;
+				notifyPdfReindex();
+			}
+		};
+
+		const work = async () => {
+			if (working) {
+				return;
+			}
+
+			let rested = performance.now();
+
+			working = true;
+
+			for (let job = nextJob(); job && !ended.signal.aborted; job = nextJob()) {
+				try {
+					await job();
+				} catch (error) {
+					if (!ended.signal.aborted && error?.name !== "RenderingCancelledException") {
+						leavePdfToBrowser(error);
+					}
+				}
+
+				running = null;
+
+				if (!ended.signal.aborted) {
+					report();
+				}
+
+				if (performance.now() - rested > 12) {
+					await new Promise((resolve) => setTimeout(resolve));
+					rested = performance.now();
+				}
+			}
+
+			working = false;
+		};
+
+		const tidy = () => {
+			const port = view();
+			const reach = scroller.clientHeight;
+			const sharp = window.devicePixelRatio * port.zoom;
+			const seen = new Set(within(port));
+			const kept = new Set(within(port, reach * 2));
+
+			if (
+				running &&
+				!seen.has(running.sheet) &&
+				(!within(port, reach).includes(running.sheet) || [...seen].some(({ picture }) => !picture))
+			) {
+				running.task.cancel();
+			}
+
+			for (const sheet of sheets) {
+				if (paged) {
+					sheet.box.ariaHidden = kept.has(sheet) ? null : "true";
+				}
+
+				if (sheet.detail && (!seen.has(sheet) || sheet.picture.width > sheet.spot.width * sharp * 0.98)) {
+					sheet.detail = release(sheet.detail.canvas);
+				}
+
+				if (sheet.picture && !kept.has(sheet)) {
+					sheet.picture = release(sheet.picture);
+				}
+
+				if (sheet.held && !seen.has(sheet)) {
+					sheet.held = !sheet.page.cleanup();
+				}
+
+				if (pieces > mostPieces * 1.75 && sheet.text && !kept.has(sheet) && !wanted.has(sheet)) {
+					pieces -= sheet.pieces;
+					sheet.text.remove();
+					sheet.text = null;
+				}
+			}
+		};
+
+		const wake = () => {
+			waking ||= setTimeout(
+				() => {
+					waking = 0;
+					wokenAt = performance.now();
+					tidy();
+					work();
+				},
+				Math.max(0, wokenAt + PDF_WAKE_MS - performance.now()),
 			);
 		};
 
-		const takeFocus = () => {
-			if (ownPdfReader === reader && !reader.host.contains(document.activeElement)) {
-				reader.host.focus({ preventScroll: true });
+		const hold = () => {
+			held = {
+				down: scroller.scrollTop / scale,
+				side: (scroller.scrollLeft + (wide - across) / 2) / scale,
+			};
+		};
+
+		const goTo = ({ down, side }) => {
+			scroller.scrollTo({ top: down * scale, left: side * scale + (across - wide) / 2 });
+		};
+
+		const refit = () => {
+			if (laidOut === shape()) {
+				return;
+			}
+
+			if (!paged) {
+				hold();
+			}
+
+			const place = held;
+
+			if (!zoomed) {
+				scale = aim = fit();
+			}
+
+			arrange();
+			goTo(place);
+			hold();
+		};
+
+		const watchScreen = () =>
+			listen(
+				window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`),
+				"change",
+				() => {
+					refit();
+					wake();
+					watchScreen();
+				},
+				{ once: true },
+			);
+
+		const zoomTo = (next, x = host.clientWidth / 2, y = 0) => {
+			if (grip?.x !== x || grip?.y !== y) {
+				grip = {
+					x,
+					y,
+					down: (host.scrollTop + y) / scale,
+					side: (host.scrollLeft + x - across / 2) / scale,
+				};
+			}
+
+			clearTimeout(settling);
+			aim = Math.max(Math.min(PDF_LEAST_SCALE, fit()), Math.min(PDF_MOST_SCALE, next));
+			zoomed = true;
+			zooming = true;
+			zoomFrame ||= requestAnimationFrame(() => {
+				zoomFrame = 0;
+				scale = aim;
+				arrange();
+				host.scrollTo({ top: grip.down * scale - grip.y, left: grip.side * scale + across / 2 - grip.x });
+				hold();
+				wake();
+				settling = setTimeout(() => {
+					zooming = false;
+					grip = null;
+					wake();
+				}, PDF_ZOOM_SETTLES_MS);
+			});
+		};
+
+		const focused = () => surfaceRoot(document.activeElement)?.activeElement || document.activeElement;
+
+		const scrollerOf = (node) => {
+			while (node && (node.scrollHeight <= node.clientHeight || !/auto|scroll/.test(getComputedStyle(node).overflowY))) {
+				node = node.parentElement;
+			}
+
+			return node;
+		};
+
+		const takeKeys = ({ key = "", ctrlKey, metaKey, defaultPrevented } = {}) => {
+			const at = focused();
+			const isFree = [null, document.body, document.documentElement, native].includes(at);
+			const isReading = /^(?:Page|Arrow)(?:Up|Down)$|^(?:Home|End)$/.test(key);
+			const isOurs = isFree
+				? isReading || !(ctrlKey || metaKey)
+				: isReading && !at.matches("input, select, textarea, [role=option], [role^=menuitem]");
+			const scroller = isFree ? pressed : scrollerOf(at);
+
+			if (isOurs && !paged && !defaultPrevented && !scroller?.getClientRects().length) {
+				host.focus({ preventScroll: true });
 			}
 		};
 
-		window.addEventListener("keydown", onKeyDown, { capture: true });
-		reader.host.addEventListener("wheel", onWheel, { passive: false });
-		reader.host.addEventListener("pointerdown", takeFocus);
-
-		takeFocus();
-
-		reader.stopZoom = () => {
-			window.removeEventListener("keydown", onKeyDown, { capture: true });
-			reader.host.removeEventListener("wheel", onWheel);
-			reader.host.removeEventListener("pointerdown", takeFocus);
-		};
-	}
-
-	async function openPdfReader() {
-		if (ownPdfReader) {
-			return ownPdfReader;
-		}
-
-		const pdfjs = await loadPdfjs();
-		const response = await fetch(location.href, { cache: "force-cache" });
-		const bytes = new Uint8Array(await response.arrayBuffer());
-		const pdfDocument = await pdfjs.getDocument({ data: bytes }).promise;
-		const host = buildPdfReaderChrome();
-		const viewer = host.querySelector(".pdfViewer");
-
-		document.documentElement.appendChild(host);
-
-		const base = (await pdfDocument.getPage(1)).getViewport({ scale: 1 });
-		const scale = pdfReaderFitScale(host, base);
-		const sized = (await pdfDocument.getPage(1)).getViewport({ scale });
-		const pages = [];
-
-		for (let number = 1; number <= pdfDocument.numPages; number += 1) {
-			const box = document.createElement("div");
-
-			box.className = "page";
-			box.dataset.pageNumber = String(number);
-			box.style.width = Math.floor(sized.width) + "px";
-			box.style.height = Math.floor(sized.height) + "px";
-			viewer.appendChild(box);
-			pages.push(box);
-		}
-
-		viewer.style.setProperty("--scale-factor", String(scale));
-		viewer.style.setProperty("--total-scale-factor", String(scale));
-
-		const bus = pdfReaderBus();
-
-		ownPdfReader = {
-			app: { pdfDocument, eventBus: bus },
-			bus,
-			host,
-			viewer,
-			pages,
-			pdfjs,
-			scale,
-			fitScale: scale,
-			drawn: new Set(),
-			generation: 0,
-			observer: null,
-			stopZoom: null,
+		const setNative = (state) => {
+			if (native.getAttribute("data-hnewhere-pdf-native") !== state) {
+				native.setAttribute("data-hnewhere-pdf-native", state);
+			}
 		};
 
-		observePdfReaderPages();
-		installPdfReaderZoom();
-		bus.dispatch("pagesloaded", { source: ownPdfReader.app });
+		const searchOnlyOurs = () => {
+			if (paged) {
+				return;
+			}
 
-		return ownPdfReader;
+			searched = true;
+			dropPdfFileFrame(printing?.frame);
+			printing = null;
+
+			if (native.localName === "embed") {
+				setNative("gone");
+				clearTimeout(searching);
+				searching = setTimeout(followSearch, PDF_SEARCH_MS);
+			} else if (native.isConnected) {
+				const body = document.createElement("body");
+
+				body.setAttribute("data-hnewhere-pdf-native", "replaced");
+				body.style.cssText = native.style.cssText;
+				native.after(body);
+
+				for (const node of [...native.childNodes].filter(({ localName }) => localName !== "embed")) {
+					body.moveBefore ? body.moveBefore(node, null) : body.append(node);
+				}
+
+				native.remove();
+			}
+		};
+
+		const isWindowActive = () => {
+			const probe = document.createElement("div");
+
+			probe.className = "hnewhere-pdf-window";
+			host.append(probe);
+
+			const bar = probe.offsetWidth - probe.clientWidth;
+
+			probe.remove();
+			return bar < 15;
+		};
+
+		const followSearch = () => {
+			const now = performance.now();
+
+			clearTimeout(searching);
+
+			if (!searched) {
+				return;
+			}
+
+			if (document.hasFocus()) {
+				printable = 0;
+				setNative("hidden");
+				return;
+			}
+
+			if (!isWindowActive()) {
+				printable = now + PDF_DIALOG_MS;
+			}
+
+			setNative(now < printable ? "hidden" : "gone");
+			searching = setTimeout(followSearch, PDF_DIALOG_MS / 5);
+		};
+
+		const leaveSearchToNative = () => {
+			const viewport = window.visualViewport;
+			const step = (aside) => host.toggleAttribute("data-hnewhere-pdf-searched", aside && !document.hasFocus());
+			const check = () => step(viewport.height * viewport.scale < document.documentElement.clientHeight * .75);
+
+			listen(window, "blur", () => step(true));
+			listen(window, "focus", check);
+			listen(window, "touchstart", check, { capture: true, passive: true });
+			listen(viewport, "resize", check);
+		};
+
+		const nativePrints = () => native.isConnected && native.getAttribute("data-hnewhere-pdf-native") === "hidden";
+
+		const printFile = async () => {
+			if (!printing) {
+				const copy = (printing = { frame: null, ready: false });
+				const bytes = await pdfDocument.getData();
+
+				if (printing !== copy) {
+					return;
+				}
+
+				copy.frame = pdfFileFrame(bytes, "opacity:0;pointer-events:none;z-index:-1;");
+				await new Promise((resolve) => copy.frame.addEventListener("load", resolve, { once: true }));
+				copy.ready = true;
+			}
+
+			if (printing?.ready) {
+				printing.frame.contentWindow.print();
+			}
+		};
+
+		const onKeyDown = (event) => {
+			const key = event.key?.toLowerCase();
+			const command = (event.metaKey || event.ctrlKey) && !event.altKey;
+			const steps = { "=": PDF_ZOOM_STEP, "+": PDF_ZOOM_STEP, "-": 1 / PDF_ZOOM_STEP, _: 1 / PDF_ZOOM_STEP };
+
+			if (key === "f3" || (command && (key === "f" || key === "g"))) {
+				searchOnlyOurs();
+			} else if (command && key === "p" && native.localName === "embed") {
+				setNative("hidden");
+			} else if (command && key === "p" && !nativePrints()) {
+				event.preventDefault();
+				printFile().catch(console.error);
+			} else if (command && !paged && steps[key]) {
+				event.preventDefault();
+				zoomTo(aim * steps[key]);
+			} else if (command && !paged && key === "0") {
+				event.preventDefault();
+				zoomTo(fit());
+				zoomed = false;
+			}
+		};
+
+		const onPress = (event) => {
+			const besideText = ({ target }) => !paged && !target.closest?.(".textLayer span");
+
+			if (touched || event.target.closest?.("a")) {
+				return;
+			}
+
+			if (event.button || event.ctrlKey) {
+				if (event.button !== 1 && besideText(event)) {
+					event.preventDefault();
+				}
+
+				return;
+			}
+
+			const selection = document.getSelection();
+			const from = besideText(event) ? letterAt(event.clientX, event.clientY, true) : null;
+			const clicks = from ? 1 : event.detail;
+			const held = !from && clicks < 2 && !selection.isCollapsed && selection.getRangeAt(0);
+			const dragging = new AbortController();
+			const { signal } = dragging;
+			let others = null;
+			let first = null;
+			let last = event;
+			const reach = () => {
+				const letter = letterAt(last.clientX, last.clientY, true);
+
+				if (!letter || !selection.rangeCount || selection.getRangeAt(0) === held) {
+					return;
+				}
+
+				if (!first) {
+					selection.extend(letter.node, letter.offset);
+					return;
+				}
+
+				const unit = unitAt(letter, clicks > 2);
+
+				if (unit.compareBoundaryPoints(Range.START_TO_START, first) < 0) {
+					selection.setBaseAndExtent(first.endContainer, first.endOffset, unit.startContainer, unit.startOffset);
+				} else {
+					const { endContainer, endOffset } = unit.compareBoundaryPoints(Range.END_TO_END, first) > 0 ? unit : first;
+
+					selection.setBaseAndExtent(first.startContainer, first.startOffset, endContainer, endOffset);
+				}
+			};
+			const follow = () => {
+				if (others && (from || first || besideText(last))) {
+					reach();
+				}
+			};
+			const stop = ({ type }) => {
+				dragging.abort();
+
+				if (type === "pointerup") {
+					follow();
+				}
+
+				viewer.classList.remove("selecting", "carried");
+
+				for (const element of others || []) {
+					element.inert = false;
+				}
+			};
+			const past = (at, size) => {
+				const by = Math.min(0, at - 4) + Math.max(0, at - size + 4);
+
+				return by && Math.sign(by) * 4 + by / 4;
+			};
+			const creep = () => {
+				if (!signal.aborted) {
+					host.scrollBy(past(last.clientX, host.clientWidth), past(last.clientY, host.clientHeight));
+					requestAnimationFrame(creep);
+				}
+			};
+
+			viewer.classList.add("selecting");
+			window.addEventListener("pointermove", (move) => {
+				if (!(move.buttons & 1)) {
+					stop(move);
+					return;
+				}
+
+				if (!others && clicks > 1 && Math.hypot(move.clientX - event.clientX, move.clientY - event.clientY) < 4) {
+					return;
+				}
+
+				if (!others) {
+					others = [...document.body.children].filter((element) => element !== native && !element.inert);
+
+					for (const element of others) {
+						element.inert = true;
+					}
+
+					if (from) {
+						creep();
+					} else if (clicks > 1 && selection.rangeCount) {
+						first = selection.getRangeAt(0).cloneRange();
+						viewer.classList.add("carried");
+					}
+				}
+
+				last = move;
+				follow();
+			}, { signal });
+			host.addEventListener("scroll", () => others && reach(), { signal });
+
+			for (const name of ["pointerup", "pointercancel", "dragstart", "blur"]) {
+				window.addEventListener(name, stop, { signal });
+			}
+
+			if (from) {
+				event.preventDefault();
+				host.focus({ preventScroll: true });
+
+				if (!event.shiftKey || !selection.rangeCount) {
+					selection.collapse(from.node, from.offset);
+				} else if (appIsApple() && !selection.isCollapsed) {
+					const { startContainer, startOffset, endContainer, endOffset } = selection.getRangeAt(0);
+					const [before, after] = [selection.getRangeAt(0).cloneRange(), selection.getRangeAt(0).cloneRange()];
+
+					before.setEnd(from.node, from.offset);
+					after.setStart(from.node, from.offset);
+
+					if (String(before).length <= String(after).length) {
+						selection.collapse(endContainer, endOffset);
+					} else {
+						selection.collapse(startContainer, startOffset);
+					}
+				}
+
+				reach();
+			}
+		};
+
+		const nearestTo = (x, y, all, boxOf) => {
+			let nearest = null;
+
+			for (const item of all) {
+				const { left, right, top, bottom } = boxOf(item);
+				const beside = Math.max(left - x, x - right, 0);
+				const above = Math.max(top - y, y - bottom, 0);
+
+				if (!nearest || above * 4 + beside < nearest.apart) {
+					nearest = {
+						item,
+						apart: above * 4 + beside,
+						level: !above,
+						close: Math.max(above, beside) <= bottom - top,
+						after: beside && !above ? x > right : y > (top + bottom) / 2,
+					};
+				}
+			}
+
+			return nearest;
+		};
+
+		const quarterTurns = [
+			({ left, right, top, bottom }) => ({ left, right, top, bottom }),
+			({ left, right, top, bottom }) => ({ left: top, right: bottom, top: -right, bottom: -left }),
+			({ left, right, top, bottom }) => ({ left: -right, right: -left, top: -bottom, bottom: -top }),
+			({ left, right, top, bottom }) => ({ left: -bottom, right: -top, top: left, bottom: right }),
+		];
+
+		const asRead = (layer, pieces) => {
+			const groups = quarterTurns.map((turn) => ({ turn, pieces: [] }));
+
+			for (const piece of pieces) {
+				const angle = parseFloat(piece.style.getPropertyValue("--rotate") || 0) + Number(layer.dataset.mainRotation);
+
+				groups[((Math.round(angle / 90) % 4) + 4) % 4].pieces.push(piece);
+			}
+
+			return groups.reduce((most, group) => (group.pieces.length > most.pieces.length ? group : most));
+		};
+
+		const areLevel = (one, other) =>
+			Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top)
+				>= Math.min(one.bottom - one.top, other.bottom - other.top) / 2;
+
+		const blocksOf = (pieces) => {
+			const blocks = [];
+			const widen = (box, { left, right, top, bottom }) => {
+				box.left = Math.min(box.left, left);
+				box.right = Math.max(box.right, right);
+				box.top = Math.min(box.top, top);
+				box.bottom = Math.max(box.bottom, bottom);
+			};
+			let block = null;
+			let line = null;
+
+			for (const each of pieces) {
+				const { left, right, top, bottom } = each.box;
+				const height = bottom - top;
+				const isLeftward = line && each.piece.dir === "rtl" && right <= line.left;
+				const gap = line && Math.abs(isLeftward ? line.left - right : left - line.right);
+
+				const isLevel = line && areLevel(each.box, line);
+				const goesOn = line && right > line.right && left > line.right - height / 4 && top < line.bottom && bottom > line.top;
+
+				if (!line || !(isLevel || goesOn) || gap > height * 3) {
+					if (!block || top < line.top || top - block.bottom > height * 1.5 || left > block.right || right < block.left) {
+						block = { left, right, top, bottom, lines: [] };
+						blocks.push(block);
+					}
+
+					line = { left, right, top, bottom, pieces: [] };
+					block.lines.push(line);
+				}
+
+				const box = isLevel ? each.box : { left, right, top: line.top, bottom: line.bottom };
+
+				line.pieces.push(each);
+				widen(line, box);
+				widen(block, box);
+			}
+
+			return blocks;
+		};
+
+		const pieceAt = (x, y, whole = false) => {
+			const words = "span:not(.markedContent)";
+			const under = document.elementFromPoint(x, y)?.closest(`.hnewhere-pdf-viewer .textLayer ${words}`);
+			const layers = within(view()).map(({ text }) => text).filter((text) => text?.querySelector(words));
+			const layer = under?.closest(".textLayer") || nearestTo(x, y, layers, (each) => each.getBoundingClientRect())?.item;
+
+			if (!layer) {
+				return null;
+			}
+
+			const { turn, pieces } = asRead(layer, under ? [under] : layer.querySelectorAll(words));
+			const { left: across, top: down } = turn({ left: x, right: x, top: y, bottom: y });
+			const boxed = pieces.map((piece) => ({ piece, box: turn(piece.getBoundingClientRect()) }));
+			const nearest = (across, among) => {
+				const { item, ...found } = nearestTo(across, down, among, ({ box }) => box);
+
+				return { ...item, ...found, across, down, turn };
+			};
+			const next = nearest(across, boxed);
+
+			if (under || (next.close && next.level && next.piece.dir !== "rtl")) {
+				return next;
+			}
+
+			const blocks = blocksOf(boxed);
+			const { left, right } = nearestTo(across, down, blocks, (each) => each).item;
+			const column = blocks.filter((each) => each.left >= left && each.right <= right);
+			const lines = column.flatMap((block) => block.lines);
+			const line = nearestTo(across, down, lines, ({ top, bottom }) => ({ left, right, top, bottom })).item;
+			const block = column.find((each) => each.lines.includes(line));
+			const row = lines.filter((each) => areLevel(each, line)).flatMap(({ pieces }) => pieces);
+			const spare = (line.bottom - line.top) / 4;
+			const past = whole ? (down > block.bottom + spare) - (down < block.top - spare) : 0;
+			const first = row[0];
+			const last = row.at(-1);
+			const way = first.piece.dir === "rtl" && (first === last || first.box.left > last.box.left) ? -1 : 1;
+			const found = nearest(across + past * way * 1e6, row);
+
+			if (found.piece.dir === "rtl") {
+				found.beyond = ((found.across > found.box.right) - (found.across < found.box.left)) * way;
+			}
+
+			return found;
+		};
+
+		const letterBox = (node, from, to = from + 1) => {
+			const letter = document.createRange();
+
+			letter.setStart(node, from);
+			letter.setEnd(node, to);
+			return letter.getBoundingClientRect();
+		};
+
+		const letterAt = (x, y, whole = false) => {
+			const { piece, close, across, down, turn, beyond } = pieceAt(x, y, whole) || {};
+			const node = piece?.firstChild;
+
+			if (!node?.length) {
+				return null;
+			}
+
+			if (beyond) {
+				const past = beyond > 0;
+
+				return { node, at: past ? node.length - 1 : 0, offset: past ? node.length : 0, close, past };
+			}
+
+			const boxOf = ({ index, segment }) => turn(letterBox(node, index, index + segment.length));
+			const { item: letter } = nearestTo(across, down, new Intl.Segmenter().segment(node.data), boxOf);
+			const { left, right } = boxOf(letter);
+			const at = letter.index;
+			const offset = across > (left + right) / 2 === (piece.dir === "rtl") ? at : at + letter.segment.length;
+
+			return { node, at, offset, close, past: across > right };
+		};
+
+		const wordOf = ({ node, at }, steps, isRight) => {
+			const index = buildTextIndex(node.parentElement.closest(".textLayer"), { excludeSelectors: [".endOfContent"] });
+			const run = index.runs.find((each) => each.node === node);
+
+			if (!run) {
+				return null;
+			}
+
+			const words = new Intl.Segmenter(undefined, { granularity: "word" }).segment(index.rawText);
+			const word = steps.map((step) => words.containing(run.start + at + step)).find(isRight);
+
+			return word ? createRangeFromRawSpan(index, word.index, word.index + word.segment.length - 1) : null;
+		};
+
+		const wordAt = (x, y) => {
+			const letter = letterAt(x, y);
+
+			return letter && wordOf(letter, [0, -1, 1], (each) => each?.isWordLike);
+		};
+
+		const unitAt = (letter, wholeLine = false) => {
+			const { node, offset, past } = letter;
+			const word = wholeLine || past ? null : wordOf(letter, [0], Boolean);
+
+			if (word) {
+				return word;
+			}
+
+			const unit = document.createRange();
+
+			unit.setStart(node, wholeLine ? 0 : offset);
+			unit.setEnd(node, wholeLine ? node.length : offset);
+			return unit;
+		};
+
+		const watchFinger = () => {
+			const { START_TO_START, END_TO_END } = Range;
+			const moved = new Set();
+			let press = null;
+			let resting = 0;
+			const uncover = () => {
+				clearTimeout(resting);
+				viewer.classList.remove("selecting");
+
+				for (const [end, layer] of moved) {
+					end.classList.remove("close");
+					layer.append(end);
+				}
+
+				moved.clear();
+			};
+			const cover = () => {
+				clearTimeout(resting);
+				viewer.classList.add("selecting");
+				resting = setTimeout(() => {
+					if (!press?.chosen) {
+						uncover();
+					}
+				}, 3000);
+			};
+			const putEnd = (layer, piece, side) => {
+				const end = layer.querySelector(".endOfContent");
+				const there = { after: piece.nextSibling, before: piece.previousSibling, prepend: piece.firstChild }[side];
+
+				moved.add([end, layer]);
+
+				if (there !== end) {
+					piece[side](end);
+				}
+
+				return end;
+			};
+			const finish = (done) => {
+				if (press === done) {
+					press = null;
+					uncover();
+				}
+			};
+			const lift = () => {
+				if (press) {
+					clearTimeout(press.waiting);
+					press.lifted = true;
+
+					if (!press.chosen) {
+						uncover();
+					}
+
+					setTimeout(finish, 500, press);
+				}
+			};
+			const nearFinger = (node, at, { y, above }) => {
+				if (node.nodeType !== Node.TEXT_NODE || !node.length) {
+					return false;
+				}
+
+				const { top, bottom, height } = letterBox(node, Math.max(0, Math.min(node.length - 1, at)));
+
+				return Math.abs(y - (top + bottom) / 2) < height * 2 + above;
+			};
+			const drawnTo = (range, finger) => {
+				const { x, y } = finger;
+				const fixed = press.word || press.chosen;
+				const { top, bottom, height } = fixed.getBoundingClientRect();
+				const level = y > top - height && y < bottom + height;
+				const letter = letterAt(x, level ? (top + bottom) / 2 : y);
+				const side = letter ? fixed.comparePoint(letter.node, letter.offset) : 0;
+				const ahead = range.compareBoundaryPoints(START_TO_START, fixed) < 0;
+				const behind = range.compareBoundaryPoints(END_TO_END, fixed) > 0;
+
+				if (
+					ahead === side < 0 &&
+					behind === side > 0 &&
+					(!ahead || nearFinger(range.startContainer, range.startOffset, finger)) &&
+					(!behind || nearFinger(range.endContainer, range.endOffset - 1, finger))
+				) {
+					return range;
+				}
+
+				const drawn = fixed.cloneRange();
+				const unit = side && unitAt(letter);
+
+				if (side > 0) {
+					drawn.setEnd(unit.endContainer, unit.endOffset);
+				} else if (side) {
+					drawn.setStart(unit.startContainer, unit.startOffset);
+				}
+
+				return drawn;
+			};
+
+			listen(viewer, "pointerdown", (event) => {
+				const { target, clientX: x, clientY: y } = event;
+				const selection = document.getSelection();
+				const before = selection.isCollapsed ? null : selection.getRangeAt(0).cloneRange();
+
+				uncover();
+				clearTimeout(press?.waiting);
+				press = null;
+
+				if (event.pointerType === "mouse") {
+					onPress(event);
+					return;
+				}
+
+				if ([target, document.elementFromPoint(x, y)].some((each) => each?.closest("a"))) {
+					return;
+				}
+
+				press = {
+					x,
+					y,
+					until: performance.now() + 1500,
+					finger: null,
+					before,
+					handle: false,
+					chosen: null,
+					word: null,
+					last: null,
+					lifted: false,
+				};
+
+				if (before) {
+					cover();
+					return;
+				}
+
+				press.waiting = setTimeout(() => {
+					const { piece, after, close } = pieceAt(x, y) || {};
+
+					if (piece) {
+						putEnd(piece.closest(".textLayer"), piece, after ? "after" : "before").classList.toggle("close", close);
+						cover();
+					}
+				}, 250);
+			});
+			listen(window, "pointermove", ({ clientX: x, clientY: y }) => {
+				if (press) {
+					const above = PDF_ABOVE_FINGER / view().zoom;
+
+					press.finger = { x, y: y - Math.max(0, Math.min(above, y - press.y)), above };
+				}
+			});
+			listen(window, "pointerup", lift);
+			listen(window, "pointercancel", lift);
+			listen(window, "dragstart", lift);
+			listen(document, "selectionchange", () => {
+				const selection = document.getSelection();
+				const choose = (range) => selection.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+
+				if (!press) {
+					return;
+				}
+
+				if (selection.isCollapsed) {
+					if (press.lifted && press.last) {
+						choose(press.last);
+					}
+
+					return;
+				}
+
+				const range = selection.getRangeAt(0);
+				const { before, lifted, finger } = press;
+				const same = (how, other) => !range.compareBoundaryPoints(how, other);
+
+				press.handle ||= Boolean(before) && !lifted && !press.chosen && (same(START_TO_START, before) || same(END_TO_END, before));
+
+				if (press.handle) {
+					cover();
+					return;
+				}
+
+				if (!press.chosen && performance.now() > press.until) {
+					return;
+				}
+
+				if (!press.chosen) {
+					const word = wordAt(press.x, press.y);
+					const whole = word && range.compareBoundaryPoints(START_TO_START, word) <= 0 && range.compareBoundaryPoints(END_TO_END, word) >= 0;
+
+					uncover();
+					cover();
+					press.chosen = range.cloneRange();
+					press.word = whole && range.endContainer.nodeType === Node.TEXT_NODE && !/\S\s+\S/.test(range) ? null : word;
+				}
+
+				const { chosen, word } = press;
+				let right = range.cloneRange();
+
+				if (word && same(START_TO_START, chosen)) {
+					right.setStart(word.startContainer, word.startOffset);
+				}
+
+				if (word && same(END_TO_END, chosen)) {
+					right.setEnd(word.endContainer, word.endOffset);
+				}
+
+				if (finger) {
+					right = drawnTo(right, finger);
+				} else if (lifted) {
+					right = (word || chosen).cloneRange();
+				}
+
+				press.last = right;
+
+				if (!same(START_TO_START, right) || !same(END_TO_END, right)) {
+					choose(right);
+					return;
+				}
+
+				const up = finger?.y < press.y;
+				const node = up ? range.startContainer : range.endContainer;
+				const at = node.nodeType === Node.TEXT_NODE ? sheets.findIndex(({ text }) => text?.contains(node)) : -1;
+
+				if (at >= 0) {
+					putEnd(sheets[at].text, node.parentElement, up ? "before" : "after");
+				}
+
+				if (at >= 0 && !up && sheets[at + 1]?.text) {
+					putEnd(sheets[at + 1].text, sheets[at + 1].text, "prepend");
+				}
+			});
+		};
+
+		const watchZoom = () => {
+			const caught = { capture: true, passive: false };
+			let from = 1;
+
+			listen(
+				host,
+				"wheel",
+				(event) => {
+					if (event.ctrlKey) {
+						event.preventDefault();
+						zoomTo(
+							aim * Math.min(1.25, Math.max(0.75, Math.exp(-event.deltaY / 100))),
+							event.clientX,
+							event.clientY,
+						);
+					}
+				},
+				caught,
+			);
+			listen(
+				host,
+				"gesturestart",
+				(event) => {
+					event.preventDefault();
+					from = aim;
+				},
+				caught,
+			);
+			listen(
+				host,
+				"gesturechange",
+				(event) => {
+					event.preventDefault();
+					zoomTo(from * event.scale, event.clientX, event.clientY);
+				},
+				caught,
+			);
+			listen(host, "gestureend", (event) => event.preventDefault(), caught);
+		};
+
+		return {
+			app: { pdfDocument },
+			pages: sheets.map(({ box }) => box),
+			window: paged ? null : host,
+			texts: () => texts,
+			settled: () => Boolean(texts) && !asked,
+
+			want(at) {
+				const sheet = sheets[at];
+
+				if (sheet && !sheet.text) {
+					asked = true;
+					wanted.add(sheet);
+					work();
+				}
+			},
+
+			async prepare() {
+				if (!pdfReaderStyled) {
+					pdfReaderStyled = true;
+
+					if (!adoptStyle(document, PDF_READER_CSS)) {
+						const style = document.createElement("style");
+
+						style.textContent = PDF_READER_CSS;
+						document.documentElement.append(style);
+					}
+				}
+
+				document.documentElement.append(host);
+				scale = aim = fit();
+				arrange();
+
+				if (!paged && pdfPlace?.address === location.href) {
+					goTo(pdfPlace.held);
+				} else if (!paged || !scroller.scrollTop) {
+					await openAtAddress().catch(console.warn);
+				}
+
+				hold();
+
+				for (;;) {
+					refit();
+
+					const sheet = within(view()).find((each) => !pictureFits(each));
+
+					if (!sheet) {
+						return;
+					}
+
+					await drawPicture(sheet);
+				}
+			},
+
+			show() {
+				const left = native.querySelector("iframe[src^='blob:']");
+
+				dropPdfFileFrame(left);
+				host.style.visibility = "";
+				setNative(left ? "replaced" : "hidden");
+				takeKeys();
+				listen(paged ? window : host, "scroll", () => {
+					if (laidOut === shape()) {
+						hold();
+					}
+
+					wake();
+				}, { passive: true });
+				listen(window, "resize", () => {
+					refit();
+					wake();
+				});
+				watchScreen();
+				listen(window, "hashchange", () => openAtAddress().catch(console.warn));
+				listen(window, "keydown", onKeyDown, { capture: true });
+				listen(window, "keydown", takeKeys);
+				listen(window, "pointerdown", ({ target, clientX, clientY, pointerType }) => {
+					touched = pointerType === "touch";
+					pressed = scrollerOf(surfaceRoot(target)?.elementFromPoint(clientX, clientY));
+				}, { capture: true });
+
+				if (paged) {
+					watchFinger();
+				} else {
+					listen(viewer, "mousedown", onPress);
+				}
+
+				if (!paged && native.localName === "embed") {
+					listen(window, "focus", followSearch);
+					listen(window, "blur", followSearch);
+				}
+
+				if (!paged) {
+					watchZoom();
+				} else if (window.visualViewport) {
+					listen(window.visualViewport, "scroll", wake);
+					listen(window.visualViewport, "resize", wake);
+					leaveSearchToNative();
+				}
+
+				tidy();
+				work();
+			},
+
+			close() {
+				const gone = !native.isConnected || native.getAttribute("data-hnewhere-pdf-native") === "replaced";
+
+				ended.abort();
+				clearTimeout(waking);
+				clearTimeout(settling);
+				clearTimeout(searching);
+				cancelAnimationFrame(zoomFrame);
+				running?.task.cancel();
+				dropPdfFileFrame(printing?.frame);
+				printing = null;
+
+				if (!host.style.visibility) {
+					hold();
+					pdfPlace = { address: location.href, held };
+				}
+
+				host.remove();
+				drawing.remove();
+				native.removeAttribute("data-hnewhere-pdf-native");
+				document.body.removeAttribute("data-hnewhere-pdf-native");
+
+				for (const { picture, detail } of sheets) {
+					release(picture);
+					release(detail?.canvas);
+				}
+
+				pdfjs.TextLayer.cleanup();
+
+				(gone ? pdfDocument.getData().then((bytes) => pdfFileFrame(bytes, "")) : Promise.resolve())
+					.catch(console.error)
+					.then(() => pdfDocument.loadingTask.destroy())
+					.catch(() => {});
+			},
+		};
 	}
 
 	function closePdfReader() {
-		ownPdfReader?.stopZoom?.();
-		ownPdfReader?.observer?.disconnect();
-
-		for (const host of document.querySelectorAll("[data-hnewhere-pdf-reader]")) {
-			host.remove();
-		}
-
+		pdfReaderOpening?.abort();
+		pdfReaderOpening = null;
+		ownPdfReader?.close();
 		ownPdfReader = null;
 		pdfTexts = null;
 		pdfTextsFor = null;
@@ -38207,7 +39901,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		}
 
 		const index = buildTextIndex(layer, {
-			skipHidden: true,
+			skipHidden: !layer.closest("[data-hnewhere-pdf-reader]"),
 			weldBreaks: true,
 			excludeSelectors: [
 				"[data-hnewhere-annotation-overlay]",
@@ -38257,7 +39951,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	}
 
 	async function pdfHeadingTitle(document_) {
-		const upright = (await pdfPageTextItems(await document_.getPage(1))).filter(
+		const upright = (await pdfPageText(await document_.getPage(1))).items.filter(
 			(item) => {
 				const transform = item.transform || [1, 0, 0, 1, 0, 0];
 
@@ -38306,24 +40000,31 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		}
 	}
 
-	async function pdfPageTextItems(page) {
+	async function pdfPageText(page) {
 		const reader = page.streamTextContent().getReader();
-		const items = [];
+		const content = { items: [], styles: {}, lang: null };
 
 		for (;;) {
-			const chunk = await reader.read();
+			const { done, value } = await reader.read();
 
-			if (chunk.done) {
-				return items;
+			if (done) {
+				return content;
 			}
 
-			for (const item of chunk.value?.items || []) {
-				items.push(item);
+			for (const item of value?.items || []) {
+				content.items.push(item);
 			}
+
+			Object.assign(content.styles, value?.styles);
+			content.lang ??= value?.lang;
 		}
 	}
 
 	function pdfDocumentTexts(app) {
+		if (app === ownPdfReader?.app) {
+			return ownPdfReader.texts();
+		}
+
 		if (pdfTextsFor === app.pdfDocument) {
 			return pdfTexts;
 		}
@@ -38340,7 +40041,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 			for (let number = 1; number <= document_.numPages; number += 1) {
 				const page = await document_.getPage(number);
-				const items = await pdfPageTextItems(page);
+				const { items } = await pdfPageText(page);
 
 				texts.push(items.map((item) => item.str).join(""));
 			}
@@ -38360,15 +40061,30 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		return null;
 	}
 
+	function layOutPdfText(range) {
+		for (const node of [range.startContainer, range.endContainer]) {
+			nearestElement(node)?.getBoundingClientRect();
+		}
+	}
+
+	const pdfNormalizedTexts = new WeakMap();
+
 	function pdfDocumentIndex(pageTexts) {
-		const joined = pdfConcatenatedText(pageTexts);
-		const normalized = normalizeSearchText(joined.text);
+		if (!pdfNormalizedTexts.has(pageTexts)) {
+			const joined = pdfConcatenatedText(pageTexts);
+			const normalized = normalizeSearchText(joined.text);
+
+			pdfNormalizedTexts.set(pageTexts, { joined, normalized, tight: withoutSpaces(normalized.text) });
+		}
+
+		const { joined, normalized, tight } = pdfNormalizedTexts.get(pageTexts);
 
 		return {
 			normalizedText: normalized.text,
 			normalizedMap: normalized.map,
 			pageStarts: joined.pageStarts,
 			welded: true,
+			tight,
 
 			rangeAt(matchStart, matchLength) {
 				const rawStart = normalized.map[matchStart];
@@ -38376,9 +40092,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				const pageIndex = at && pdfPageIndex(at.pageIndex);
 
 				if (!pageIndex) {
-					if (at && ownPdfReader) {
-						drawPdfReaderPage(at.pageIndex + 1).catch(console.error);
-					}
+					ownPdfReader?.want(at?.pageIndex);
 
 					return null;
 				}
@@ -38387,27 +40101,28 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					matchStart,
 					matchStart + matchLength,
 				);
-				const here = findNormalizedOccurrences(
-					pageIndex.normalizedText,
-					needle,
-					true,
-				);
+				const isHere = (place) => findPageByOffset(joined.pageStarts, normalized.map[place]).pageIndex === at.pageIndex;
+				const here = findQuoteOccurrences(pageIndex, needle);
+				const copies = here.length > 1
+					? findQuoteOccurrences(this, needle).filter((copy) => isHere(copy.at) && isHere(copy.at + copy.length - 1))
+					: [{ at: matchStart }];
+				const copy = copies.length === here.length && here[copies.findIndex((copy) => copy.at === matchStart)];
 
-				if (here.length !== 1) {
+				if (!copy) {
 					return null;
 				}
 
-				const span = createRangeFromMatch(pageIndex, here[0], needle.length);
+				const span = createRangeFromMatch(pageIndex, copy.at, copy.length);
 
 				if (!span) {
 					return null;
 				}
 
-				const base = joined.pageStarts[at.pageIndex];
+				layOutPdfText(span.range);
 
 				return {
-					startRaw: base + span.startRaw,
-					endRaw: base + span.endRaw,
+					startRaw: rawStart,
+					endRaw: normalized.map[matchStart + matchLength - 1],
 					range: span.range,
 				};
 			},
@@ -38455,8 +40170,9 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		},
 
 		scrollIntoView(range) {
-			const container =
-				ownPdfReader?.host || document.getElementById("viewerContainer");
+			const container = ownPdfReader ? ownPdfReader.window : document.getElementById("viewerContainer");
+
+			layOutPdfText(range);
 
 			if (!container) {
 				HTML_DOCUMENT_SOURCE.scrollIntoView(range);
@@ -38556,6 +40272,34 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		return matches;
 	}
 
+	function withoutSpaces(text) {
+		const map = [];
+
+		for (let at = 0; at < text.length; at += 1) {
+			if (text[at] !== " ") {
+				map.push(at);
+			}
+		}
+
+		return { text: text.replaceAll(" ", ""), map };
+	}
+
+	function findQuoteOccurrences(index, wanted) {
+		if (!index.welded) {
+			return findNormalizedOccurrences(index.normalizedText, wanted).map((at) => ({ at, length: wanted.length }));
+		}
+
+		index.tight ??= withoutSpaces(index.normalizedText);
+
+		const { text, map } = index.tight;
+		const needle = wanted.replaceAll(" ", "");
+
+		return findNormalizedOccurrences(text, needle, true).map((at) => ({
+			at: map[at],
+			length: map[at + needle.length - 1] + 1 - map[at],
+		}));
+	}
+
 	function resolveRawPoint(index, rawOffset, bias) {
 		const runs = index.runs;
 
@@ -38642,27 +40386,24 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 	const QUOTE_CONTEXT_WINDOW = 32;
 
-	function quoteContextAgreement(haystack, at, length, prefix, suffix) {
+	function quoteContextAgreement({ normalizedText: haystack, welded }, { at, length }, { prefix, suffix }) {
+		const plain = (text) => (welded ? text.replaceAll(" ", "") : text.trim());
 		const wantBefore = prefix
-			? normalizeSearchText(prefix).text.slice(-QUOTE_CONTEXT_WINDOW)
+			? plain(normalizeSearchText(prefix).text.slice(-QUOTE_CONTEXT_WINDOW))
 			: "";
 		const wantAfter = suffix
-			? normalizeSearchText(suffix).text.slice(0, QUOTE_CONTEXT_WINDOW)
+			? plain(normalizeSearchText(suffix).text.slice(0, QUOTE_CONTEXT_WINDOW))
 			: "";
 		const sides = [];
 
 		if (wantBefore) {
-			const before = haystack
-				.slice(Math.max(0, at - wantBefore.length - 8), at)
-				.trimEnd();
+			const before = plain(haystack.slice(Math.max(0, at - QUOTE_CONTEXT_WINDOW * 2), at));
 
 			sides.push(["prefix", before.endsWith(wantBefore)]);
 		}
 
 		if (wantAfter) {
-			const after = haystack
-				.slice(at + length, at + length + wantAfter.length + 8)
-				.trimStart();
+			const after = plain(haystack.slice(at + length, at + length + QUOTE_CONTEXT_WINDOW * 2));
 
 			sides.push(["suffix", after.startsWith(wantAfter)]);
 		}
@@ -38692,34 +40433,18 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 			return null;
 		}
 
-		const matches = findNormalizedOccurrences(
-			articleIndex.normalizedText,
-			normalized,
-			articleIndex.welded,
-		);
-		let at = null;
+		const matches = findQuoteOccurrences(articleIndex, normalized);
+		let place = null;
 		let context = null;
 
 			if (matches.length === 1) {
-				at = matches[0];
-				context = quoteContextAgreement(
-					articleIndex.normalizedText,
-					at,
-					normalized.length,
-					candidate.prefix,
-					candidate.suffix,
-				);
+				place = matches[0];
+				context = quoteContextAgreement(articleIndex, place, candidate);
 			} else if (matches.length > 1 && (candidate.prefix || candidate.suffix)) {
 				const ranked = matches
-					.map((offset) => ({
-						offset,
-						context: quoteContextAgreement(
-							articleIndex.normalizedText,
-							offset,
-							normalized.length,
-							candidate.prefix,
-							candidate.suffix,
-						),
+					.map((match) => ({
+						match,
+						context: quoteContextAgreement(articleIndex, match, candidate),
 					}))
 					.sort((left, right) => right.context.agreed - left.context.agreed);
 
@@ -38727,16 +40452,16 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					ranked[0].context.agreed > 0 &&
 					ranked[0].context.agreed > (ranked[1]?.context.agreed ?? -1)
 				) {
-					at = ranked[0].offset;
+					place = ranked[0].match;
 					context = ranked[0].context;
 				}
 			}
 
-		if (at === null) {
+		if (place === null) {
 			return null;
 		}
 
-		const rangeMatch = rangeFromIndexMatch(articleIndex, at, normalized.length);
+		const rangeMatch = rangeFromIndexMatch(articleIndex, place.at, place.length);
 
 		if (!rangeMatch || !getPageRectsForRange(rangeMatch.range).length) {
 			return null;
@@ -38814,11 +40539,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		if (typeof candidate === "object") candidate.variants = variants;
 
 		for (const [variantIndex, variant] of variants.entries()) {
-			const matches = findNormalizedOccurrences(
-				articleIndex.normalizedText,
-				variant.normalized,
-				articleIndex.welded,
-			);
+			const matches = findQuoteOccurrences(articleIndex, variant.normalized);
 
 			if (!matches.length) {
 				continue;
@@ -38831,11 +40552,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				continue;
 			}
 
-			const rangeMatch = rangeFromIndexMatch(
-				articleIndex,
-				matches[0],
-				variant.normalized.length,
-			);
+			const rangeMatch = rangeFromIndexMatch(articleIndex, matches[0].at, matches[0].length);
 
 			if (!rangeMatch || !getPageRectsForRange(rangeMatch.range).length) {
 				continue;
@@ -38858,6 +40575,10 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 					startRaw: rangeMatch.startRaw,
 					endRaw: rangeMatch.endRaw,
 				};
+			}
+
+			if (unique) {
+				break;
 			}
 		}
 
@@ -39052,9 +40773,34 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		return groups;
 	}
 
+	function joinOverlappingRanges(groups) {
+		const joined = [];
+
+		for (const group of [...groups].sort((a, b) => a.startRaw - b.startRaw || b.endRaw - a.endRaw)) {
+			const previous = joined.at(-1);
+
+			if (!previous || group.startRaw > previous.endRaw) {
+				joined.push({ ...group, comments: [...group.comments] });
+				continue;
+			}
+
+			if (group.endRaw > previous.endRaw) {
+				previous.endRaw = group.endRaw;
+				previous.key = `${previous.startRaw}:${previous.endRaw}`;
+				previous.range = previous.range.cloneRange();
+				previous.range.setEnd(group.range.endContainer, group.range.endOffset);
+				previous.quoteText = previous.fullQuoteText = buildTextIndex(previous.range.cloneContents()).rawText;
+			}
+
+			previous.comments.push(...group.comments);
+		}
+
+		return joined;
+	}
+
 	function mergeOverlappingGroups(groups, articleIndex) {
 		if (!articleIndex.runs) {
-			return dedupeGroupComments([...groups]);
+			return dedupeGroupComments(joinOverlappingRanges(groups));
 		}
 
 		const sorted = [...groups].sort(
@@ -39729,7 +41475,8 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	const OWN_SURFACE_SELECTOR = `[data-hnewhere-annotation-overlay],[data-hnewhere-sidebar]`;
 
 	function pressableRectsAround(range, source = documentSource()) {
-		const root = nearestElement(range?.commonAncestorContainer);
+		const nearest = nearestElement(range?.commonAncestorContainer);
+		const root = nearest?.closest?.(".pdfViewer .page") || nearest;
 
 		if (!root?.querySelectorAll) {
 			return [];
@@ -40340,31 +42087,29 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 				source.backdropFor(heatRegions[0]?.range) ||
 				document.body;
 			const dark = isDarkBackdrop(backdrop);
+			const heat = heatRegions.map(({ range, bucket }) => ({ bucket, rects: getClippedPageRectsForRange(range, source) }));
+			const passages = groups
+				.map((group) => ({ group, rects: getClippedPageRectsForRange(group.range, source) }))
+				.filter(({ rects }) => rects.length)
+				.map((passage) => ({ ...passage, blockers: pressableRectsAround(passage.group.range) }));
 
 			overlay.style.mixBlendMode = dark ? "screen" : "multiply";
 
-			for (const region of heatRegions) {
-				for (const rect of getClippedPageRectsForRange(region.range, source)) {
+			for (const { bucket, rects } of heat) {
+				for (const rect of rects) {
 					heatLayer.appendChild(
 						createHighlightRect(rect, {
 							interactive: false,
 							variant: "heat",
-							bucket: region.bucket,
+							bucket,
 							dark,
 						}),
 					);
 				}
 			}
 
-			for (const group of groups) {
-				const rects = getClippedPageRectsForRange(group.range, source);
-
-				if (!rects.length) {
-					continue;
-				}
-
+			for (const { group, rects, blockers } of passages) {
 				const groupRects = [];
-				const blockers = pressableRectsAround(group.range);
 
 				for (const rect of rects) {
 					const pieces = subtractSpans(rect, blockers);
@@ -40412,20 +42157,17 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 		const geometryMoved = (entries) => {
 			let moved = false;
 
-			for (const entry of entries) {
-				const box = entry.contentRect;
-				const seen = observedSizes.get(entry.target);
+			for (const { target, contentRect } of entries) {
+				const { width, height } = target.getBoundingClientRect();
+				const sizes = [width, height, contentRect.width, contentRect.height];
+				const seen = observedSizes.get(target);
+				const changed = seen.some((size, at) => Math.abs(size - sizes[at]) >= 1);
 
-				if (
-					seen &&
-					Math.abs(seen.width - box.width) < 1 &&
-					Math.abs(seen.height - box.height) < 1
-				) {
-					continue;
+				if (changed || seen.length < sizes.length) {
+					observedSizes.set(target, sizes);
 				}
 
-				observedSizes.set(entry.target, { width: box.width, height: box.height });
-				moved = true;
+				moved ||= changed;
 			}
 
 			return moved;
@@ -40464,7 +42206,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 				const box = element.getBoundingClientRect();
 
-				observedSizes.set(element, { width: box.width, height: box.height });
+				observedSizes.set(element, [box.width, box.height]);
 				geometryObserver.observe(element);
 			}
 		};
@@ -40570,6 +42312,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 	}
 
 	function teardownForBlockedSite() {
+		closePdfReader();
 		teardownSurfaces();
 	}
 
@@ -41363,7 +43106,7 @@ ${failed.length ? '<div class="source-failures"><div class="choice-head">Failed 
 
 .app-people::before {
 	display:var(--pressed-layer, none);
-	background:var(--icon-fill);
+	background-color:var(--icon-fill);
 	-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='k'%3E%3Crect x='-1' y='-1' width='18' height='18' fill='white'/%3E%3Cg fill='black' stroke='black' stroke-width='3.4' stroke-linejoin='round'%3E%3Ccircle cx='5.9' cy='7' r='2.3' /%3E%3Cpath d='M1.6 14.4c0.2-2.6 1.95-4.2 4.3-4.2s4.1 1.6 4.3 4.2z'/%3E%3C/g%3E%3C/mask%3E%3Cg mask='url(%23k)'%3E%3Ccircle cx='10.9' cy='4.4' r='2.1' fill='black' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M7.3 11.9c0.25-2.35 1.65-3.75 3.6-3.75s3.35 1.4 3.6 3.75z' fill='black' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E") center / 15px 15px no-repeat;
 	mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='k'%3E%3Crect x='-1' y='-1' width='18' height='18' fill='white'/%3E%3Cg fill='black' stroke='black' stroke-width='3.4' stroke-linejoin='round'%3E%3Ccircle cx='5.9' cy='7' r='2.3' /%3E%3Cpath d='M1.6 14.4c0.2-2.6 1.95-4.2 4.3-4.2s4.1 1.6 4.3 4.2z'/%3E%3C/g%3E%3C/mask%3E%3Cg mask='url(%23k)'%3E%3Ccircle cx='10.9' cy='4.4' r='2.1' fill='black' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M7.3 11.9c0.25-2.35 1.65-3.75 3.6-3.75s3.35 1.4 3.6 3.75z' fill='black' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E") center / 15px 15px no-repeat;
 }
@@ -41456,6 +43199,28 @@ ${APP_ICON_THEME_CSS}
 	backdrop-filter:blur(18px) saturate(140%);
 	box-shadow:inset 0 1px #ffffff30, 0 1px 3px #0001, 0 3px 9px #0001;
 `;
+
+	function iconButtonStates(buttons) {
+		return `
+${buttons}:enabled { color:var(--control-idle, var(--surface-text)); }
+${buttons}:enabled:active { background-image:linear-gradient(var(--control-tint, rgba(var(--accent-rgb), .14)), var(--control-tint, rgba(var(--accent-rgb), .14))); }
+@media (hover:hover) {
+	${buttons}:enabled:hover { background-image:linear-gradient(var(--control-tint, rgba(var(--accent-rgb), .14)), var(--control-tint, rgba(var(--accent-rgb), .14))); }
+}
+${buttons}:enabled:is([aria-expanded="true"], [aria-pressed="true"], [data-filtered], .is-filtered, .item-action-on) {
+	background:var(--control-active, var(--accent));
+	color:var(--control-ink, var(--accent-ink));
+	--icon-on:currentColor;
+	--icon-fill:currentColor;
+}
+${buttons}:enabled:focus-visible { outline:2px solid var(--control-ring, var(--accent)); outline-offset:var(--control-ring-offset, 1px); }
+`;
+	}
+
+	const APP_ICON_BUTTONS = `#app :is(#app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon,
+	.reader-discussion-head :is(#app-bar-compose, .page-header-disclosure, .settings-select-toggle, .app-discussion-close),
+	#app-article-controls .app-head-icon, #app-bar .app-stack-button, #app-bar-back, #app-search)`;
+	const APP_RAIL_BUTTONS = "#app :is(#app-rail-tools, #app-rail-footer) .rail-button";
 
 	const SETTINGS_MODAL_CSS = `
 .app-settings-modal {
@@ -41629,14 +43394,10 @@ ${APP_GLASS_SURFACE}
 	width:var(--settings-close-size, 28px);
 	height:var(--settings-close-size, 28px);
 	border-radius:50%;
-	color:var(--surface-text);
 }
 #app-settings-close svg { width:45%; height:45%; }
-#app-settings-modal #app-settings-close:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-#app-settings-modal #app-settings-close:active { background:var(--accent); color:var(--accent-ink); }
-@media (hover:hover) {
-	#app-settings-modal #app-settings-close:hover { background:var(--accent); color:var(--accent-ink); }
-}
+:host(.${DARK_CLASS}) #app-settings-modal { --control-idle:white; }
+${iconButtonStates("#app-settings-modal #app-settings-close")}
 
 .app-settings-body {
 	display:flex;
@@ -43391,9 +45152,8 @@ ${SETTINGS_MODAL_RESPONSIVE_CSS}
 	border-radius:50%;
 	padding:0;
 	background:var(--hover-tint);
-	color:var(--surface-text);
 }
-#app-search-close:hover {background:var(--active-tint);}
+${iconButtonStates("#app #app-search-close")}
 #app-search-page :is(button:focus-visible,.app-search-clear:focus-visible) {outline:2px solid var(--accent);outline-offset:-2px;}
 #app-search-results {padding:0 8px 8px;overscroll-behavior:contain;scroll-padding:8px;}
 #app-search-results .app-search-group-name {padding:12px 10px 5px;}
@@ -43767,6 +45527,7 @@ ${SEARCH_CSS}
 }
 
 .browse-home .browse-more {
+	--control-idle:var(--meta);
 	position:absolute;
 	right:4px;
 	top:50%;
@@ -43777,9 +45538,8 @@ ${SEARCH_CSS}
 	height:24px;
 	padding:0;
 	border:0;
-	border-radius:5px;
+	border-radius:50%;
 	background:none;
-	color:var(--meta);
 	cursor:pointer;
 	-webkit-tap-highlight-color:transparent;
 }
@@ -43793,15 +45553,9 @@ ${SEARCH_CSS}
 	.browse-home .browse-more {
 		width:36px;
 		height:36px;
-		border-radius:18px;
 	}
 }
-
-.browse-home .browse-more:active,
-.browse-home .browse-more[aria-expanded="true"] {
-	background:var(--active-tint);
-	color:var(--text);
-}
+${iconButtonStates(".browse-home .browse-more")}
 
 .browse-row-menu {
 	position:absolute;
@@ -43829,17 +45583,6 @@ ${SEARCH_CSS}
 
 #browse-home-search-toggle:hover {
 	background:var(--hover-tint);
-}
-
-@media (hover: hover) {
-	.browse-home .browse-more:hover {
-		background:var(--hover-tint);
-		color:var(--text);
-	}
-
-	.browse-home .browse-more[aria-expanded="true"]:hover {
-		background:linear-gradient(var(--hover-tint), var(--hover-tint)) var(--active-tint);
-	}
 }
 
 .browse-home-toolbar {
@@ -44724,11 +46467,6 @@ ${DISCUSSION_TOOLS_CSS}
 		--icon-on:currentColor;
 	}
 
-	#app #app-article-controls .app-head-icon:is(.item-action-on, [aria-expanded="true"], [aria-pressed="true"]) {
-		color:var(--accent);
-		--icon-fill:currentColor;
-	}
-
 	#app #app-article-controls #app-toggle-discussion:has(.rail-badge:not(:empty)) {
 		width:max-content;
 		gap:4px;
@@ -45049,6 +46787,7 @@ span.app-topic-crumb { cursor:default; }
 	--link:var(--accent);
 	--surface:var(--reader-page);
 	--surface-text:var(--reader-ink);
+	--control-idle:var(--reader-ink);
 	--surface-border:var(--reader-rule);
 	--surface-divider:var(--reader-rule);
 	--border:var(--reader-rule);
@@ -46061,17 +47800,7 @@ ${COMPACT_COMPOSER_CSS}
 	--icon-on:var(--surface-text);
 }
 
-#app-bar .app-stack-button:is([aria-pressed="true"], [aria-expanded="true"]) {
-	color:var(--accent);
-	--icon-on:currentColor;
-	--icon-fill:currentColor;
-}
-
 #app-bar-save[aria-pressed="true"] path { fill:currentColor; }
-
-.app-stack-button:active:enabled {
-	background:linear-gradient(var(--active-tint), var(--active-tint)) var(--surface);
-}
 
 #app-mark-read circle {
 	fill:var(--pressed-fill);
@@ -46396,6 +48125,14 @@ header .item-action-link {
 		overscroll-behavior:auto;
 	}
 
+	#app[data-stage="discussion"] .app-article-note {
+		bottom:auto;
+		height:calc(100dvh - max(335px, 53dvh));
+		justify-content:safe center;
+	}
+
+	#app[data-stage="discussion"] .app-article-image { min-height:calc(100dvh - max(335px, 53dvh)); }
+
 	.app-article-frame {
 		height:max(var(--app-frame-height, 0px), calc(100lvh / (var(--app-zoom, 1) * var(--app-frame-fit, 1))));
 	}
@@ -46434,11 +48171,21 @@ header .item-action-link {
 	#app-bar .app-stack-button { flex:none; flex-direction:row; }
 	#app-bar .app-stack-button::before { inset:-4px -3px; }
 
-	#app-bar-expand[aria-expanded="false"] ~ :is(#app-bar-view, #app-bar-save, #app-bar-like) { display:none; }
+	#app-bar-expand { z-index:1; }
+	#app-bar-expand[aria-expanded="false"] ~ :is(#app-bar-view, #app-bar-save, #app-bar-like) {
+		visibility:hidden;
+		margin-left:-42px;
+		opacity:0;
+		transform:scale(.5);
+		pointer-events:none;
+	}
 	.app-expand-rise { transform-origin:8px 8px; }
 	#app-bar-expand[aria-expanded="true"] .app-expand-rise { transform:scaleY(0); }
 	@media (prefers-reduced-motion:no-preference) {
-		.app-expand-rise { transition:transform .2s ease; }
+		.app-expand-rise { transition:transform .26s cubic-bezier(.22,.61,.36,1); }
+		#app-bar-expand ~ :is(#app-bar-view, #app-bar-save, #app-bar-like) {
+			transition:margin-left .26s cubic-bezier(.22,.61,.36,1), transform .26s cubic-bezier(.22,.61,.36,1), opacity .2s ease, visibility .26s;
+		}
 	}
 
 	#app-bar-back {
@@ -46707,7 +48454,7 @@ header .item-action-link {
 #app.sidebar-moving #app-rail-tools { position:relative; z-index:7; }
 #app.sidebar-moving #app-reading { box-shadow:180px 0 var(--bg); }
 #app.sidebar-moving :is(#app-toggle-sidebar,#app-list-sync,#app-rail-search) { z-index:8; }
-#app-list-sync[data-issue]:not([aria-busy=true])::after {
+:is(#app-list-sync, #app-show-sidebar)[data-issue]:not([aria-busy=true])::after {
 	content:"!";
 	position:absolute;
 	inset:-3px -4px auto auto;
@@ -46959,6 +48706,11 @@ header .item-action-link {
 #app-rail-tools, #app-rail-footer {
 	--glass-base:color-mix(in srgb, var(--rail-fg) 10%, transparent);
 	--glass-edge:color-mix(in srgb, var(--rail-fg) 28%, transparent);
+	--control-idle:var(--rail-fg);
+	--control-tint:color-mix(in srgb, var(--rail-fg) 14%, transparent);
+	--control-active:var(--rail-fg);
+	--control-ink:var(--rail-bg);
+	--control-ring:var(--rail-fg);
 }
 #app[data-sidebar-expanded] :is(#app-rail-tools,#app-rail-footer) {
 	--glass-base:color-mix(in srgb, var(--rail-bg) 70%, transparent);
@@ -46971,57 +48723,17 @@ header .item-action-link {
 #app #app-bar-back, #app #app-search, #app .reader-discussion-head .app-discussion-close {
 ${APP_GLASS_SURFACE}
 }
-#app #app-list :is(.app-pane-actions, #app-list-navigation) .app-head-icon:enabled {color:var(--surface-text);}
+${iconButtonStates(APP_ICON_BUTTONS)}
+${iconButtonStates(APP_RAIL_BUTTONS)}
 #app :is(#app-toggle-discussion,#app-bar-discussion) :is(svg,.rail-badge) { flex:none; }
 #app #app-bar #app-bar-discussion { flex:none; border-radius:999px; }
 #app #app-bar .app-stack-button svg {width:17px;height:17px;}
-#app #app-article-controls #app-toggle-discussion[aria-pressed=true],
-#app #app-bar #app-bar-discussion[aria-pressed=true] {
-	background:var(--control-active,var(--accent));
-	color:white;
-	--icon-on:white;
-	--icon-fill:white;
-}
 #app #app-list .app-head-icon[data-filtered] svg circle {fill:currentColor;}
 #app #app-list .app-head-icon[data-filtered] svg path {stroke:var(--control-active,var(--accent));}
-#app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled:is([aria-expanded=true], [aria-pressed=true], [data-filtered]),
-#app .reader-discussion-head .app-discussion-actions :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle):is([aria-expanded=true],.is-filtered) {
-	background:var(--control-active,var(--accent));
-	color:var(--control-ink,var(--accent-ink));
-}
-#app #app-rail-tools .rail-button:enabled:is(:hover, :focus-visible, [aria-pressed=true]),
-#app #app-rail-footer .rail-button:is(:hover, :focus-visible, [aria-expanded=true]) {
-	background:var(--rail-fg);
-	color:var(--rail-bg);
-}
-#app :is(#app-list, #app-article-controls, .reader-discussion-head) .app-head-icon:enabled:focus-visible {
-	outline:2px solid var(--accent);
-	outline-offset:1px;
-}
-@media (hover:hover) {
-	#app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled:hover,
-	#app #app-article-controls .app-head-icon:enabled:hover,
-	#app .reader-discussion-head :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle):enabled:hover {
-		background-image:linear-gradient(rgba(var(--accent-rgb),.14), rgba(var(--accent-rgb),.14));
-	}
-}
 :host(.${DARK_CLASS}) #app {
 	--control-active:color-mix(in srgb, var(--accent) 55%, black);
 	--control-ink:white;
-}
-:host(.${DARK_CLASS}) #app #app-list :is(.app-pane-actions, #app-list-heading, #app-list-navigation) .app-head-icon:enabled,
-:host(.${DARK_CLASS}) #app #panel .reader-discussion-head :is(#app-bar-compose,.page-header-disclosure,.settings-select-toggle),
-:host(.${DARK_CLASS}) #app #app-article-controls .app-head-icon,
-:host(.${DARK_CLASS}) #app #app-bar .app-stack-button {color:white;}
-:host(.${DARK_CLASS}) #app #app-article-controls .app-head-icon:is(.item-action-on,[aria-pressed=true],[aria-expanded=true]),
-:host(.${DARK_CLASS}) #app #app-bar .app-stack-button:is([aria-pressed=true],[aria-expanded=true]) {
-	background-color:var(--control-active);
-	color:white;
-}
-:host(.${DARK_CLASS}) #app #app-rail-tools .rail-button:enabled:is(:hover,:focus-visible,[aria-pressed=true]),
-:host(.${DARK_CLASS}) #app #app-rail-footer .rail-button:is(:hover,:focus-visible,[aria-expanded=true]) {
-	background:#ffffff26;
-	color:white;
+	--control-idle:white;
 }
 #app .reader-discussion-head .settings-select-menu [aria-checked=true]::before,
 #app #app-row-menu .app-row-item[aria-checked=true]::before { color:var(--accent); }
@@ -48104,21 +49816,32 @@ ${button}
 		return Number.isSafeInteger(value) && value > 0;
 	}
 
-	async function reportDiagnostics(operation, source, outcome, startedAt, finishedAt = Date.now()) {
+	const diagnosticReports = new Map();
+
+	function reportDiagnostics(operation, source, outcome, startedAt, finishedAt = Date.now()) {
 		if (!onStartPage() || window.top !== window.self || (source && !getSource(source))) return;
 		const key = `${operation}:${source}:${outcome}`;
-		if (Date.now() < (diagnosticNextSend.get(key) ?? 0)) return;
+		if (Date.now() < (diagnosticNextSend.get(key) ?? 0) || diagnosticReports.has(key)) return;
+		if (!diagnosticReports.size) setTimeout(() => sendDiagnostics().catch(console.error), 1000);
+		diagnosticReports.set(key, { operation, source, outcome, startedAt, elapsed: finishedAt - startedAt });
+	}
+
+	async function sendDiagnostics() {
+		const reports = [...diagnosticReports];
+		diagnosticReports.clear();
 		const account = await load(ACCOUNT_SYNC_KEY, null);
 		const now = Date.now();
-		if (!hasAccountSyncSession(account) || account.keyBackupPending || !(account.expiresAt > now) || now < (diagnosticNextSend.get(key) ?? 0)) return;
+		if (!hasAccountSyncSession(account) || account.keyBackupPending || !(account.expiresAt > now)) return;
 		const consent = await load(ACCOUNT_DIAGNOSTICS_PREFIX + account.account, 0);
-		if (!diagnosticConsentEnabled(consent) || startedAt < consent) return;
+		if (!diagnosticConsentEnabled(consent) || reports.every(([, { startedAt }]) => startedAt < consent)) return;
 		if ((await accountDataOwner(account).catch(() => null)) !== account.account) return;
-		diagnosticNextSend.set(key, now + 60_000);
-		const elapsed = finishedAt - startedAt;
-		const duration = diagnosticDurationBuckets.find((limit) => elapsed <= limit) ?? diagnosticDurationBuckets.at(-1);
 		const version = /^\d{1,3}(?:\.\d{1,3}){2,3}(?:-(?:alpha|beta|rc)(?:\.\d{1,2})?)?$/.test(SCRIPT_VERSION) ? SCRIPT_VERSION : "unknown";
-		await accountRequest("/diagnostics", { method: "POST", body: { operation, source, outcome, duration, version } }).catch(() => {});
+		await Promise.all(reports.map(([key, { operation, source, outcome, startedAt, elapsed }]) => {
+			if (startedAt < consent || now < (diagnosticNextSend.get(key) ?? 0)) return;
+			diagnosticNextSend.set(key, now + 60_000);
+			const duration = diagnosticDurationBuckets.find((limit) => elapsed <= limit) ?? diagnosticDurationBuckets.at(-1);
+			return accountRequest("/diagnostics", { method: "POST", body: { operation, source, outcome, duration, version } }).catch(() => {});
+		}));
 	}
 
 	function accountPasskeysSupported() {
@@ -48376,6 +50099,7 @@ ${button}
 	}
 
 	async function refreshAccountLocal({ changedSettings, changedCollection, changedPreferences, changedQueue }) {
+		dropRecentValues();
 		if (changedSettings) {
 			resetFrontPageLoads();
 			const settings = await loadSettings();
@@ -49615,7 +51339,7 @@ ${accountBackButton("account-manage-back")}
 				throw error;
 			} finally {
 				syncing = false;
-				if (outcome) void reportDiagnostics("account-sync", "", outcome, startedAt);
+				if (outcome) reportDiagnostics("account-sync", "", outcome, startedAt);
 			}
 		}
 
@@ -50143,7 +51867,7 @@ ${settingsPanelHTML(privateContent)}
 <div id="app-view-reader-hint" class="settings-option-hint" role="status"></div>
 </div>
 ${readerMenuHTML()}
-<div class="settings-field">
+<div id="app-view-size-field" class="settings-field">
 <div class="appearance-row-text"><div class="appearance-row-label">Font size</div></div>
 <div class="stepper">
 <button id="app-zoom-out" type="button" class="stepper-button" aria-label="Smaller text">&#8722;</button>
@@ -51144,6 +52868,7 @@ ${readingListShareHTML()}
 			if (!open) setAppViewMenuOpen(false);
 			setAppBarExpanded(expand, open);
 		};
+		shadow.querySelector("#app-bar").addEventListener("transitionend", () => placeAppViewMenu());
 		shadow.querySelector("#app-bar-view").onclick = () => setAppViewMenuOpen(shadow.querySelector("#app-view-menu").hidden);
 		composeToggle.onclick = () => setAppComposer(composeToggle.getAttribute("aria-expanded") !== "true");
 		const rowMenu = shadow.getElementById("app-row-menu");
@@ -51151,7 +52876,7 @@ ${readingListShareHTML()}
 		const closeRowMenuOutside = (event) => {
 			const path = event.composedPath();
 
-			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.(".browse-more, .app-collection-filter, .front-page-unread-filter, #app-selection-actions, .reader-comment-vote button"))) {
+			if (!rowMenu.hidden && !path.includes(rowMenu) && !path.some((node) => node?.matches?.('[aria-haspopup="menu"][aria-expanded="true"], .reader-comment-vote button'))) {
 				closeAppRowMenu();
 			}
 		};
@@ -51582,7 +53307,7 @@ ${readingListShareHTML()}
 		if (!appViewIsFrontPage(state.view) && filterKey !== state.feedFilterKey) {
 			const candidates = state.frontPageCandidates;
 			const hiddenKeys = await loadHiddenStoryKeys();
-			const coverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
+			const coverage = frontPageCoverage(candidates, settings, hiddenKeys);
 			const { rows, groups } = await readerFrontPageTopics(candidates, coverage, settings, state.topicsMode, true);
 			if (revision !== state.sourcesSeq) return;
 			if (state.frontPageCandidates === candidates && !appViewIsFrontPage(state.view)) {
@@ -52207,16 +53932,19 @@ ${readingListShareHTML()}
 			["seen", "Mark selected as seen"],
 		] : state.view === "queue" ? [
 			["queue-read", "Mark selected as read"],
+			[],
 			["unqueue", "Remove selected from queue"],
 		] : [
 			["read", "Mark selected as read"],
+			[],
+			["hide", "Hide selected"],
 			["queue", "Add selected to queue"],
 		];
 		menu.setAttribute("aria-label", "Selected link actions");
-		showAppMenu(menu, button, labels.map(([action, label]) => ({
+		showAppMenu(menu, button, labels.map(([action, label]) => action ? {
 			label,
 			run: () => applyAppBulkAction(action).catch(console.error),
-		})), { above: button.closest(".app-selection-bar"), point });
+		} : { rule: true }), { above: button.closest(".app-selection-bar"), point });
 		menu.dataset.bulk = "1";
 		button.setAttribute("aria-expanded", "true");
 	}
@@ -52233,6 +53961,11 @@ ${readingListShareHTML()}
 		try {
 			if (action === "read") {
 				await markAppRowsRead(frontRows);
+			} else if (action === "hide") {
+				await hideStories(frontRows.map(({ story }) => story), async () => {
+					if (state.bulk === bulk) endAppSelection({ refocus: true });
+					await renderAppList();
+				});
 			} else if (action === "queue") {
 				const now = Date.now();
 				await mutateQueue((entries) => frontRows.reduce((next, row) => addToQueue(next, row.story, now), entries));
@@ -52245,7 +53978,7 @@ ${readingListShareHTML()}
 				await mutateCollected((entries) => markCollectedSeen(entries, keys, Date.now()));
 			}
 			if (state.bulk === bulk) endAppSelection({ refocus: true });
-			if (action !== "read") {
+			if (action !== "read" && action !== "hide") {
 				await renderAppList();
 				if (bulk.view === "collection") await refreshCollectionTag();
 				showToast(`Updated ${pluralize(selected.length, "selected link")}`, { announce: true });
@@ -53954,7 +55687,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const ended = recording;
 
 			window.removeEventListener("keydown", onRecordKey, true);
-			window.removeEventListener("pointerdown", onRecordPointer, true);
+			ended.unwatch();
 			ended.button.removeEventListener("blur", onRecordBlur);
 			recording = null;
 
@@ -54010,12 +55743,6 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			if (!recording && !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) {
 				heldKeys.clear();
 				window.removeEventListener("keyup", onRecordRelease, true);
-			}
-		};
-
-		const onRecordPointer = (event) => {
-			if (recording && !event.composedPath().includes(recording.button)) {
-				dropRecording();
 			}
 		};
 
@@ -54079,14 +55806,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			dropRecording();
 			note = null;
 			paintNote();
-			recording = { button, id, slot, text: button.textContent };
+			recording = { button, id, slot, text: button.textContent, unwatch: watchOutside(button.getRootNode(), [button], dropRecording) };
 			button.classList.add("is-recording");
 			button.textContent = "Press keys";
 			button.focus({ preventScroll: true });
 			button.addEventListener("blur", onRecordBlur);
 			window.addEventListener("keydown", onRecordKey, true);
 			window.addEventListener("keyup", onRecordRelease, true);
-			window.addEventListener("pointerdown", onRecordPointer, true);
 		};
 
 		const reset = (id) => {
@@ -54402,7 +56128,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 		const index = await loadSharedTopicIndex();
 		const stories = frontPageRowStories(snapshot.rows);
-		const feedCoverage = readerArticleCoverage(frontPageRowStories(candidates), settings, hiddenKeys);
+		const feedCoverage = frontPageCoverage(candidates, settings, hiddenKeys);
 		const { rows: visibleFeed, groups: feedGroups } = await readerFrontPageTopics(candidates, feedCoverage, settings, true, false, index);
 		const scopes = [["all", "Front\u00a0Pages", visibleFeed, feedGroups]];
 
@@ -54810,10 +56536,10 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}
 	}
 
-	function sharedTopicURLKey(value) {
+	const sharedTopicURLKey = rememberTexts((value) => {
 		const url = canonicalSharedTopicURL(value);
 		return url ? url.host + url.pathname.replace(/\/$/, "") + url.search : "";
-	}
+	});
 
 	function parseSharedTopicImage(image) {
 		const { url, source, credit, subject } = image || {};
@@ -55854,6 +57580,14 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			return links.get(key);
 		};
+		const rowSubjects = new Map();
+		subjects.forEach((subject, position) => {
+			if (READER_BROAD_TOPIC_LABELS.has(topicFilterKey(subject.label))) return;
+			for (const row of subject.rows) {
+				if (!rowSubjects.has(row)) rowSubjects.set(row, []);
+				rowSubjects.get(row).push(position);
+			}
+		});
 		const groups = [];
 		const publishedGroups = [];
 		for (const [id, keys] of published) {
@@ -55894,10 +57628,12 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			}
 			if (members.length < 2) continue;
 			const chosen = members.map((url) => remaining.get(url));
-			const memberSet = new Set(chosen);
-			const aliases = normalizeTopicLabels(subjects.filter((subject) =>
-				subject.rows.filter((row) => memberSet.has(row)).length >= 2 &&
-				!READER_BROAD_TOPIC_LABELS.has(topicFilterKey(subject.label))).flatMap(readerTopicLabels)).slice(0, 12);
+			const shared = new Map();
+			for (const row of new Set(chosen)) {
+				for (const position of rowSubjects.get(row) || []) shared.set(position, (shared.get(position) || 0) + 1);
+			}
+			const aliases = normalizeTopicLabels([...shared].filter(([, count]) => count >= 2).map(([position]) => position)
+				.sort((a, b) => a - b).flatMap((position) => readerTopicLabels(subjects[position]))).slice(0, 12);
 			groups.push({
 				id: "reader-story:" + members.toSorted()[0], kind: "story", label: readerStoryLead(members.map((url) => evidence.get(url))), aliases, rows: chosen,
 			});
@@ -55948,18 +57684,33 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return result;
 	}
 
+	const frontPageCoverages = rememberFeedResults(3);
+	const frontPageSubjects = rememberFeedResults(3);
+	const frontPageTopicSets = rememberFeedResults(3);
+	const frontPagePlacedTopics = rememberFeedResults(3);
+
+	function frontPageCoverage(rows, settings, hiddenKeys) {
+		return frontPageCoverages([...enabledSourceIds(settings, registeredSourceIds()), null, ...hiddenKeys, null, ...rows],
+			() => readerArticleCoverage(frontPageRowStories(rows), settings, hiddenKeys));
+	}
+
 	async function readerFrontPageTopicGroups(rows, coverage, { cachedOnly = false, includeStories = false, index } = {}) {
 		if (!rows.length) return [];
 		if (index === undefined) {
 			index = cachedOnly
-				? sharedTopicCache?.index || (await storedSharedTopicIndex())?.index || null
+				? sharedTopicCache ? sharedTopicCache.index : (await storedSharedTopicIndex())?.index || null
 				: await loadSharedTopicIndex();
 		}
-		const localGroups = readerStorySubjectGroups(rows, ({ story, also }) => [story, ...(also || [])], coverage, index);
-		const groups = readerTopicGroups(rows, (row) => row.story.url, localGroups, index, includeStories ? coverage : null);
 		const urlFor = (row) => row.story.url;
+		const pause = pauseBetweenSteps();
+		const localGroups = frontPageSubjects([coverage, index, ...rows], () =>
+			readerStorySubjectGroups(rows, ({ story, also }) => [story, ...(also || [])], coverage, index));
+		await pause();
+		const groups = frontPageTopicSets([localGroups, coverage, index, includeStories, ...rows], () =>
+			readerTopicGroups(rows, urlFor, localGroups, index, includeStories ? coverage : null));
+		await pause();
 		const placement = topicPlacementCache?.placement || null;
-		const placed = placedTopicGroups(groups, rows, urlFor, placement);
+		const placed = frontPagePlacedTopics([groups, placement, ...rows], () => placedTopicGroups(groups, rows, urlFor, placement));
 		if (!cachedOnly && !(topicPlacementCache?.until > Date.now())) {
 			const cards = (list) => list.map(({ id, rows: members }) => id + ":" + members.length).join("|");
 			refreshPlacedTopics((next) => cards(placedTopicGroups(groups, rows, urlFor, next)) !== cards(placed));
@@ -55983,7 +57734,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 	async function loadReaderFrontPageTopicGroups(settings, options) {
 		const [snapshot, hiddenKeys] = await Promise.all([loadFrontPages({ settings, cachedOnly: true }), loadHiddenStoryKeys()]);
 		const rows = snapshot.rows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-		const coverage = readerArticleCoverage(frontPageRowStories(rows), settings, hiddenKeys);
+		const coverage = frontPageCoverage(rows, settings, hiddenKeys);
 		return readerFrontPageTopicGroups(rows, coverage, options);
 	}
 
@@ -56038,23 +57789,32 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		else renderAppList({ cachedOnly: true }).catch(console.error);
 	}
 
-	function articleLanguageData(settings) {
+	function articleLanguageData(settings, recent = false) {
 		if (!frontPageLanguageData.has(settings)) {
-			const savedIndex = sharedTopicCache?.index ? null : storedSharedTopicIndex();
-			frontPageLanguageData.set(settings, Promise.all([loadLooks(), savedIndex]).then(([looks, saved]) =>
+			const savedIndex = sharedTopicCache ? null : storedSharedTopicIndex();
+			frontPageLanguageData.set(settings, Promise.all([recentValue(LOOKS_KEY, loadLooks, recent), savedIndex]).then(([looks, saved]) =>
 				({ looks, index: sharedTopicCache?.index || saved?.index })));
 		}
 		return frontPageLanguageData.get(settings);
 	}
 
+	const rowLanguages = new WeakMap();
+
 	function articleInLanguage(row, selected, index, looks) {
 		if (!selected) return true;
 		const story = row.story || row;
-		const page = sharedTopicURLKey(story.url);
 		const observed = row.look?.articleLanguage || lookFor(looks, normalizeURL(story.url))?.articleLanguage ||
 			(appTopicSourcePreviews.size && appTopicSourcePreviews.get(appTopicSourceURL(story.url))?.articleLanguage);
 		const documentCode = baseArticleLanguage(observed);
 		if (documentCode) return documentCode === selected;
+		let known = rowLanguages.get(row);
+		if (!known || known.index !== index) rowLanguages.set(row, known = { index, code: rowLanguage(row, index) });
+		return !known.code || known.code === selected;
+	}
+
+	function rowLanguage(row, index) {
+		const story = row.story || row;
+		const page = sharedTopicURLKey(story.url);
 		let rank = 0, code = "";
 		const consider = (value, strength) => {
 			if (!value || strength < rank) return;
@@ -56076,7 +57836,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 				if (topic?.kind === "story" && !topic.curated && index.topicPages.get(id)?.size === 1) consider(inferArticleLanguage(topic.label), 1);
 			}
 		}
-		return !code || code === selected;
+		return code;
 	}
 
 	async function frontPageLanguageChanged(rows, settings, previousIndex) {
@@ -56104,14 +57864,17 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { rows: filterReaderTopicRows(rows, hiddenTopics, groups, coverage), groups, languageIndex: index };
 	}
 
-	async function appSavedTopicProjection(rows, urlFor, localGroups, coverage, available = rows) {
+	async function appSavedTopicProjection(rows, urlFor, localGroups, coverage, available = rows, recent = false) {
 		const { topicsMode, listTopic } = appState;
 		const readingId = appState.topicArticleIntent || appState.topicArticle?.group.id;
 		if (rows.length < 2 && !listTopic && !readingId) return { rows };
 		const project = async () => {
-			const [index, discoveries] = await Promise.all([loadSharedTopicIndex(), load(DISCOVERY_CACHE_KEY, null)]);
-			return appTopicProjection(rows, readerTopicGroups(available, urlFor, localGroups(index), index, coverage), listTopic, coverage,
-				index, keptDiscoveries(discoveries, Date.now()), available, readingId);
+			const [index, discoveries] = await Promise.all([
+				recent ? sharedTopicCache?.index : loadSharedTopicIndex(),
+				recentValue(DISCOVERY_CACHE_KEY, () => load(DISCOVERY_CACHE_KEY, null), recent),
+			]);
+			return { discoveries, ...appTopicProjection(rows, readerTopicGroups(available, urlFor, localGroups(index), index, coverage), listTopic, coverage,
+				index, keptDiscoveries(discoveries, Date.now()), available, readingId) };
 		};
 		if (topicsMode) return project();
 		if (readingId) return { ...await project(), rows };
@@ -56607,13 +58370,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		return { photos, used, verified, fallbacks: new Map(photos), sourceChecks: new Map() };
 	}
 
-	function appTopicSourceURL(value) {
+	const appTopicSourceURL = rememberTexts((value) => {
 		const url = canonicalSharedTopicURL(value);
 		if (!url || !pageLookAssetURL(url.href) || url.pathname === "/" ||
 			/(?:^|\.)(?:news\.ycombinator\.com|lobste\.rs|lemmy\.world|reddit\.com|redd\.it|bsky\.app|twitter\.com|x\.com|facebook\.com|threads\.(?:com|net))$/i.test(url.hostname) ||
 			[...url.searchParams.keys()].some((key) => /^(?:key|code)$|token|secret|password|signature|session|(?:api|access)[_-]?key|unlocked[_-]?article/i.test(key))) return "";
 		return url.href;
-	}
+	});
 
 	function appTopicSourcePhoto(url, look) {
 		const image = appTopicPhotoURL(look?.image);
@@ -56706,6 +58469,7 @@ ${note ? appShortcutNoteHTML(note) : ""}
 			const photo = appTopicSourcePhoto(url, video);
 			return { title, photo, photos: photo ? [photo] : [] };
 		}
+		if (pdfAddress(url) && answersPDF(url, await requestPageStart(url, undefined, 3500))) return null;
 		const response = await requestPage(url, undefined, 3500);
 		const final = appTopicSourceURL(response.finalUrl);
 		if (!response.ok || response.status >= 300 || !response.text || !final ||
@@ -56861,7 +58625,9 @@ ${note ? appShortcutNoteHTML(note) : ""}
 
 	async function hydrateAppTopicPhotos(cards, selection) {
 		if (!cards.length) return;
-		const [looks, collected] = await Promise.all([appState ? loadLooks() : null, loadCollected()]);
+		const [looks, collected] = await Promise.all([
+			appState ? recentValue(LOOKS_KEY, loadLooks, true) : null, recentValue(STORAGE.collected, loadCollected, true),
+		]);
 		const deferred = new Set(collected.filter(collectedPreviewOnOpen)
 			.flatMap(({ key, url }) => [key, topicArticleLinkKey(url)]));
 		const jobs = cards.filter((job) => appTopicPhotoMedia(job, selection));
@@ -57692,9 +59458,13 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		});
 	}
 
-	async function applyAppTopicVisits({ topics, active, markAll = false }, isCurrent) {
+	function loadTopicVisits(recent) {
+		return recentValue(APP_TOPIC_VISITS_KEY, () => load(APP_TOPIC_VISITS_KEY, {}), recent);
+	}
+
+	async function applyAppTopicVisits({ topics, active, markAll = false }, isCurrent, recent = false) {
 		if (!isCurrent() || (!active && !topics?.length)) return;
-		const visits = (await load(APP_TOPIC_VISITS_KEY, {})) || {};
+		const visits = (await loadTopicVisits(recent)) || {};
 		if (!isCurrent()) return;
 		const successors = new Set();
 		if (!active && !markAll) {
@@ -57724,11 +59494,15 @@ ${note ? appShortcutNoteHTML(note) : ""}
 		}).catch(console.error);
 	}
 
+	function paintAppTopicAvailability({ topics = [], active, hasTopics = topics.length > 0, tabCheck }, isCurrent) {
+		paintAppTopicTabs(Boolean(hasTopics || active || tabCheck));
+		tabCheck?.then((available) => { if (isCurrent()) paintAppTopicTabs(available); });
+	}
+
 	function paintAppTopicProjection(list, { topics = [], groups = [], active, threads, tabCheck, hasTopics = topics.length > 0, cachedOnly = false, deferCards = false }, isCurrent) {
 		const state = appState;
 		const shadow = state.ui.shadow;
-		paintAppTopicTabs(Boolean(hasTopics || active || tabCheck));
-		tabCheck?.then((available) => { if (isCurrent()) paintAppTopicTabs(available); });
+		paintAppTopicAvailability({ active, hasTopics, tabCheck }, isCurrent);
 		state.activeListTopic = active;
 		state.topicExtraRows = null;
 		if (shadow.getElementById("app-row-menu").dataset.row === "topic") closeAppRowMenu();
@@ -58765,26 +60539,54 @@ ${frontPageChooserHTML()}
 		const ui = state.ui;
 		const list = ui.shadow.querySelector("#app-list-body");
 		const view = state.view;
-		const unreadOnly = appUnreadOnly(state, view);
 		const request = ++state.listSeq;
+		const isCurrent = () => request === state.listSeq;
 		if (state.listView !== view || state.noSources) clearTimelinePages();
-		let outcome;
 
 		paintAppRail();
+		if (state.listView && state.listView !== view && state.frontPageRows.length > LONG_LIST) {
+			await nextPaint();
+			if (!isCurrent()) return;
+		}
 		if (state.listView !== view) paintAppTopicTabs(appViewIsFrontPage(view) && !state.noSources);
 		await paintAppOnboarding();
 
-		if (request !== state.listSeq) return;
+		if (!isCurrent()) return;
 		if (force || state.listView !== view) {
 			resetAppListScroll();
 		}
 		if (!state.listTopic) ui.shadow.getElementById("app-list-topic").hidden = true;
 
-		if (view === "queue") {
-			await renderQueueView(ui, list, () => request === state.listSeq);
-		} else if (view === "collection") {
-			await renderReaderCollectionView(ui, list, () => request === state.listSeq);
-		} else if (state.noSources) {
+		const paintOnce = rememberResults(1);
+		const show = (recent) => {
+			const options = { recent, paintOnce };
+			if (view === "queue") return renderQueueView(ui, list, isCurrent, options);
+			if (view === "collection") return renderReaderCollectionView(ui, list, isCurrent, options);
+			return renderTimelineView(list, isCurrent, { ...options, force, cachedOnly, automatic, redditReady, dueFeedKeys });
+		};
+		if (!force && !automatic && state.listView && lastSettings && sharedTopicCache) {
+			await show(true).catch(console.error);
+			if (!isCurrent()) return;
+			state.listView = view;
+		}
+		const outcome = await show(false);
+
+		if (!isCurrent()) return outcome;
+		await appendAppTopicExtra(list, isCurrent);
+		if (!isCurrent()) return outcome;
+
+		state.listView = view;
+		decorateAppRows(list);
+		await paintAppCounts(appViewIsFrontPage(view));
+		scheduleFrontPageRefresh();
+		return outcome;
+	}
+
+	async function renderTimelineView(list, isCurrentList, { recent, paintOnce, force, cachedOnly, automatic, redditReady, dueFeedKeys }) {
+		const state = appState;
+		const { view } = state;
+		const unreadOnly = appUnreadOnly(state, view);
+		if (state.noSources) {
 			state.rows = [];
 			state.rowsView = view;
 			state.frontPageRows = state.searchRows = [];
@@ -58793,40 +60595,42 @@ ${frontPageChooserHTML()}
 			state.rowsByURL = new Map();
 			state.feedFilterKey = "[]";
 			list.replaceChildren();
-			paintAppTopicProjection(list, {}, () => request === state.listSeq);
+			paintAppTopicProjection(list, {}, isCurrentList);
 		} else {
 			if (state.listView !== view || !list.childElementCount) {
 				renderBrowseSkeleton(list, "Loading Front\u00a0Pages\u2026");
 			}
 
-			const cardSettings = await loadSettings();
-			if (request !== state.listSeq) return;
-			const { looks: timelineLooks } = await articleLanguageData(cardSettings);
-			if (request !== state.listSeq) return;
-			const metadata = () => Promise.all([
-				loadHiddenStoryKeys(),
-				loadQueue(),
-				load(STORAGE.seen, {}),
-				loadCollected(),
+			const cardSettings = recent ? { ...lastSettings } : (await Promise.all([loadSettings(), dropClearedFeeds()]))[0];
+			if (!isCurrentList()) return;
+			const { looks: timelineLooks } = await articleLanguageData(cardSettings, recent);
+			if (!isCurrentList()) return;
+			const metadata = (recent) => Promise.all([
+				loadHiddenStoryKeys(recent),
+				recentValue(STORAGE.queue, loadQueue, recent),
+				recentValue(STORAGE.seen, () => load(STORAGE.seen, {}), recent),
+				recentValue(STORAGE.collected, loadCollected, recent),
+				state.topicsMode || state.topicArticleIntent || state.topicArticle ? loadTopicVisits(recent) : null,
 			]);
 			let paintRevision = 0;
 			const paint = async ({ rows: allRows, feedStates = [], pending = false }, defaultList) => {
 				const revision = ++paintRevision;
+				const isCurrent = () => isCurrentList() && revision === paintRevision;
 				state.ui.shadow.getElementById("app-list-sync")._feedStates = feedStates;
-				const [hiddenKeys, queued, seen, collected] = await metadata();
+				const [hiddenKeys, queued, seen, collected] = await metadata(recent || revision > 1);
 				const deferred = new Set(collected.filter(collectedPreviewOnOpen)
 					.flatMap(({ key, url }) => [key, topicArticleLinkKey(url)]));
 
-				if (request !== state.listSeq || revision !== paintRevision) {
+				if (!isCurrent()) {
 					return;
 				}
 
 				const candidates = allRows.filter((row) => !isStoryHidden(row.story, hiddenKeys));
-				const coverage = readerArticleCoverage(frontPageRowStories(candidates), cardSettings, hiddenKeys);
+				const coverage = frontPageCoverage(candidates, cardSettings, hiddenKeys);
 				const readingId = state.topicArticleIntent || state.topicArticle?.group.id;
 				const needTopics = state.topicsMode || Boolean(readingId);
-				const { rows, groups, languageIndex } = await readerFrontPageTopics(candidates, coverage, cardSettings, needTopics, cachedOnly);
-				if (request !== state.listSeq || revision !== paintRevision) return;
+				const { rows, groups, languageIndex } = await readerFrontPageTopics(candidates, coverage, cardSettings, needTopics, cachedOnly || recent);
+				if (!isCurrent()) return;
 				const seenRows = seen || {};
 				const openKey = state.open?.restoring && !rows.some(row => row.story.url === state.open.url && row.story.id === state.open.row.story.id)
 					? "" : appUnreadOpenKey(state);
@@ -58835,30 +60639,31 @@ ${frontPageChooserHTML()}
 				const fromSite = (row) => hostLabel(appTopicRowURL(row)) === site;
 				const shown = publisherFirst(rowsForView(rows), site, fromSite);
 				const filteredEmpty = !shown.length && rows !== candidates && rowsForView(candidates).length > 0;
-				const isCurrent = () => request === state.listSeq && revision === paintRevision;
 				const projection = needTopics ? appTopicProjection(shown, groups, state.listTopic, coverage,
 					sharedTopicCache?.index, undefined, rows, readingId) : { rows: shown };
 				if (!state.topicsMode) projection.rows = shown;
 				if (pending && !projection.active && (state.listTopic || state.topicsMode && !projection.topics?.length)) return;
-				await applyAppTopicVisits(projection, isCurrent);
+				await applyAppTopicVisits(projection, isCurrent, true);
 				if (!isCurrent()) return;
-				const failureText = frontPageFailureText(feedStates, view);
+				const failureText = recent ? "" : frontPageFailureText(feedStates, view);
 				const queuedKeys = new Set(queued.map(queueKey));
 
 				while (list._hnewherePointer) {
 					await list._hnewherePointer.done;
-					if (request !== state.listSeq || revision !== paintRevision) return;
+					if (!isCurrent()) return;
 				}
 				const hasTopics = Boolean(projection.topics?.length);
 				const topics = unreadOnly && state.topicsMode && !projection.active && hasTopics
 					? appUnreadTopics(projection.topics, state) : projection.topics;
 				const topicsCaughtUp = hasTopics && !topics.length;
+				const hasRows = Boolean(projection.active || shown.length && !topicsCaughtUp);
+				if (recent && !hasRows) return;
 				state.rows = rows;
 				state.rowsView = view;
 				state.listView = view;
 				state.frontPageRows = defaultList?.rows || rows;
 				state.seen = seenRows;
-				state.railTopics = sidebarTopics(state, state.frontPageRows, defaultList ? defaultList.groups : groups, projection.active ? null : view);
+				state.railTopics = keptSidebarTopics(state, state.frontPageRows, defaultList ? defaultList.groups : groups, projection.active ? null : view);
 				if (state.topicsMode && !projection.active) state.railTopics.set(view, projection.topics || []);
 				state.frontPageCandidates = defaultList?.candidates || candidates;
 				state.searchRows = defaultList ? mergeStoriesByURL([...defaultList.rows, ...rows]) : rows;
@@ -58866,29 +60671,15 @@ ${frontPageChooserHTML()}
 				state.rowsByURL = new Map(indexedRows.map((row) => [normalizeURL(row.story.url) || row.story.url, row]));
 				state.feedFilterKey = JSON.stringify([cardSettings.hiddenTopics, preferredArticleLanguage(cardSettings.articleLanguage)]);
 				state.listTopicGroups = state.topicsMode ? null : groups;
-				clearTimelinePages();
-				list.replaceChildren();
 
-				if ((!shown.length || topicsCaughtUp) && !projection.active) {
-					const unavailable = frontPageViewUnavailable(feedStates, view);
-					renderAppListMessage(
-						pending ? "Loading Front\u00a0Pages\u2026" : failureText || (filteredEmpty
-							? emptyFrontPageFilterMessage(cardSettings) : !frontPageTopicRows(allRows, view).length
-							? unavailable ? "Could not load Front\u00a0Pages." : "Nothing here right now."
-							: unreadOnly
-								? "All caught up."
-								: "Nothing here right now."),
-					);
-				} else if (failureText) {
-					const notice = document.createElement("div");
-
-					notice.className = "browse-feed-status";
-					notice.setAttribute("role", "status");
-					notice.textContent = failureText;
-					list.append(notice);
-				}
-
-				const tabCheck = !needTopics && shown.length > 1 ? readerFrontPageTopicGroups(rows, coverage, { includeStories: true, cachedOnly }).then(async (groups) => {
+				const message = hasRows ? "" : pending ? "Loading Front\u00a0Pages\u2026" :
+					failureText || (filteredEmpty
+						? emptyFrontPageFilterMessage(cardSettings) : !frontPageTopicRows(allRows, view).length
+						? frontPageViewUnavailable(feedStates, view) ? "Could not load Front\u00a0Pages." : "Nothing here right now."
+						: unreadOnly
+							? "All caught up."
+							: "Nothing here right now.");
+				const tabCheck = !needTopics && shown.length > 1 ? readerFrontPageTopicGroups(rows, coverage, { includeStories: true, cachedOnly: cachedOnly || recent }).then(async (groups) => {
 					const changed = await frontPageLanguageChanged(candidates, cardSettings, languageIndex);
 					if (!isCurrent()) return false;
 					if (changed) {
@@ -58899,48 +60690,63 @@ ${frontPageChooserHTML()}
 					return pending || Boolean(appTopicProjection(rowsForView(rows, state.seen, appUnreadOpenKey(state)), groups).topics.length);
 				}).catch(() => false) : null;
 				const order = state.timelineSorts.get(view) || "popular";
-				const preferred = order === "popular" && site;
-				const ranked = publisherFirst(sortedTimeline(topics || [], order, true), preferred, (group) => group.rows.some(fromSite));
-				const selection = paintAppTopicProjection(list, {
-					...projection, topics: ranked, hasTopics: hasTopics || pending, tabCheck, cachedOnly, deferCards: true,
-				}, isCurrent);
-				const links = publisherFirst(sortedTimeline(projection.rows, order), preferred, fromSite);
-				paintTimelinePages(list, selection ? ranked : [], links, selection, (container, row) => {
-					const unread = rowIsUnread(row, state.seen);
-					if (unreadOnly && !unread && !projection.active && normalizeURL(row.story.url) !== appUnreadOpenKey(state)) return;
-					renderBrowseRow(row.story, container, 0, {
-						publicPreview: !cachedOnly && appViewIsFrontPage(view) && !collectedPreviewOnOpen(row.collected) &&
-							!deferred.has(topicArticleLinkKey(row.story.url)),
-						look: lookFor(timelineLooks, normalizeURL(row.story.url)),
-						also: row.also,
-						queuedKeys,
-						hideable: true,
-						reload: () => renderAppList(),
-						unreadDot: unread,
+				const tabs = { active: projection.active, hasTopics: hasTopics || pending, tabCheck };
+				let repeated = true;
+				paintOnce([
+					message, failureText, unreadOnly, order, site, openKey, readingId, needTopics, projection.active?.id, JSON.stringify(cardSettings),
+					coverage, groups, languageIndex, sharedTopicCache?.index, topicPlacementCache?.placement, timelineLooks,
+					queued, seen, collected, recentValues.get(APP_TOPIC_VISITS_KEY), ...rows,
+				], () => {
+					repeated = false;
+					clearTimelinePages();
+					list.replaceChildren();
+
+					if (message) {
+						renderAppListMessage(message);
+					} else if (failureText) {
+						const notice = document.createElement("div");
+
+						notice.className = "browse-feed-status";
+						notice.setAttribute("role", "status");
+						notice.textContent = failureText;
+						list.append(notice);
+					}
+
+					const preferred = order === "popular" && site;
+					const ranked = publisherFirst(sortedTimeline(topics || [], order, true), preferred, (group) => group.rows.some(fromSite));
+					const selection = paintAppTopicProjection(list, {
+						...projection, ...tabs, topics: ranked, cachedOnly, deferCards: true,
+					}, isCurrent);
+					const links = publisherFirst(sortedTimeline(projection.rows, order), preferred, fromSite);
+					paintTimelinePages(list, selection ? ranked : [], links, selection, (container, row) => {
+						const unread = rowIsUnread(row, state.seen);
+						if (unreadOnly && !unread && !projection.active && normalizeURL(row.story.url) !== appUnreadOpenKey(state)) return;
+						renderBrowseRow(row.story, container, 0, {
+							publicPreview: !cachedOnly && appViewIsFrontPage(view) && !collectedPreviewOnOpen(row.collected) &&
+								!deferred.has(topicArticleLinkKey(row.story.url)),
+							look: lookFor(timelineLooks, normalizeURL(row.story.url)),
+							also: row.also,
+							queuedKeys,
+							hideable: true,
+							reload: () => renderAppList(),
+							unreadDot: unread,
+						});
 					});
+
+					if (cardSettings.frontPageMode === undefined) {
+						list.prepend(frontPageCardElement(cardSettings, () => refreshFrontPageConsumers()));
+					}
 				});
+				if (repeated) paintAppTopicAvailability(tabs, isCurrent);
 
-				if (cardSettings.frontPageMode === undefined) {
-					list.prepend(frontPageCardElement(cardSettings, () => refreshFrontPageConsumers()));
-				}
-
-				refreshSaveControls().catch(console.error);
+				refreshSaveControls(undefined, recent || revision > 1, true).catch(console.error);
 				decorateAppRows(list);
-				await paintAppCounts();
+				await paintAppCounts(true);
 				return { feedStates };
 			};
-			outcome = await loadFrontPageView(view, cardSettings, { force, cachedOnly, automatic, redditReady, dueFeedKeys }, paint);
+			return loadFrontPageView(view, cardSettings, recent ? { recent, cachedOnly: true }
+				: { force, cachedOnly, automatic, redditReady, dueFeedKeys }, paint);
 		}
-
-		if (request !== state.listSeq) return outcome;
-		await appendAppTopicExtra(list, () => request === state.listSeq);
-		if (request !== state.listSeq) return outcome;
-
-		state.listView = view;
-		decorateAppRows(list);
-		await paintAppCounts();
-		scheduleFrontPageRefresh();
-		return outcome;
 	}
 
 	const TIMELINE_PAGE_SIZE = 24;
@@ -59015,6 +60821,14 @@ ${frontPageChooserHTML()}
 		paintAppNext();
 	}
 
+	const railTopicLists = rememberFeedResults(2);
+
+	function keptSidebarTopics(state, rows, groups, current) {
+		const views = JSON.stringify([state.topicsMode, state.sourceIds, state.topicIds, state.hasHeadlines, state.unreadFilters]);
+		return new Map(railTopicLists([views, groups, current, state.seen, sharedTopicCache?.index, ...rows],
+			() => sidebarTopics(state, rows, groups, current)));
+	}
+
 	function sidebarTopics(state, rows, groups, current) {
 		const scoped = new Map();
 		if (!state.topicsMode || !groups?.length) return scoped;
@@ -59030,7 +60844,7 @@ ${frontPageChooserHTML()}
 		return scoped;
 	}
 
-	async function paintAppCounts() {
+	async function paintAppCounts(recent = false) {
 		const state = appState;
 
 		if (!state) {
@@ -59039,9 +60853,9 @@ ${frontPageChooserHTML()}
 
 		const seq = ++state.countSeq;
 		const [queue, collected, visits] = await Promise.all([
-			loadQueue(),
-			loadCollected(),
-			state.topicsMode && state.railTopics.size ? load(APP_TOPIC_VISITS_KEY, {}) : null,
+			recentValue(STORAGE.queue, loadQueue, recent),
+			recentValue(STORAGE.collected, loadCollected, recent),
+			state.topicsMode && state.railTopics.size ? loadTopicVisits(recent) : null,
 		]);
 
 		if (seq !== state.countSeq) {
@@ -59137,7 +60951,7 @@ ${frontPageChooserHTML()}
 		}
 
 		const previous = state.seen;
-		state.seen = (await load(STORAGE.seen, previous)) || {};
+		state.seen = (await recentValue(STORAGE.seen, () => load(STORAGE.seen, previous))) || {};
 		const unreadOnly = appUnreadOnly(state, state.view);
 		if (unreadOnly && state.topicsMode && !state.listTopic &&
 			(returnedToList || state.rows.some((row) => rowIsUnread(row, previous) !== rowIsUnread(row, state.seen)))) {
@@ -61482,16 +63296,22 @@ ${frontPageChooserHTML()}
 		pane.dataset.mode = "wait";
 		paintReaderMenu();
 
-		if (http || article.readerView) {
+		if (http || article.readerView || (pdfAddress(url) && !pdfViewerRefusesExtensions())) {
 			runAppArticleProbe(article).catch(console.error);
 			return;
 		}
 
+		mountAppFrame(article);
+	}
+
+	function mountAppFrame(article) {
+		const pane = appState.ui.shadow.querySelector("#app-article-body");
 		const frame = document.createElement("iframe");
 
+		article.started = performance.now();
 		frame.className = "app-article-frame";
 		frame.name = APP_FRAME_NAME;
-		frame.title = title || hostLabel(url);
+		frame.title = article.title || hostLabel(article.url);
 		frame.setAttribute("sandbox", APP_FRAME_SANDBOX);
 		frame.setAttribute("referrerpolicy", "no-referrer");
 		frame.addEventListener("load", () => {
@@ -61523,7 +63343,7 @@ ${frontPageChooserHTML()}
 			article.graceTimer = setTimeout(() => tickAppArticle(article), APP_LOAD_GRACE_MS);
 			tickAppArticle(article);
 		});
-		frame.src = url;
+		frame.src = article.url;
 		article.frame = frame;
 		pane.appendChild(frame);
 		markOriginalPage();
@@ -61642,6 +63462,7 @@ ${frontPageChooserHTML()}
 			sinceLoad: article.loadedAt === null ? 0 : now - article.loadedAt,
 			sinceStart: now - article.started,
 			probe: article.probe,
+			framesPDF: pdfViewerRefusesExtensions(),
 		});
 
 		if (plan === "wait") {
@@ -61664,12 +63485,29 @@ ${frontPageChooserHTML()}
 		applyAppArticleMode(article, plan);
 	}
 
-	function requestPage(url, signal, timeout) {
+	function pdfAddress(url) {
+		try {
+			return /\.pdf$|\/pdf\//i.test(new URL(url).pathname);
+		} catch {
+			return false;
+		}
+	}
+
+	function answersPDF(url, response) {
+		return /application\/pdf/i.test(response.contentType) ||
+			([0, 401, 403, 429, 503].includes(response.status) && /\.pdf$/i.test(new URL(url).pathname));
+	}
+
+	function requestPageStart(url, signal, timeout = 5000) {
+		return requestPage(url, signal, timeout, { Range: "bytes=0-1023" });
+	}
+
+	function requestPage(url, signal, timeout, headers = {}) {
 		return requestResource({
 			method: "GET",
 			url,
 			anonymous: true,
-			headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+			headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", ...headers },
 		}, timeout, signal).then((response) => {
 			if (!response) return { ok: false, status: 0, finalUrl: url, headers: "", contentType: "", text: "" };
 			const headers = response.responseHeaders || "";
@@ -61688,7 +63526,20 @@ ${frontPageChooserHTML()}
 	async function runAppArticleProbe(article) {
 		article.probing = true;
 
-		const response = await requestPage(article.url);
+		const named = pdfAddress(article.url);
+		let response = await (named ? requestPageStart(article.url) : requestPage(article.url));
+		let pdf = answersPDF(article.url, response);
+
+		if (named && !pdf && !article.dead) {
+			if (!article.frame && !article.http && !article.readerView) {
+				article.probing = false;
+				mountAppFrame(article);
+				return;
+			}
+
+			response = await requestPage(article.url);
+			pdf = answersPDF(article.url, response);
+		}
 
 		if (article.dead) {
 			return;
@@ -61697,7 +63548,7 @@ ${frontPageChooserHTML()}
 		const probe = {
 			ok: response.ok,
 			refused: framingRefused(response.headers),
-			pdf: /application\/pdf/i.test(response.contentType),
+			pdf,
 			image: response.ok && /^image\//i.test(response.contentType),
 			readerChars: 0,
 		};
@@ -62018,6 +63869,7 @@ ${frontPageChooserHTML()}
 
 		shadow.querySelector("#app-view-reader-field").hidden = !article || article.mode === "image" ||
 			(!article.readerView && (article.mode === "card" || article.probe?.pdf));
+		shadow.querySelector("#app-view-size-field").hidden = article?.mode === "card";
 		box.checked = reader || Boolean(article?.readerView);
 		box.disabled = forced;
 		if (hint.textContent !== words) hint.textContent = words;
@@ -62303,7 +64155,8 @@ ${frontPageChooserHTML()}
 		title.className = "app-card-title";
 		title.textContent = article.title || hostLabel(article.url);
 		note.className = "app-card-note";
-		note.textContent = appCrashed(article) ? "The original page crashed, and there\u2019s no article text to show instead."
+		note.textContent = article.probe?.pdf ? "This is a PDF. It opens in its own tab."
+			: appCrashed(article) ? "The original page crashed, and there\u2019s no article text to show instead."
 			: `${hostLabel(article.url)} links can't be loaded directly.`;
 		actions.className = "app-card-actions";
 		open.type = "button";
@@ -62321,7 +64174,7 @@ ${frontPageChooserHTML()}
 		};
 		actions.append(open);
 
-		if (!excluded) {
+		if (!excluded && !article.probe?.pdf) {
 			actions.append(read);
 		}
 
@@ -62817,8 +64670,8 @@ ${frontPageChooserHTML()}
 	function appFocusedElement() {
 		let focused = document.activeElement;
 
-		while (focused?.shadowRoot?.activeElement) {
-			focused = focused.shadowRoot.activeElement;
+		while (surfaceRoot(focused)?.activeElement) {
+			focused = surfaceRoot(focused).activeElement;
 		}
 
 		return focused;
@@ -63058,7 +64911,7 @@ ${frontPageChooserHTML()}
 
 	function pageSidebarToggle() {
 		if (isSidebarVisible()) {
-			return sidebar.shadowRoot?.querySelector("#minimize") || null;
+			return surfaceRoot(sidebar)?.querySelector("#minimize") || null;
 		}
 
 		return document.querySelector(PAGE_TOGGLE_BUTTONS);
@@ -63070,14 +64923,16 @@ ${frontPageChooserHTML()}
 		}
 
 		const action = appShortcutFor(event, true) || appShortcutFor(event, false);
+		const target = event.composedPath()[0];
+		const origin = closedRoots.get(target)?.activeElement || target;
 
-		if (action?.id === "search" && isSidebarVisible() && sidebarUI?.browseHome && isBrowsing(sidebarUI) && !isFrameField(event.composedPath()[0]) && sidebarUI.shadow.querySelector("#app-settings-modal")?.hidden) {
+		if (action?.id === "search" && isSidebarVisible() && sidebarUI?.browseHome && isBrowsing(sidebarUI) && !isFrameField(origin) && sidebarUI.shadow.querySelector("#app-settings-modal")?.hidden) {
 			event.preventDefault();
 			setBrowseSearchOpen(sidebarUI, true);
 			return;
 		}
 
-		if (action?.id !== "sidebar" || isFrameField(event.composedPath()[0])) {
+		if (action?.id !== "sidebar" || isFrameField(origin)) {
 			return;
 		}
 
@@ -63658,9 +65513,14 @@ ${frontPageChooserHTML()}
 		sinceLoad = 0,
 		sinceStart = 0,
 		probe = null,
+		framesPDF = false,
 	} = {}) {
 		if (reply?.image || probe?.image) {
 			return "image";
+		}
+
+		if (probe?.pdf && !framesPDF) {
+			return "card";
 		}
 
 		if (reply?.visible) {
@@ -66936,7 +68796,7 @@ ${frontPageChooserHTML()}
 			captureLookOnArrival().catch(console.error);
 		}
 
-		await ensurePdfReader(settings);
+		ensurePdfReader(settings).catch(console.error);
 		await loadPdfTitle(pdfViewerApp());
 
 		const clickedThrough = Boolean(storedLast && sameURL(storedLast.url, pageAddress()) && Date.now() - storedLast.timestamp < 300000);

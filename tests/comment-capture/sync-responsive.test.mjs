@@ -174,11 +174,17 @@ test('a manual Reader Sync requested during an automatic refresh runs afterward'
     assert.equal(feedRequests(),1,'the automatic refresh has already started Hacker News');
     await app.page.locator('#app-list-sync').click();
     await helper.evaluate(()=>window.__resumeRedditIdentity());
-    assert(await waitFor(async()=>{
+    const releaseTabs=async()=>{
       for(const tab of opened.slice(1)) if(!tab.isClosed()) await tab.evaluate(()=>{window.__pauseRedditIdentity=false;window.__resumeRedditIdentity?.()}).catch(()=>{});
+    };
+    assert(await waitFor(async()=>{
+      await releaseTabs();
       return feedRequests()===2;
     },12000),'both the automatic refresh and the requested Sync fetch the feed');
-    assert(await waitFor(async()=>await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true',15000));
+    assert(await waitFor(async()=>{
+      await releaseTabs();
+      return await app.page.locator('#app-list-sync').getAttribute('aria-busy')!=='true';
+    },15000),'the requested Sync finishes');
   } finally {await app.browser.close()}
 });
 

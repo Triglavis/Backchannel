@@ -228,6 +228,147 @@ test("The publisher cannot read private Sidebar settings, drafts or notes", asyn
 	}
 });
 
+const insideSidebar = (page, selector) => page.evaluateHandle((wanted) => {
+	const root = window.__bcShadow(document.querySelector("[data-hnewhere-sidebar]"));
+	return root?.querySelector(wanted) ?? null;
+}, selector);
+
+const readAsWebsite = () => {
+	const found = [];
+	const walk = (parent, path) => {
+		for (const [index, node] of [...parent.children].entries()) {
+			const at = `${path}/${node.localName}:${index}`;
+			const style = getComputedStyle(node);
+			const box = node.getAnimations().length ? { x: 0, y: 0, width: 0, height: 0 } : node.getBoundingClientRect();
+			const live = ["hidden", "checked", "indeterminate", "disabled", "value", "title"].filter((name) => name in node).map((name) => `${name}=${node[name]}`);
+			const text = [...node.childNodes].filter((child) => child.nodeType === Node.TEXT_NODE).map((child) => child.data.trim()).join("|");
+			found.push([at, ...[...node.attributes].map(({ name, value }) => `${name}=${value}`), ...live, text,
+				...[box.x, box.y, box.width, box.height].map(Math.round), style.display, style.opacity, style.color, getComputedStyle(node, "::after").content].join(" "));
+			walk(node, at);
+			if (node.shadowRoot) walk(node.shadowRoot, `${at}//`);
+		}
+	};
+	walk(document.documentElement, "");
+	found.push(`focus ${document.activeElement?.localName}`, `storage ${JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])}`);
+	for (const words of ["Sign in to search X", "Couldn\u2019t Check"]) {
+		found.push(`find ${words} ${Boolean(window.find?.(words, false, false, true))}`);
+		getSelection().removeAllRanges();
+	}
+	return found;
+};
+
+const visitWithAccounts = async (t, accounts, { html = articleFor(article.url).html } = {}) => {
+	const { origin, hostname } = new URL(article.url);
+	const app = await launchApp({ topHosts: [hostname], sharedStore: true, sealed: true, pages: { [article.url]: { ...articleFor(article.url), html } },
+		settings: { sources: { hn: true, reddit: true, x: true }, autoOpenSidebar: true, sourceRefreshMinutes: 0, updateCheck: false } });
+	t.after(() => app.browser.close());
+	for (const [source, state] of Object.entries(accounts)) app.store.set(`HNewhere:source_account:${source}`, state);
+	const { page } = app;
+	const inside = (selector) => insideSidebar(page, selector);
+	const press = async (selector) => (await inside(selector)).evaluate((node) => node.click());
+	const requested = new Set();
+	const seen = {};
+	await app.context.route(`${origin}/style/*`, (route) => {
+		requested.add(new URL(route.request().url()).pathname);
+		return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
+	});
+	const look = async (name) => {
+		await page.mouse.move(2, 2);
+		await page.waitForTimeout(400);
+		seen[name] = { website: await page.evaluate(readAsWebsite), requested: [...requested].sort(), reader: await (await inside("#panel")).evaluate((panel) => {
+			const root = panel.getRootNode();
+			return { accounts: [...root.querySelectorAll("[data-source-account]")].map((button) => [button.dataset.accountState, button.title, button.ariaLabel,
+				button.closest(".source-line").querySelector("input").indeterminate].join(" ")), reply: !root.querySelector("#sidebar-compose-toggle").hidden,
+				search: !root.querySelector(".source-sign-in").hidden, warning: root.querySelector("#sidebar-more").hasAttribute("data-source-warning") };
+		}) };
+	};
+	await page.goto(article.url);
+	assert(await waitFor(async () => (await inside(".comment[data-comment-id]")).asElement(), 15000), "the discussion is shown");
+	assert(await waitFor(() => page.evaluate(() => {
+		const root = window.__bcShadow(document.querySelector("[data-hnewhere-sidebar]"));
+		return !root.querySelector('.page-header-disclosure[aria-busy="true"]') && root.querySelectorAll("[data-account-state]").length > 2;
+	}), 25000), "every source has answered");
+	await look("reading");
+	await press(".page-header-disclosure");
+	assert(await (await inside("#source-menu")).evaluate((menu) => menu.getClientRects().length > 0), "the Sources menu opens");
+	await look("the Sources menu");
+	await page.keyboard.press("Escape");
+	await press("#sidebar-more");
+	await press("#settings-toggle");
+	await press('[data-settings-section="content"]');
+	assert(await waitFor(async () => (await inside("[data-source-account]")).evaluate((button) => button.getClientRects().length > 0), 4000), "Settings shows the accounts");
+	await look("Settings");
+	await press('[data-settings-section="appearance"]');
+	await look("another section");
+	await press('[data-settings-section="content"]');
+	await press("#app-settings-close, [aria-label='Close settings']");
+	await press("#minimize");
+	await page.locator("#hn-restore-button").waitFor();
+	await look("the hidden Sidebar");
+	assert.deepEqual(app.errors, []);
+	return seen;
+};
+const signedIn = { hn: "signed-in", reddit: "signed-in", x: "restricted" };
+const signedOut = { hn: "signed-out", reddit: "signed-out", x: "signed-out" };
+
+test("A website cannot tell which sources you are signed in to", { timeout: 60000 }, async (t) => {
+	const [member, guest] = await Promise.all([visitWithAccounts(t, signedIn), visitWithAccounts(t, signedOut)]);
+	for (const name of Object.keys(member)) {
+		assert.notDeepEqual(member[name].reader, guest[name].reader, `${name}: the two readers do see something different`);
+		assert(member[name].website.some((line) => line.includes("data-hnewhere-sidebar")), `${name}: the website sees that there is a Sidebar`);
+		const known = new Set(guest[name].website);
+		assert.deepEqual(member[name].website.filter((line) => !known.has(line)), [], `${name}: the website sees the same page`);
+		assert.equal(member[name].website.length, guest[name].website.length, name);
+		const { accounts } = guest[name].reader;
+		if (name === "Settings") assert(accounts.every((account, k) => account !== member[name].reader.accounts[k]), "Settings names every account's state");
+		else assert.deepEqual(member[name].reader.accounts, accounts, `${name}: the list of accounts is only filled in while Settings shows it`);
+	}
+});
+
+test("A website that restyles the Sidebar learns nothing about your accounts", { timeout: 60000 }, async (t) => {
+	const source = await readFile(process.env.BC_SCRIPT || new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+	const names = new Set([...source.matchAll(/var\((--[\w-]+)/g)].map(([, name]) => name));
+	const html = articleFor(article.url).html.replace("<head>", `<head><style>[data-hnewhere-sidebar] { ${[...names].map((name) => `${name}: url("/style/${name}") !important;`).join(" ")} }</style>`);
+	const [member, guest] = await Promise.all([visitWithAccounts(t, signedIn, { html }), visitWithAccounts(t, signedOut, { html })]);
+	assert(member.Settings.requested.length > 0, "the website's own values do reach the Sidebar");
+	for (const name of Object.keys(member)) assert.deepEqual(member[name].requested, guest[name].requested, `${name}: the same styles are drawn`);
+});
+
+test("Typing in the Sidebar stays out of a website's shortcuts, and its own shortcuts work from inside", async (t) => {
+	const app = await launchApp({ topHosts: [new URL(article.url).hostname], sharedStore: true, sealed: true, settings: { autoOpenSidebar: true, updateCheck: false } });
+	t.after(() => app.browser.close());
+	const { page } = app;
+	const shown = (selector) => waitFor(async () => (await insideSidebar(page, selector)).evaluate((node) => Boolean(node?.getClientRects().length)), 6000);
+	await page.goto(article.url);
+	assert(await shown(".comment[data-comment-id]"));
+	await page.evaluate(() => {
+		window.siteKeys = [];
+		document.addEventListener("keydown", ({ key }) => window.siteKeys.push(key));
+	});
+	await (await insideSidebar(page, "#sidebar-more")).asElement().click();
+	await (await insideSidebar(page, "#sidebar-library")).asElement().click();
+	assert(await shown("#browse-tab-collection"));
+	await (await insideSidebar(page, "#minimize")).evaluate((button) => button.focus());
+	await page.keyboard.press("ControlOrMeta+k");
+	assert(await shown("#browse-home-search"), "the search shortcut works from inside the Sidebar");
+	await page.evaluate(() => { window.siteKeys = []; });
+	await page.keyboard.type("sj");
+	assert.equal(await (await insideSidebar(page, "#browse-home-search")).evaluate((field) => field.value), "sj");
+	assert.deepEqual(await page.evaluate(() => window.siteKeys), [], "the website hears nothing typed into a field");
+	await (await insideSidebar(page, "#minimize")).evaluate((button) => button.focus());
+	await page.keyboard.press("ControlOrMeta+.");
+	await page.locator("#hn-restore-button").waitFor();
+	await page.keyboard.press("ControlOrMeta+.");
+	assert(await shown("#panel"), "the shortcut hides the Sidebar and brings it back");
+	assert.deepEqual(app.errors, []);
+});
+
+test("The script reaches its own closed roots through one helper", async () => {
+	const source = await readFile(process.env.BC_SCRIPT || new URL("../../HNewhere.user.js", import.meta.url), "utf8");
+	assert.deepEqual(source.split("\n").filter((line) => /\.shadowRoot\b/.test(line)).map((line) => line.trim()),
+		["return closedRoots.get(host) || host?.shadowRoot || null;"], "a closed root answers null to everyone else, the script included");
+});
+
 test("Phone Sidebar Settings follows the Keep the Sidebar size preference", async (t) => {
 	const fixture = articleFor(article.url);
 	const longAddress = "https://manage.example.org/" + "long-path-segment".repeat(10);

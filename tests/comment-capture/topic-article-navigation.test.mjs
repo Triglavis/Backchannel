@@ -322,10 +322,10 @@ test("a direct topic link opens the phone reading stage and returns to the focus
 	await page.locator('#app[data-stage="article"]').waitFor();
 	assert.equal(await page.locator("#app-bar-view").isVisible(), false);
 	await page.locator("#app-bar-expand").tap();
-	assert(await page.locator("#app-bar-view").isVisible());
+	await page.locator("#app-bar-view").waitFor();
 	await page.locator("#app-bar-expand").tap();
-	assert.equal(await page.locator("#app-bar-view").isVisible(), false);
-	assert.equal(await page.locator("#app-bar-open").isVisible(), false);
+	await page.locator("#app-bar-view").waitFor({ state: "hidden" });
+	await page.locator("#app-bar-open").waitFor({ state: "hidden" });
 	await page.locator("#app-bar-back").tap();
 	await page.locator('#app[data-stage="list"]:not([data-moving])').waitFor();
 	assert.equal(await member(page, 0).count(), 0);
@@ -629,7 +629,11 @@ test("a long trail compacts to first, an ellipsis and last", async (t) => {
 	const menu = page.locator("#app-row-menu");
 	await menu.getByRole("menuitem", { name: "Harbor works", exact: true }).waitFor();
 	assert(await menu.evaluate((node) => node.classList.contains("dropdown")));
-	assert.equal(await topicTrail(page).getByRole("button", { name: "More levels" }).getAttribute("aria-expanded"), "true");
+	const more = topicTrail(page).getByRole("button", { name: "More levels" });
+	assert.equal(await more.getAttribute("aria-expanded"), "true");
+	await more.click();
+	await menu.waitFor({ state: "hidden" });
+	assert.equal(await more.getAttribute("aria-expanded"), "false", "pressing the button again closes its menu");
 	assert.deepEqual(app.errors, []);
 });
 
@@ -2002,6 +2006,7 @@ test("the Sidebar Collection uses the same row layout as its Queue", async (t) =
 	};
 	await openSidebarLibrary(page);
 	assert(await waitFor(() => page.frame("backchannel-saved-list")));
+	await page.mouse.move(1, 1);
 	const queue = await measure(page.frame("backchannel-saved-list").locator(".browse-row").first());
 	await page.locator("#browse-tab-collection").click();
 	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
@@ -2128,6 +2133,61 @@ test("the Sidebar's Collection groups new discussion activity above saved pages"
 	await frame.locator(".browse-row").first().waitFor();
 	const order = await frame.locator("#browse-list > *").evaluateAll((nodes) => nodes.map((node) => node.matches("h2") ? "# " + node.textContent : node.querySelector(".browse-title-link")?.textContent));
 	assert.deepEqual(order, ["# New discussion activity", reports[2].title, "# Saved pages", reports[3].title]);
+	const menu = frame.locator("#app-row-menu");
+	for (const [index, actions] of [[0, ["Mark as seen", "Remove"]], [1, ["Remove"]]]) {
+		const more = frame.locator(".browse-row").nth(index).locator(".browse-more");
+		await more.click();
+		await menu.waitFor();
+		assert.deepEqual(await menu.evaluate((node) => [...node.children].map((item) => item.getAttribute("role") === "separator" ? "separator" : item.textContent)),
+			["Open", "Open in new tab", "separator", ...actions]);
+		await more.click();
+		await menu.waitFor({ state: "hidden" });
+	}
+	assert.deepEqual(app.errors, []);
+});
+
+test("menu buttons in the Sidebar's comments and saved lists answer and light up like its header buttons", { timeout: 30000 }, async (t) => {
+	const app = await openSidebarHome();
+	t.after(() => app.browser.close());
+	const { page } = app;
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+	const look = async (button) => {
+		const read = () => button.evaluate((node) => {
+			node.getAnimations({ subtree: true }).forEach((motion) => motion.finish());
+			const { color, backgroundColor, backgroundImage, outlineStyle, outlineWidth, outlineColor } = getComputedStyle(node);
+			return { fill: color + " on " + backgroundColor, tint: backgroundImage, ring: [outlineStyle, outlineWidth, outlineColor].join(" ") };
+		});
+		await button.hover();
+		const { tint } = await read();
+		await page.mouse.move(5, 5);
+		await page.keyboard.press("Shift");
+		await button.evaluate((node) => node.focus({ focusVisible: true }));
+		const { ring } = await read();
+		await button.evaluate((node) => { node.blur(); node.setAttribute("aria-expanded", "true"); });
+		const { fill } = await read();
+		await button.evaluate((node) => node.setAttribute("aria-expanded", "false"));
+		return { tint, ring, fill };
+	};
+	const schemes = async (button, dark) => {
+		const looks = {};
+		for (const colorScheme of ["light", "dark"]) {
+			await page.emulateMedia({ colorScheme });
+			assert(await waitFor(() => dark(colorScheme === "dark"), 3000), colorScheme);
+			looks[colorScheme] = await look(button);
+		}
+		return looks;
+	};
+	const isDark = (node) => node.classList.contains("hnewhere-dark");
+	const sidebar = async (expected) => await page.locator("[data-hnewhere-sidebar]").evaluate(isDark) === expected;
+	const header = await schemes(page.locator("#sidebar-more"), sidebar);
+	assert.notEqual(header.light.fill, header.dark.fill);
+	assert.match(header.light.tint, /gradient/);
+	assert.deepEqual(await schemes(page.locator("#comments-content .comment-more").first(), sidebar), header);
+	await openSidebarLibrary(page);
+	assert(await waitFor(() => page.frames().some((frame) => frame.name() === "backchannel-saved-list"), 5000));
+	const frame = page.frames().find((each) => each.name() === "backchannel-saved-list");
+	await frame.locator(".browse-row").first().waitFor();
+	assert.deepEqual(await schemes(frame.locator(".browse-more").first(), async (expected) => await frame.locator(":root").evaluate(isDark) === expected), header);
 	assert.deepEqual(app.errors, []);
 });
 

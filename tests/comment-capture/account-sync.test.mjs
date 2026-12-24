@@ -315,6 +315,7 @@ test('Reader source diagnostics require a signed-in account with sharing enabled
       await sync.click();
       assert(await waitFor(() => app.requests.filter(request => request.url === 'https://news.ycombinator.com/news').length > before));
       assert(await waitFor(async () => await sync.getAttribute('aria-busy') === null));
+      await app.page.waitForTimeout(1500);
     };
     const openPrivacy = async () => {
       const panel = await settings(app);
@@ -356,6 +357,40 @@ test('Reader source diagnostics require a signed-in account with sharing enabled
     await syncFrontPage();
     assert.equal(reports.length,count);
   } finally { await app.browser.close(); }
+});
+
+test('source diagnostics of one refresh check the account once and leave together', {timeout:20000}, async t => {
+  const script = await readContract(process.env.BC_SCRIPT || new URL('../../HNewhere.user.js', import.meta.url), 'utf8');
+  const source = script.replace('init().catch(console.error);', 'globalThis.report = reportDiagnostics;');
+  const consent = 'HNewhere:account_diagnostics:' + account;
+  const app = await launchApp({source, sharedStore:true, settings:{sources:{hn:true},updateCheck:false}, values:{[storage]:{...session,base:{}}, [consent]:Date.now()-60000}});
+  t.after(() => app.browser.close());
+  const reports = [];
+  await app.context.route('https://backchnnl.app/account/diagnostics', route => {
+    reports.push(route.request().postDataJSON());
+    return route.fulfill({status:204});
+  });
+  await app.page.goto(appURL);
+  await app.page.waitForFunction(() => window.report);
+  app.reads.length = 0;
+  const sources = ['hn','lemmy','lobsters','bsky','mastodon'];
+  await app.page.evaluate(sources => {
+    const startedAt = Date.now() - 400;
+    for (const source of sources) {
+      window.report('feed', source, source === 'bsky' ? 'timeout' : 'ok', startedAt);
+      window.report('feed', source, source === 'bsky' ? 'timeout' : 'ok', startedAt);
+    }
+  }, sources);
+  assert(await waitFor(() => reports.length === sources.length));
+  await app.page.waitForTimeout(500);
+  assert.deepEqual(reports.map(({source,operation,outcome}) => [source,operation,outcome]).sort(),
+    sources.map(source => [source,'feed',source === 'bsky' ? 'timeout' : 'ok']).sort());
+  assert.equal(app.reads.filter(read => read === storage).length, 1, 'one look at the account for all sources');
+  assert.equal(app.reads.filter(read => read === consent).length, 1, 'one look at the consent for all sources');
+  await app.page.evaluate(() => window.report('feed', 'hn', 'ok', Date.now() - 100));
+  await app.page.waitForTimeout(1500);
+  assert.equal(reports.length, sources.length, 'the same outcome is not sent again within a minute');
+  assert.deepEqual(app.errors, []);
 });
 
 function mockAccount(app, remote) {

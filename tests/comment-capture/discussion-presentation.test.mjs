@@ -352,6 +352,11 @@ test('Sidebar More menu saves and removes the current page from Collection', {ti
   assert(await waitFor(()=>app.store.get('HNewhere:favorites')?.length===0));
   await more.click();
   assert.equal(await save.getAttribute('aria-pressed'),'false');
+  assert.deepEqual(await app.page.locator('#sidebar-more-menu').evaluate(menu=>{
+    const names={'sidebar-save-page':'Save','browse-home-sync':'Refresh','sidebar-library':'Queue and Collection','browse-toggle':'Front Pages','hide-site':'Hide Sidebar','settings-toggle':'Settings'};
+    return [...menu.querySelectorAll('button, a, .dropdown-rule')].filter(node=>node.getClientRects().length)
+      .map(node=>node.matches('[role="separator"]')?'separator':names[node.id]||node.id||'no role');
+  }),['Save','Refresh','separator','Queue and Collection','Front Pages','separator','Hide Sidebar','separator','Settings']);
   const settings=app.page.locator('#sidebar-more-menu > :last-child');
   assert.equal(await settings.getAttribute('id'),'settings-toggle');
   assert.equal(await settings.evaluate(n=>n.previousElementSibling.getAttribute('role')),'separator');
@@ -999,7 +1004,7 @@ for (const sidebar of [false,true]) test((sidebar?'Sidebar':'Reader')+' rounded 
   await more.click();
   await menu.waitFor();
   assert.deepEqual(await menu.locator(':scope > *').evaluateAll(items=>items.map(el=>el.textContent||el.getAttribute('role'))),
-    ['Collapse','Focus comment','Save comment',sidebar?'Reply at source':'Reply','separator','Open in original source']);
+    ['Collapse','Focus comment','separator',sidebar?'Reply at source':'Reply','Save comment','separator','Open in original source']);
   assert.equal(await menu.locator('[role=menuitem] > svg').count(),5);
   assert.equal(await menu.getByRole('menuitem',{name:'Open in original source'}).getAttribute('href'),await comment.locator('a.item-age').getAttribute('href'));
   await menu.getByText('Save comment',{exact:true}).click();
@@ -1037,6 +1042,42 @@ for (const sidebar of [false,true]) test((sidebar?'Sidebar':'Reader')+' rounded 
   await menu.getByText('Collapse',{exact:true}).click();
   await comment.waitFor({state:'hidden'});
   await checkFoldedGap(root);
+  assert.deepEqual(app.errors,[]);
+});
+
+for(const hasTouch of [false,true])test(`pressing a menu button again closes its menu ${hasTouch?'by touch':'with the mouse'}`,{timeout:25000},async t=>{
+  const story=STORIES[0];
+  const at=Date.now()-9e6;
+  const app=await launchApp({sharedStore:true,hasTouch,viewport:hasTouch?{width:393,height:852}:{width:1440,height:900},
+    settings:{sources:{hn:true},frontPageMode:'sources',updateCheck:false},
+    values:{'HNewhere:collected':[{key:new URL(story.url).host+new URL(story.url).pathname,url:story.url,title:story.title,addedAt:at,collected:{at},favorite:{at},unwatched:true}],
+      'HNewhere:collected_migrated':true,'HNewhere:collection_filed':true}});
+  t.after(()=>app.browser.close());
+  const {page}=app;
+  page.setDefaultTimeout(6000);
+  await page.goto('https://backchnnl.app/');
+  const press=button=>hasTouch?button.tap():button.click();
+  await press(page.locator('#app-list-body .browse-title-link',{hasText:story.title}).first());
+  if(hasTouch)await press(page.locator('#app-bar-discussion'));
+  await page.locator('#comments-content .comment-more').first().waitFor();
+  await settled(app);
+  for(const selector of ['#comments-content .comment-more','.collection-tag-more','#comment-sort','.page-header-disclosure']){
+    const button=page.locator('#panel').locator(selector).first();
+    for(const expanded of ['true','false','true','false']){
+      await press(button);
+      assert(await waitFor(async()=>await button.getAttribute('aria-expanded')===expanded,1500),`${selector} ${expanded}`);
+      await page.waitForTimeout(150);
+      assert.equal(await button.getAttribute('aria-expanded'),expanded,selector);
+    }
+  }
+  if(!hasTouch)for(const selector of ['#comments-content .comment-more','.collection-tag-more']){
+    const button=page.locator('#panel').locator(selector).first();
+    await button.press('Enter');
+    assert.equal(await button.getAttribute('aria-expanded'),'true',selector);
+    await button.click();
+    await page.waitForTimeout(150);
+    assert.equal(await button.getAttribute('aria-expanded'),'false',selector+' opened with the keyboard');
+  }
   assert.deepEqual(app.errors,[]);
 });
 

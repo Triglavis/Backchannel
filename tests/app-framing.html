@@ -146,6 +146,15 @@ await test("a picture is shown as a picture, whoever says it is one", () => {
 	assertEqual(plan({ http: true, probe: { ok: true, refused: false, image: true, readerChars: 0 } }), "image");
 });
 
+await test("a PDF is a card at once, except where the frame can show it", () => {
+	const probe = { ok: true, refused: false, pdf: true, readerChars: 0 };
+
+	assertEqual(plan({ probe }), "card");
+	assertEqual(plan({ probe, reply: { visible: false }, loaded: true, sinceLoad: 50, sinceStart: 300 }), "card");
+	assertEqual(plan({ probe, framesPDF: true, loaded: true, sinceLoad: 700, sinceStart: 900 }), "frame");
+	assertEqual(plan({ probe: { ...probe, refused: true }, framesPDF: true }), "card");
+});
+
 await test("an invisible reply starts the probe at once", () => {
 	assertEqual(plan({ reply: { visible: false } }), "probe");
 	assertEqual(plan({ reply: { visible: false }, loaded: true, sinceLoad: 50, sinceStart: 300 }), "probe");
@@ -187,9 +196,8 @@ await test("refused framing is read out when there is enough to read", () => {
 	assertEqual(plan({ probe: { ok: true, refused: true, readerChars: 399 } }), "card");
 });
 
-await test("allowed framing, a PDF, or a failed probe keep the frame", () => {
+await test("allowed framing or a failed probe keep the frame", () => {
 	assertEqual(plan({ probe: { ok: true, refused: false, readerChars: 0 } }), "frame");
-	assertEqual(plan({ probe: { ok: true, refused: false, pdf: true, readerChars: 0 } }), "frame");
 	assertEqual(plan({ probe: { ok: false, refused: false, readerChars: 0 } }), "frame");
 });
 
