@@ -53,7 +53,7 @@ for(const theme of ['light','dark'])test(`Settings use aligned actions and theme
     await app.page.locator('[data-settings-section="content"]').click();
     const order = await app.page.locator('#settings-panel').evaluate(panel =>
       [...panel.querySelectorAll('.sources-grid,.settings-sync-schedule,.front-page-chooser,#settings-article-language,#settings-hidden-list')].map(e=>e.id||e.classList[0]));
-    assert.deepEqual(order,['sources-grid','appearance-row','front-page-chooser','settings-article-language','settings-hidden-list']);
+    assert.deepEqual(order,['sources-grid','appearance-row','appearance-row','front-page-chooser','settings-article-language','settings-hidden-list']);
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });

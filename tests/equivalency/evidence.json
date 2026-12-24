@@ -432,6 +432,11 @@
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Reader Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes the schedule, selects Manual and verifies saved values."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Sidebar Sync schedule uses a custom dropdown with saved values and the requested layout", "scope": "Changes the schedule, selects Manual and verifies saved values."}
   ],
+  "keep-older-links": [
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/older-links.test.mjs", "test": "Front Pages keeps older links for a week, or as long as one chooses", "scope": "Chooses each time and checks the list, the unread count and the saved value, also after reloading."},
+    {"surfaces": ["manager-reader"], "file": "tests/comment-capture/older-links.test.mjs", "test": "saved and queued links stay, however short the time", "scope": "Keeps a link in Queue and Collection that Front Pages no longer keeps."},
+    {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/sync-feedback-settings.test.mjs", "test": "Sidebar Keep older links uses a custom dropdown with saved values and the requested layout", "scope": "Chooses a time with the pointer and the keyboard and verifies the value after reloading."}
+  ],
   "hide-and-restore-topics": [
     {"surfaces": ["manager-reader"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "topic filters hide the tabs for a single link and can be undone after reload", "scope": "Searches for a topic, hides it, reloads and restores it in Settings."},
     {"surfaces": ["manager-sidebar"], "file": "tests/comment-capture/shared-topics.test.mjs", "test": "Sidebar Front Pages edits hidden topics and links in its private Settings panel", "scope": "Searches, hides and restores a named topic in the protected Sidebar frame."}

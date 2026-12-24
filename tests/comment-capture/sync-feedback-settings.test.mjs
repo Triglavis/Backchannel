@@ -723,46 +723,53 @@ test('searching Settings for Sync schedule opens the Content section',{timeout:1
   }finally{await app.browser.close()}
 });
 
-for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390],['Sidebar',false,1440]])test(`${name} Sync schedule uses a custom dropdown with saved values and the requested layout`,{timeout:20000},async()=>{
-  const app=await launchApp({viewport:{width,height:844},...(reader?{}:{appHost:new URL(STORIES[0].url).hostname}),sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',autoOpenSidebar:!reader,sourceRefreshMinutes:15,updateCheck:false}});
+const DROPDOWNS=[
+  {label:'Sync schedule',id:'setting-source-refresh',setting:'sourceRefreshMinutes',hint:'Determine how often sources should automatically sync.',saved:[15,'Every 15 minutes'],first:[5,'Every 5 minutes'],last:[0,'Manual'],below:'Sources table',gap:10},
+  {label:'Keep older links',id:'setting-link-retention',setting:'linkRetentionDays',hint:'Determine how long older links should stay in Front\u00a0Pages.',saved:[14,'2 weeks'],first:[1,'1 day'],last:[30,'30 days'],below:'schedule above it',gap:20},
+];
+
+for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390],['Sidebar',false,1440]])for(const {label,id,setting,hint,saved,first,last,below,gap} of DROPDOWNS)test(`${name} ${label} uses a custom dropdown with saved values and the requested layout`,{timeout:20000},async()=>{
+  const app=await launchApp({viewport:{width,height:844},...(reader?{}:{appHost:new URL(STORIES[0].url).hostname}),sharedStore:true,settings:{sources:{hn:true},frontPageMode:'sources',autoOpenSidebar:!reader,sourceRefreshMinutes:0,[setting]:saved[0],updateCheck:false}});
   try{
     await app.page.goto(reader?'https://backchnnl.app/':STORIES[0].url);
     await openSettings(app.page);
     await app.page.locator('[data-settings-section="content"]').click();
-    const row=app.page.locator('.settings-sync-schedule');
+    const row=app.page.locator(`.settings-sync-schedule:has(#${id})`);
     await row.waitFor({timeout:3000});
-    const toggle=row.getByRole('button',{name:/Sync schedule/});
-    assert.equal(await row.locator('select').count(),0,'the visible schedule control is an app dropdown');
-    assert.match(await toggle.innerText(),/Every 15 minutes/);
-    assert.equal(await row.locator('.appearance-row-hint').textContent(),'Determine how often sources should automatically sync.');
+    const toggle=row.getByRole('button',{name:new RegExp(label)});
+    assert.equal(await row.locator('select').count(),0,'the visible control is an app dropdown');
+    assert.match(await toggle.innerText(),new RegExp(saved[1]));
+    assert.equal(await row.locator('.appearance-row-hint').textContent(),hint);
     const geometry=await row.evaluate(element=>{
       const box=node=>{const r=node.getBoundingClientRect();return{x:r.x,y:r.y,right:r.right,bottom:r.bottom}};
-      return{row:box(element),label:box(element.querySelector('.appearance-row-label')),hint:box(element.querySelector('.appearance-row-hint')),toggle:box(element.querySelector('button')),previous:box(element.previousElementSibling)};
+      return{row:box(element),label:box(element.querySelector('.appearance-row-label')),hint:box(element.querySelector('.appearance-row-hint')),toggle:box(element.querySelector('button')),previous:box(element.previousElementSibling),table:box(element.parentElement.querySelector('.sources-grid'))};
     });
     assert(geometry.toggle.x-geometry.label.right>=12,'the label and dropdown have a minimum horizontal gap');
     if (width > 700) {
-      assert(Math.abs(geometry.toggle.x-geometry.previous.x)<2,'the dropdown aligns with the Sources table');
+      assert(Math.abs(geometry.toggle.x-geometry.table.x)<2,'the dropdown aligns with the Sources table');
       assert(Math.abs(geometry.hint.x-geometry.toggle.x)<2,'the desktop hint shares the dropdown’s leading edge');
       assert(geometry.hint.y>=geometry.toggle.bottom&&geometry.hint.y-geometry.toggle.bottom<=6,'the hint sits beneath the dropdown');
     } else {
       assert(Math.abs(geometry.row.right-geometry.toggle.right)<2,'the dropdown aligns to the far right');
       assert(geometry.hint.y>=geometry.label.bottom&&geometry.hint.y-geometry.label.bottom<=4,'the hint sits tightly below the label');
     }
-    assert(geometry.label.y-geometry.previous.bottom>=10,'the schedule is separated from the Sources table');
+    assert(geometry.label.y-geometry.previous.bottom>=10,`the row is separated from the ${below}`);
+    const above=await row.evaluate(element=>Math.max(...[...element.previousElementSibling.querySelectorAll('*')].filter(node=>!node.children.length&&node.getClientRects().length).map(node=>node.getBoundingClientRect().bottom)));
+    assert(Math.min(geometry.label.y,geometry.toggle.y)-above>=gap&&Math.min(geometry.label.y,geometry.toggle.y)-above<=40,`${Math.min(geometry.label.y,geometry.toggle.y)-above} px to the ${below}`);
     await toggle.click();
     const list=row.getByRole('listbox');
     assert.equal(await list.isVisible(),true);
-    assert.equal(await list.getByRole('option',{selected:true}).innerText(),'Every 15 minutes');
+    assert.equal(await list.getByRole('option',{selected:true}).innerText(),saved[1]);
     const bounds=await list.evaluate(menu=>{const box=menu.getBoundingClientRect(),content=menu.closest('.app-settings-content').getBoundingClientRect();return{top:box.top,bottom:box.bottom,clipTop:content.top,clipBottom:content.bottom}});
     assert(bounds.top>=bounds.clipTop&&bounds.bottom<=bounds.clipBottom,'all dropdown choices fit inside the visible settings content');
-    const manual=await list.getByRole('option',{name:'Manual',exact:true}).boundingBox();
-    await app.page.mouse.click(manual.x+manual.width/2,manual.y+manual.height/2);
-    assert(await waitFor(()=>app.store.get('HNewhere:settings')?.sourceRefreshMinutes===0,3000));
+    const end=await list.getByRole('option',{name:last[1],exact:true}).boundingBox();
+    await app.page.mouse.click(end.x+end.width/2,end.y+end.height/2);
+    assert(await waitFor(()=>app.store.get('HNewhere:settings')?.[setting]===last[0],3000));
     await list.waitFor({state:'hidden',timeout:2000});
-    assert.match(await toggle.innerText(),/Manual/);
+    assert.match(await toggle.innerText(),new RegExp(last[1]));
     await toggle.focus();await toggle.press('ArrowDown');
     await app.page.keyboard.press('Home');await app.page.keyboard.press('Enter');
-    assert(await waitFor(()=>app.store.get('HNewhere:settings')?.sourceRefreshMinutes===5,3000),'keyboard selection saves the numeric setting');
+    assert(await waitFor(()=>app.store.get('HNewhere:settings')?.[setting]===first[0],3000),'keyboard selection saves the numeric setting');
     await toggle.click();await app.page.keyboard.press('Escape');
     await list.waitFor({state:'hidden',timeout:2000});
     assert.equal(await toggle.evaluate(node=>node.getRootNode().activeElement===node),true,'Escape returns focus to the dropdown');
@@ -770,7 +777,7 @@ for(const [name,reader,width] of [['Reader',true,1440],['mobile Reader',true,390
     await list.waitFor({state:'hidden',timeout:2000});
     await app.page.reload();await openSettings(app.page);
     await app.page.locator('[data-settings-section="content"]').click();
-    assert.match(await app.page.locator('.settings-sync-schedule').getByRole('button',{name:/Sync schedule/}).innerText(),/Every 5 minutes/,'the schedule survives reload');
+    assert.match(await row.getByRole('button',{name:new RegExp(label)}).innerText(),new RegExp(first[1]),'the choice survives reload');
     assert.deepEqual(app.errors,[]);
   }finally{await app.browser.close()}
 });

@@ -563,6 +563,7 @@
 		hiddenTopics: [],
 		articleLanguage: "system",
 		sourceRefreshMinutes: 5,
+		linkRetentionDays: 7,
 		theme: "auto",
 		buttonRadius: undefined,
 		buttonSize: BUTTON_SIZE_DEFAULT,
@@ -928,6 +929,7 @@
 			merged.annotationsWhenSidebarClosed = false;
 		}
 		merged.sourceRefreshMinutes = normalizeSourceRefreshMinutes(merged.sourceRefreshMinutes);
+		merged.linkRetentionDays = normalizeLinkRetentionDays(merged.linkRetentionDays);
 		merged.hiddenTopics = normalizeTopicLabels(merged.hiddenTopics);
 		merged.articleLanguage = articleLanguageSelection(merged.articleLanguage);
 
@@ -12469,7 +12471,7 @@ ${image}
 			? feeds.map((feed) => FRONT_PAGE_FEED_KEY + `${feed.topic}/${feed.source}/${feed.target || ""}`)
 			: [frontPageCacheKey(feeds)])];
 		const caches = await Promise.all(keys.map((key) => key.startsWith(FRONT_PAGE_FEED_KEY) ? loadFeed(key) : load(key, null)));
-		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories.concat(savedFrontPageHistory(cache, Date.now()).map(row => row.story)) : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
+		const stories = caches.flatMap((cache) => Array.isArray(cache?.stories) ? cache.stories.concat(savedFrontPageHistory(cache, Date.now(), settings).map(row => row.story)) : Array.isArray(cache?.rows) ? cache.rows.flatMap((row) => [row?.story, ...(Array.isArray(row?.also) ? row.also : [])]) : []);
 		const addresses = new Set(targets.map(normalizeURL).filter(Boolean));
 		return stories.filter((story) => {
 			if (!story?.source || !enabled.includes(story.source) || !story.id || !addresses.has(normalizeURL(story.url)) || typeof getSource(story.source)?.recover !== "function") return false;
@@ -13414,6 +13416,14 @@ ${image}
 		return [0, 5, 15, 30, 60].includes(Number(value)) && value !== null && value !== "" ? Number(value) : 5;
 	}
 
+	function normalizeLinkRetentionDays(value) {
+		return [1, 3, 7, 14, 30].includes(Number(value)) ? Number(value) : 7;
+	}
+
+	function linkRetention(settings) {
+		return normalizeLinkRetentionDays(settings?.linkRetentionDays) * 24 * 60 * 60 * 1000;
+	}
+
 	function sourceRefreshInterval(settings) {
 		return normalizeSourceRefreshMinutes(settings?.sourceRefreshMinutes) * 60 * 1000;
 	}
@@ -13689,24 +13699,25 @@ ${image}
 	}
 
 	const FRONT_PAGE_FEED_KEY = "HNewhere:frontpage_feed:";
-	const FRONT_PAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+	const FRONT_PAGE_FEED_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 
 	const NO_STORIES = Object.freeze([]);
 	const keptHistories = new WeakMap();
 
-	function savedFrontPageHistory(cached, now) {
+	function savedFrontPageHistory(cached, now, settings) {
 		if (!Array.isArray(cached?.history)) return NO_STORIES;
+		const retention = linkRetention(settings);
 		const kept = keptHistories.get(cached.history);
-		if (kept && now < kept.until) return kept.history;
-		const history = frontPageHistory(cached, null, now);
+		if (kept?.retention === retention && now < kept.until) return kept.history;
+		const history = frontPageHistory(cached, null, now, settings);
 		const oldest = history.reduce((at, row) => Math.min(at, row.lastListed), Infinity);
-		keptHistories.set(cached.history, { history, until: oldest + FRONT_PAGE_RETENTION_MS });
+		keptHistories.set(cached.history, { history, retention, until: oldest + retention });
 		return history;
 	}
 
-	function frontPageHistory(cached, current, now) {
+	function frontPageHistory(cached, current, now, settings) {
 		const history = [];
-		const cutoff = now - FRONT_PAGE_RETENTION_MS;
+		const cutoff = now - linkRetention(settings);
 		const seen = new Set(current?.map(savedKeyFor));
 		function keep(story, lastListed) {
 			if (!story?.source || !story.url || !(lastListed > cutoff)) return;
@@ -13839,7 +13850,7 @@ ${image}
 			const refreshSettings = scheduled ? await loadSettings() : settings;
 			const cached = previous ? { ...previous, stories: tagCachedFrontPageStories(previous.stories, feed), status: previous.status || "ok" } : null;
 			const now = Date.now();
-			const savedResult = () => ({ history: savedFrontPageHistory(cached, now), stories: Array.isArray(cached?.stories) ? cached.stories : NO_STORIES, status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
+			const savedResult = () => ({ history: savedFrontPageHistory(cached, now, refreshSettings), stories: Array.isArray(cached?.stories) ? cached.stories : NO_STORIES, status: cached?.status || "ok", cached: Boolean(cached?.status && cached.status !== "ok" && cached.stories?.length), attempted: false, lastAttemptAt: cached?.lastAttemptAt ?? cached?.timestamp ?? 0, lastSuccessAt: cached?.lastSuccessAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), dataFetchedAt: cached?.dataFetchedAt ?? (cached?.status === "ok" ? cached?.timestamp || 0 : 0), retryAt: cached?.retryAt || 0 });
 			if (epoch !== frontPageCacheEpoch || !cachedOnly && frontPageLoads.get(key) !== request ||
 				waitForReddit && !sourceReadEnabled?.has(feed.source)) return { stories: [], status: "cancelled", attempted: false };
 			const batch = usesHelper ? redditReadBatch : null;
@@ -13870,7 +13881,7 @@ ${image}
 			const entry = {
 				timestamp: finished,
 				stories,
-				history: frontPageHistory(cached, updated ? stories : null, finished),
+				history: frontPageHistory(cached, updated ? stories : null, finished, refreshSettings),
 				status: result.status,
 				lastAttemptAt: result.attempted ? now : cached?.lastAttemptAt ?? cached?.timestamp ?? 0,
 				lastSuccessAt: result.status === "ok" ? finished : successAt,
@@ -16232,7 +16243,7 @@ html[data-backchannel-installed] .chin {
 			} else if (key.startsWith(SHARED_THREAD_PREFIX) || key.startsWith(SHARED_REDDIT_PAGE_PREFIX)) {
 				if (!Number.isFinite(value?.at) || now - value.at >= THREAD_TTL) stale.push(key);
 			} else if (key.startsWith("HNewhere:reader_tab:") || key.startsWith(FRONT_PAGE_CACHE_KEY) || key.startsWith(FRONT_PAGE_FEED_KEY)) {
-				if (Number.isFinite(value?.timestamp) && now - value.timestamp > (key.startsWith(FRONT_PAGE_FEED_KEY) ? FRONT_PAGE_RETENTION_MS : SWEEP_CACHE_MAX_AGE)) {
+				if (Number.isFinite(value?.timestamp) && now - value.timestamp > (key.startsWith(FRONT_PAGE_FEED_KEY) ? FRONT_PAGE_FEED_MAX_AGE : SWEEP_CACHE_MAX_AGE)) {
 					stale.push(key);
 				}
 			}
@@ -24987,6 +24998,10 @@ a.settings-button {
 	border-top:0;
 }
 
+.settings-sync-schedule + .settings-sync-schedule {
+	margin-top:0;
+}
+
 .settings-action-row {
 	border-top:0;
 	padding:0;
@@ -26778,6 +26793,10 @@ ${sourceListHTML({ idPrefix: "setting-source-", cells: true, help: true })}</div
 <div class="appearance-row-text"><div id="setting-source-refresh-label" class="appearance-row-label">Sync schedule</div><div id="setting-source-refresh-hint" class="appearance-row-hint">Determine how often sources should automatically sync.</div></div>
 ${settingsSelectHTML("setting-source-refresh", "sourceRefreshMinutes", "setting-source-refresh-label", "setting-source-refresh-hint", [[5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [0, "Manual"]])}
 </div>
+<div class="appearance-row settings-sync-schedule">
+<div class="appearance-row-text"><div id="setting-link-retention-label" class="appearance-row-label">Keep older links</div><div id="setting-link-retention-hint" class="appearance-row-hint">Determine how long older links should stay in Front\u00a0Pages.</div></div>
+${settingsSelectHTML("setting-link-retention", "linkRetentionDays", "setting-link-retention-label", "setting-link-retention-hint", [[1, "1 day"], [3, "3 days"], [7, "1 week"], [14, "2 weeks"], [30, "30 days"]])}
+</div>
 <div class="sources-subhead">Front\u00a0Pages</div>
 <div class="sources-subhint">Choose top links from your sources or follow specific interests and optionally include top headlines.</div>
 ${frontPageChooserHTML()}
@@ -27801,7 +27820,7 @@ ${components.map((component) => component.toString()).join("\n")}
 		const suboptionGroups = [
 			...settingsPanel.querySelectorAll("[data-suboptions-of]"),
 		];
-		const syncSourceSchedule = wireSettingsSelect(settingsPanel.querySelector("[data-settings-select]"));
+		const settingsSelects = [...settingsPanel.querySelectorAll("[data-settings-select]")].map((root) => [root.querySelector("input").dataset.setting, wireSettingsSelect(root)]);
 
 		let xLoginRestricted = false;
 		let contentEvents = null;
@@ -27917,7 +27936,7 @@ ${components.map((component) => component.toString()).join("\n")}
 			applyButtonDesigner(settings);
 			syncSettingsFrontPage?.(settings);
 			topicFilters.sync(settings.hiddenTopics);
-			syncSourceSchedule(normalizeSourceRefreshMinutes(settings.sourceRefreshMinutes));
+			for (const [setting, paint] of settingsSelects) paint(settings[setting]);
 
 			applySourceChoices(settings);
 
@@ -28176,6 +28195,12 @@ ${components.map((component) => component.toString()).join("\n")}
 
 			if (setting === "keepSidebarSize") {
 				applySidebarZoom();
+				return;
+			}
+
+			if (setting === "linkRetentionDays") {
+				if (appState && appViewIsFrontPage(appState.view)) endAppSelection();
+				await refreshFrontPageConsumers({ cachedOnly: true });
 				return;
 			}
 
@@ -44345,6 +44370,7 @@ ${Object.keys(ACCOUNT_BIRB_PRESETS.shape).map((shape, index) => `[data-birb-shap
 	#app-settings-content [data-app-section="collection"] .settings-subheading { margin-top:5px; }
 	#app-settings-content #collection-export-heading { display:none; }
 	#app-settings-content .settings-sync-schedule { margin-bottom:10px; }
+	#app-settings-content .settings-sync-schedule:has(+ .settings-sync-schedule) { margin-bottom:0; }
 	#app-settings-content #settings-topic-filters { margin-top:22px; }
 	#app-settings-content #settings-blocked-section { margin-top:18px; }
 	#app-settings-content #settings-blocked-section .sources-subhint { margin-top:0; }
@@ -49527,7 +49553,7 @@ ${button}
 		readerPage: STORAGE.readerPage,
 		shortcuts: STORAGE.shortcuts,
 	};
-	const ACCOUNT_SETTINGS = [...Object.keys(DEFAULT_SETTINGS).filter((key) => key !== "articleLanguage"), "readerCompact"];
+	const ACCOUNT_SETTINGS = [...Object.keys(DEFAULT_SETTINGS).filter((key) => !["articleLanguage", "linkRetentionDays"].includes(key)), "readerCompact"];
 	const ACCOUNT_SETTING_STORE_KEYS = new Set([STORAGE.settings, ...Object.values(ACCOUNT_PREFERENCES)]);
 	const ACCOUNT_COLLECTION_STORE_KEYS = new Set([STORAGE.saved, STORAGE.collected, STORAGE.queue, NOTES_INDEX_KEY]);
 	const ACCOUNT_FOLDER_FIELDS = ["key", "url", "title", "site", "addedAt", "previewOnOpen"];

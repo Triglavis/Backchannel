@@ -561,7 +561,7 @@ test("Front Pages keeps its links after eight days without opening Reader", { ti
 	const [listed, earlier, current] = STORIES.slice(7, 10).map(story => ({ ...story, source: "hn", descendants: story.comments }));
 	const daysAgo = days => Date.now() - days * 86400000;
 	const app = await launchApp({
-		topHosts: ["backchnnl.app", new URL(STORIES[0].url).hostname], sharedStore: true, settings,
+		topHosts: ["backchnnl.app", new URL(STORIES[0].url).hostname], sharedStore: true, settings: { ...settings, linkRetentionDays: 30 },
 		values: {
 			"HNewhere:last_sweep": 0,
 			[prefix + "/hn/front/"]: { timestamp: daysAgo(8), lastSuccessAt: daysAgo(8), stories: [listed], history: [{ story: earlier, lastListed: daysAgo(20) }] },

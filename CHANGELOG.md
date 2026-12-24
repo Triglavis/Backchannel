@@ -32,8 +32,9 @@ use to detect updates, so every release bumps it.
 
 ### Changed
 
-- Front Pages keeps stories for 30 days after they last appear in a feed.
-  Turn off the unread filter to revisit articles you’ve already read.
+- Front Pages keeps stories for a week after they last appear in a feed. Choose
+  1 day to 30 days in Settings → Content. Turn off the unread filter to revisit
+  articles you’ve already read.
 - Switching lists and refreshing are faster, most of all on phones. The Timeline
   no longer reads every saved feed again each time.
 - The Timeline shows publisher names for links and interest groups for topics.
