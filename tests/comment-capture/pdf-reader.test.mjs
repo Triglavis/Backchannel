@@ -184,6 +184,7 @@ async function open(t, file, { surface = DESKTOP, shape = ENGINE === "webkit" ? 
 
 			if (host.scrollHeight > host.clientHeight + 2 && getComputedStyle(host).overflowY !== "visible") host.scrollTop = top;
 			else scrollTo(0, top);
+			return new Promise((told) => requestAnimationFrame(() => requestAnimationFrame(told)));
 		}, top),
 		restAt: async (top) => {
 			const isStill = async () => {
@@ -1745,7 +1746,6 @@ for (const [name, surface, options] of [["a phone", PHONE, IN_SAFARI], ["a deskt
 
 	await app.opened();
 	await app.scrollTo(2650);
-	await app.page.waitForTimeout(100);
 	const share = async () => { const sheet = await app.look(6); return -sheet.top / sheet.height; };
 	const before = await share();
 
